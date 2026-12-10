@@ -2,3 +2,11 @@ target/
 .superpowers/
 node_modules/
 .DS_Store
+# Never commit credentials or mail data
+client_secret*.json
+*token*
+*.sqlite
+*.db
+*.eml
+!crates/core/tests/corpus/*.eml
+.env*

@@ -15,3 +15,10 @@ Tasarım: [2026-12-10-gmail-client-design.md](2026-12-10-gmail-client-design.md)
 | F7 Çoklu hesap | Hesap başına senkron, birleşik gelen kutusu | | ayrı plan | 1–2 hafta |
 
 Kural: her faz kendi planıyla başlar. Planlar bir önceki fazın gerçek sonuçlarına göre yazılır.
+
+## Public release (before making the repo public)
+
+- Translate all docs to English.
+- No credentials, personal data or real mail in the repo or its history (`gitleaks` in CI). The test corpus is synthetic only.
+- README with setup (own GCP client), LICENSE (MIT OR Apache-2.0), SECURITY.md.
+- GitHub Actions: `cargo fmt --check`, `clippy -D warnings`, `cargo test` on macOS, secret scan, and later signed release builds.
