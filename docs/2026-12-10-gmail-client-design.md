@@ -301,8 +301,17 @@ ham mail ─ mail-parser ─► gövde seçimi (html > text) ─► ammonia temi
 - **Local LLM:** `core::ai` modülü OpenAI uyumlu bir uç noktaya (Ollama veya LM Studio) bağlanır. Özetleme, sınıflandırma ve taslak önerisi yapar. Sonuçlar ayrı bir tabloda tutulur. Mail içeriği makineden çıkmaz.
   - LLM her zaman arka planda çalışır. Arayüz asla LLM'i beklemez.
   - Başlangıç modelleri:
-    - `gemma4:e4b-it-qat`: özet ve sınıflandırma, thinking kapalı.
+    - `gemma4:e2b-mxfp8`: özet ve sınıflandırma, üründe thinking kapalı. Seçim kullanıcının M4 16 GB üzerindeki benchmark'ına dayanıyor (2026-12-10, 2 çalıştırmanın ortalaması):
+      - Kalite: 70.8
+      - Agent: 82.2
+      - Üretim hızı: 73 tok/s
+      - Girdi işleme hızı: 1925 tok/s
+      - Bellek: 8.5 GB
     - `embeddinggemma-2:270m-q8_0-text`: anlamsal arama.
+  - **Model bellekte sürekli tutulmaz.** Ollama'ya kısa bir `keep_alive` verilir (örneğin `"30s"`). İşler toplu yapılır ve bitince model bellekten atılır.
+    - Neden: Benchmark sırasında boş RAM 0.8 GB'a düştü, swap 2 GB'a çıktı. Bellek baskısı gerçek.
+  - Büyük toplu işler (ilk sınıflandırma gibi) makine boştayken veya şarjdayken çalışır. Kesin politika F6'da belirlenir.
+  - Model seçimi F6'da tekrar kontrol edilir: gerçek TR, NO ve EN maillerle, thinking kapalı, en az 3 çalıştırmanın ortalamasıyla. Tek çalıştırmalar 8–13 puan oynuyor.
   - Sağlayıcı olarak Ollama kullanılır. Ollama artık MLX varyantlarını da sunuyor.
   - Sağlayıcı yalnızca bir URL'dir. F6'da gerçek maillerle Ollama ve MLX karşılaştırılır.
 - **Çoklu hesap:** Şema hazır. Hesap başına bir senkron görevi ve birleşik bir gelen kutusu sorgusu eklenir.
