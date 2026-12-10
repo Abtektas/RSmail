@@ -238,13 +238,17 @@ ham mail ─ mail-parser ─► gövde seçimi (html > text) ─► ammonia temi
 - **Takip pikselleri ve uzak resimler** varsayılan olarak engellenir. Mail başına veya gönderen başına izin verilebilir. İzin verilince resimler Rust üzerinden çekilir: çerez ve referrer gönderilmez, sonuç önbelleğe alınır.
 - **Linkler** iframe içinde gezinmez. `http`, `https` ve `mailto` dışındaki şemalar engellenir. Link sistem tarayıcısında açılır (`tauri-plugin-opener`). Görünen metin ile gerçek adres farklıysa uyarı gösterilir.
 - **Ekler** `mail://localhost/att/<id>/<idx>` üzerinden sunulur.
-  - Range isteği desteklenir, çünkü şema işleyicisi gövdeyi parça parça değil bütün olarak döndürür. Büyük dosyada her yanıt yalnızca bir dilim tutar. [T: 200 MB ek ile bellek]
+  - 8 MB'tan büyük ekler yalnızca `Range` dilimleriyle sunulur (en fazla 4 MB). S7'de 200 MB'lık tek parça bir yanıt, bellekte yaklaşık 2 kat (400 MB) yer kapladı.
+  - Medya dışındaki büyük dosyalar geçici bir dosyaya yazılır ve Quick Look'ta açılır.
   - Resimler satır içi önizlenir. Küçük resimler `image` crate'iyle üretilir, HEIC için macOS ImageIO kullanılır.
   - PDF, WKWebView'un yerel PDF görüntüleyicisinde açılır.
   - Diğer türler için Quick Look veya "varsayılan uygulamayla aç" sunulur.
   - Diske kaydedilen eke `com.apple.quarantine` özniteliği eklenir. Çalıştırılabilir dosyalar için uyarı çıkar.
 - **Karanlık mod:** Kendi arka planı olan mail beyaz bir kart üzerinde gösterilir. Arka planı olmayan mailler temaya uyar. `filter: invert` kullanılmaz.
-- **Açık sorun:** Script'siz bir iframe'in yüksekliğini içeriğe göre ayarlamak zor. Spike gerekiyor (§10).
+- **Iframe yüksekliği (S6 ile doğrulandı):**
+  - Iframe `sandbox="allow-scripts"` ile açılır, `allow-same-origin` verilmez.
+  - CSP yalnızca tek bir sabit script'in hash'ine izin verir (`script-src 'sha256-…'`). Bu script yüksekliği `postMessage` ile ana sayfaya bildirir.
+  - Maildeki tüm script'ler zaten ammonia tarafından silinir.
 
 ## 8. Yazma hattı
 
