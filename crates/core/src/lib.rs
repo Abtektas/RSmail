@@ -2,6 +2,8 @@
 //! It has no UI or Tauri dependency.
 
 pub mod error;
+pub mod search;
+pub mod store;
 
 pub use error::{AuthError, CoreError, Result};
 
@@ -10,3 +12,6 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Row id of an account in the local database.
 pub type AccountId = i64;
+
+/// Row id of an IMAP folder in the local database.
+pub type FolderId = i64;

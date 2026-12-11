@@ -1,0 +1,361 @@
+//! Local SQLite store: schema, message metadata, thread summaries, search.
+
+mod migrations;
+mod threads;
+
+pub use threads::{Category, ThreadCursor, ThreadSummary, View};
+
+use crate::search::{fts_query, normalize};
+use crate::{AccountId, CoreError, FolderId, Result};
+use bitflags::bitflags;
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
+use std::collections::BTreeSet;
+use std::path::Path;
+
+bitflags! {
+    /// IMAP system flags we keep. Stored as an integer bit set.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    pub struct Flags: u32 {
+        const SEEN = 1;
+        const FLAGGED = 1 << 1;
+        const ANSWERED = 1 << 2;
+        const DRAFT = 1 << 3;
+    }
+}
+
+/// Header-level data of one message, as fetched from IMAP.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MessageMeta {
+    pub gm_msgid: u64,
+    pub gm_thrid: u64,
+    pub uid: u32,
+    pub flags: Flags,
+    /// Gmail labels, system labels unescaped (`\Inbox`, `\Sent`, ...).
+    pub labels: Vec<String>,
+    /// Unix seconds.
+    pub internal_date: i64,
+    pub size: u32,
+    pub modseq: u64,
+    pub subject: String,
+    pub from: String,
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub message_id: Option<String>,
+    pub in_reply_to: Option<String>,
+    pub references: Vec<String>,
+    pub bodystructure: Option<String>,
+}
+
+/// Sync cursor of one IMAP folder.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FolderState {
+    pub uidvalidity: u32,
+    pub uidnext: u32,
+    pub highestmodseq: u64,
+    /// Lowest UID whose headers are synced; `None` before the first window.
+    pub synced_min_uid: Option<u32>,
+    /// Unix seconds of the last deep reconcile.
+    pub last_full_reconcile_at: Option<i64>,
+}
+
+pub struct Store {
+    conn: Connection,
+}
+
+impl Store {
+    /// Opens (or creates) the database, enables WAL and runs pending
+    /// migrations. A copy is written to `<path>.bak` before migrating.
+    pub fn open(path: &Path) -> Result<Store> {
+        let mut conn = Connection::open(path)?;
+        let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return Err(CoreError::Parse(format!(
+                "journal_mode is {mode}, want wal"
+            )));
+        }
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;",
+        )?;
+        migrations::migrate(&mut conn, path)?;
+        Ok(Store { conn })
+    }
+
+    /// Opens an existing, migrated database for reading only.
+    pub fn open_readonly(path: &Path) -> Result<Store> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.execute_batch("PRAGMA busy_timeout = 5000;")?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version != migrations::LATEST {
+            return Err(CoreError::Parse(format!(
+                "schema version {version}, want {}",
+                migrations::LATEST
+            )));
+        }
+        Ok(Store { conn })
+    }
+
+    pub fn ensure_account(&mut self, email: &str) -> Result<AccountId> {
+        self.conn.execute(
+            "INSERT INTO accounts (email) VALUES (?1) ON CONFLICT (email) DO NOTHING",
+            [email],
+        )?;
+        Ok(self
+            .conn
+            .query_row("SELECT id FROM accounts WHERE email = ?1", [email], |r| {
+                r.get(0)
+            })?)
+    }
+
+    pub fn ensure_folder(
+        &mut self,
+        acct: AccountId,
+        path: &str,
+        special_use: Option<&str>,
+    ) -> Result<FolderId> {
+        self.conn.execute(
+            "INSERT INTO folders (account_id, path, special_use) VALUES (?1, ?2, ?3)
+             ON CONFLICT (account_id, path) DO UPDATE SET special_use = excluded.special_use",
+            params![acct, path, special_use],
+        )?;
+        Ok(self.conn.query_row(
+            "SELECT id FROM folders WHERE account_id = ?1 AND path = ?2",
+            params![acct, path],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Inserts or updates messages in one transaction, together with their
+    /// labels, their FTS header row and the summaries of affected threads.
+    pub fn upsert_messages(
+        &mut self,
+        acct: AccountId,
+        folder: FolderId,
+        metas: &[MessageMeta],
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let mut touched = BTreeSet::new();
+        for m in metas {
+            let (id, old_thrid) = upsert_one(&tx, acct, folder, m)?;
+            touched.insert(m.gm_thrid as i64);
+            if let Some(t) = old_thrid {
+                touched.insert(t);
+            }
+            set_labels(&tx, acct, id, &m.labels)?;
+        }
+        for thrid in touched {
+            threads::refresh(&tx, acct, thrid)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Sets the Gmail category of a message. Unknown messages are ignored.
+    pub fn set_category(&mut self, acct: AccountId, gm_msgid: u64, category: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET category = ?3 WHERE account_id = ?1 AND gm_msgid = ?2",
+            params![acct, gm_msgid as i64, category],
+        )?;
+        Ok(())
+    }
+
+    /// Indexes the plain-text body of a message for search.
+    pub fn set_body_text(&mut self, acct: AccountId, gm_msgid: u64, text: &str) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let id: i64 = tx
+            .query_row(
+                "SELECT id FROM messages WHERE account_id = ?1 AND gm_msgid = ?2",
+                params![acct, gm_msgid as i64],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(CoreError::NotFound)?;
+        index_fts(&tx, id, Some(text))?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn folder_state(&self, folder: FolderId) -> Result<FolderState> {
+        self.conn
+            .query_row(
+                "SELECT uidvalidity, uidnext, highestmodseq, synced_min_uid, last_full_reconcile_at
+                 FROM folders WHERE id = ?1",
+                [folder],
+                |r| {
+                    Ok(FolderState {
+                        uidvalidity: r.get(0)?,
+                        uidnext: r.get(1)?,
+                        highestmodseq: r.get::<_, i64>(2)? as u64,
+                        synced_min_uid: r.get(3)?,
+                        last_full_reconcile_at: r.get(4)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or(CoreError::NotFound)
+    }
+
+    pub fn save_folder_state(&mut self, folder: FolderId, s: &FolderState) -> Result<()> {
+        let n = self.conn.execute(
+            "UPDATE folders SET uidvalidity = ?2, uidnext = ?3, highestmodseq = ?4,
+                synced_min_uid = ?5, last_full_reconcile_at = ?6 WHERE id = ?1",
+            params![
+                folder,
+                s.uidvalidity,
+                s.uidnext,
+                s.highestmodseq as i64,
+                s.synced_min_uid,
+                s.last_full_reconcile_at
+            ],
+        )?;
+        if n == 0 {
+            return Err(CoreError::NotFound);
+        }
+        Ok(())
+    }
+
+    pub fn list_threads(
+        &self,
+        acct: AccountId,
+        view: View,
+        after: Option<ThreadCursor>,
+        limit: u32,
+    ) -> Result<Vec<ThreadSummary>> {
+        threads::list(&self.conn, acct, &view, after, limit)
+    }
+
+    /// Full-text search over subject, addresses and body. Returns
+    /// `gm_msgid`s, best match first.
+    pub fn search(&self, acct: AccountId, q: &str, limit: u32) -> Result<Vec<u64>> {
+        let Some(fts) = fts_query(q) else {
+            return Ok(Vec::new());
+        };
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT m.gm_msgid FROM messages_fts f JOIN messages m ON m.id = f.rowid
+             WHERE messages_fts MATCH ?1 AND m.account_id = ?2
+             ORDER BY f.rank LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![fts, acct, limit], |r| r.get::<_, i64>(0))?;
+        Ok(rows
+            .map(|r| r.map(|v| v as u64))
+            .collect::<std::result::Result<_, _>>()?)
+    }
+}
+
+/// Returns the row id and, for an existing row, its previous thread id.
+fn upsert_one(
+    tx: &Transaction,
+    acct: AccountId,
+    folder: FolderId,
+    m: &MessageMeta,
+) -> Result<(i64, Option<i64>)> {
+    let existing: Option<(i64, i64)> = tx
+        .query_row(
+            "SELECT id, gm_thrid FROM messages WHERE account_id = ?1 AND gm_msgid = ?2",
+            params![acct, m.gm_msgid as i64],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if let Some((id, old_thrid)) = existing {
+        // Headers are immutable for a given X-GM-MSGID; only the mutable
+        // state and the location change.
+        tx.execute(
+            "UPDATE messages SET gm_thrid = ?2, folder_id = ?3, uid = ?4, flags = ?5,
+                modseq = ?6, bodystructure = coalesce(?7, bodystructure)
+             WHERE id = ?1",
+            params![
+                id,
+                m.gm_thrid as i64,
+                folder,
+                m.uid,
+                m.flags.bits(),
+                m.modseq as i64,
+                m.bodystructure
+            ],
+        )?;
+        return Ok((id, Some(old_thrid)));
+    }
+    tx.execute(
+        "INSERT INTO messages (account_id, gm_msgid, gm_thrid, folder_id, uid, internal_date,
+            size, flags, modseq, message_id_hdr, in_reply_to, references_hdr, subject,
+            from_addr, to_json, cc_json, bodystructure)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+        params![
+            acct,
+            m.gm_msgid as i64,
+            m.gm_thrid as i64,
+            folder,
+            m.uid,
+            m.internal_date,
+            m.size,
+            m.flags.bits(),
+            m.modseq as i64,
+            m.message_id,
+            m.in_reply_to,
+            (!m.references.is_empty()).then(|| m.references.join(" ")),
+            m.subject,
+            m.from,
+            json_list(&m.to),
+            json_list(&m.cc),
+            m.bodystructure,
+        ],
+    )?;
+    let id = tx.last_insert_rowid();
+    index_fts(tx, id, None)?;
+    Ok((id, None))
+}
+
+/// Writes the FTS row of a message from its stored headers. `body` is `None`
+/// when no body is known yet.
+fn index_fts(tx: &Transaction, id: i64, body: Option<&str>) -> Result<()> {
+    let (subject, from, to, cc): (String, String, String, String) = tx.query_row(
+        "SELECT subject, from_addr, to_json, cc_json FROM messages WHERE id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )?;
+    let addrs = format!(
+        "{} {}",
+        parse_list(&to).join(" "),
+        parse_list(&cc).join(" ")
+    );
+    tx.execute(
+        "INSERT OR REPLACE INTO messages_fts (rowid, subject, from_addr, to_addrs, body_text)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            id,
+            normalize(&subject),
+            normalize(&from),
+            normalize(&addrs),
+            normalize(body.unwrap_or(""))
+        ],
+    )?;
+    Ok(())
+}
+
+fn set_labels(tx: &Transaction, acct: AccountId, message_id: i64, labels: &[String]) -> Result<()> {
+    tx.execute(
+        "DELETE FROM message_labels WHERE message_id = ?1",
+        [message_id],
+    )?;
+    for name in labels {
+        let system_kind = name.starts_with('\\').then_some(name.as_str());
+        tx.execute(
+            "INSERT INTO labels (account_id, name, system_kind) VALUES (?1, ?2, ?3)
+             ON CONFLICT (account_id, name) DO NOTHING",
+            params![acct, name, system_kind],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO message_labels (message_id, label_id)
+             SELECT ?1, id FROM labels WHERE account_id = ?2 AND name = ?3",
+            params![message_id, acct, name],
+        )?;
+    }
+    Ok(())
+}
+
+fn json_list(items: &[String]) -> String {
+    serde_json::to_string(items).expect("a list of strings always serialises")
+}
+
+fn parse_list(json: &str) -> Vec<String> {
+    serde_json::from_str(json).unwrap_or_default()
+}

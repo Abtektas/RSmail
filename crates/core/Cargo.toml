@@ -10,5 +10,10 @@ repository.workspace = true
 name = "rsmail_core"
 
 [dependencies]
+bitflags = "2.13.2"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde_json = "1.0.157"
 thiserror = "2.0.21"
+
+[dev-dependencies]
+tempfile = "3.27.0"
