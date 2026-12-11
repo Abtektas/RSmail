@@ -128,7 +128,7 @@ async fn missing_refresh_token_needs_sign_in() {
 fn fake_browser(url: &url::Url) {
     let q: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
     assert_eq!(q["code_challenge_method"], "S256");
-    assert_eq!(q["scope"], "https://mail.google.com/");
+    assert_eq!(q["scope"], "https://mail.google.com/ openid email");
     assert_eq!(q["access_type"], "offline");
     let redirect = url::Url::parse(&q["redirect_uri"]).unwrap();
     assert_eq!(redirect.host_str(), Some("127.0.0.1"));
@@ -147,30 +147,76 @@ fn fake_browser(url: &url::Url) {
     });
 }
 
-#[tokio::test]
-async fn authorize_exchanges_code_with_pkce() {
-    let server = MockServer::start().await;
+/// An unsigned ID token: only its payload is read.
+fn id_token(claims: serde_json::Value) -> String {
+    use base64::Engine;
+    let b64 = |v: &serde_json::Value| base64::prelude::BASE64_URL_SAFE_NO_PAD.encode(v.to_string());
+    format!(
+        "{}.{}.sig",
+        b64(&serde_json::json!({"alg": "RS256"})),
+        b64(&claims)
+    )
+}
+
+async fn mount_code_exchange(server: &MockServer, id_token: Option<String>) {
+    let mut body = serde_json::json!({
+        "access_token": "a1", "expires_in": 3599, "refresh_token": "r1",
+        "token_type": "Bearer", "scope": "https://mail.google.com/ openid email",
+    });
+    if let Some(t) = id_token {
+        body["id_token"] = t.into();
+    }
     Mock::given(method("POST"))
         .and(path("/token"))
         .and(body_string_contains("grant_type=authorization_code"))
         .and(body_string_contains("code=c0de"))
         .and(body_string_contains("code_verifier="))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "access_token": "a1", "expires_in": 3599, "refresh_token": "r1",
-            "token_type": "Bearer", "scope": "https://mail.google.com/",
-        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
         .expect(1)
-        .mount(&server)
+        .mount(server)
         .await;
+}
+
+#[tokio::test]
+async fn authorize_exchanges_code_with_pkce() {
+    let server = MockServer::start().await;
+    let token = id_token(serde_json::json!({"email": "me@gmail.com", "email_verified": true}));
+    mount_code_exchange(&server, Some(token)).await;
     let dir = tempfile::tempdir().unwrap();
     let secrets = Arc::new(MemoryStore::default());
-    let tm = TokenManager::new(client_for(&server, &dir), secrets.clone(), "a@b.c");
-    tm.sign_in(fake_browser).await.unwrap();
+    let tm = TokenManager::sign_in(client_for(&server, &dir), secrets.clone(), fake_browser)
+        .await
+        .unwrap();
+    assert_eq!(tm.email(), "me@gmail.com");
     assert_eq!(
-        secrets.get("refresh_token:a@b.c").unwrap().as_deref(),
+        secrets
+            .get("refresh_token:me@gmail.com")
+            .unwrap()
+            .as_deref(),
         Some("r1")
     );
     assert_eq!(tm.access_token().await.unwrap(), "a1");
+}
+
+#[tokio::test]
+async fn sign_in_needs_verified_email() {
+    for token in [
+        None,
+        Some(id_token(
+            serde_json::json!({"email": "me@gmail.com", "email_verified": false}),
+        )),
+        Some(id_token(serde_json::json!({"sub": "123"}))),
+        Some("not-a-jwt".to_string()),
+    ] {
+        let server = MockServer::start().await;
+        mount_code_exchange(&server, token).await;
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = Arc::new(MemoryStore::default());
+        let r =
+            TokenManager::sign_in(client_for(&server, &dir), secrets.clone(), fake_browser).await;
+        assert!(matches!(r, Err(CoreError::Auth(AuthError::Network(_)))));
+        assert_eq!(secrets.get("refresh_token:me@gmail.com").unwrap(), None);
+    }
 }
 
 #[test]

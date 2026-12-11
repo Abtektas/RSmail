@@ -51,6 +51,8 @@ struct Server {
     idle_blind: bool,
     /// Answers for `search_raw` queries other than `category:`.
     search_results: HashMap<String, Vec<u32>>,
+    /// Time each fetch takes, like a real server.
+    fetch_delay: Duration,
 }
 
 impl Server {
@@ -269,6 +271,18 @@ impl FakeImap {
         self.lock().idle_blind = blind;
     }
 
+    /// Makes every `fetch_meta`, `fetch_changed` and `fetch_raw` take `d`.
+    pub fn set_fetch_delay(&mut self, d: Duration) {
+        self.lock().fetch_delay = d;
+    }
+
+    async fn fetch_latency(&self) {
+        let d = self.lock().fetch_delay;
+        if !d.is_zero() {
+            tokio::time::sleep(d).await;
+        }
+    }
+
     /// The `max` of every `idle_wait` call.
     pub fn idle_calls(&self) -> Vec<Duration> {
         self.lock().idle_calls.clone()
@@ -311,6 +325,7 @@ impl ImapOps for FakeImap {
 
     async fn fetch_meta(&mut self, uids: RangeInclusive<u32>) -> Result<Vec<MessageMeta>> {
         let name = self.selected()?;
+        self.fetch_latency().await;
         let mut s = self.lock();
         s.tick()?;
         let out = s.folders[&name]
@@ -328,6 +343,7 @@ impl ImapOps for FakeImap {
         uids: RangeInclusive<u32>,
     ) -> Result<Vec<FlagUpdate>> {
         let name = self.selected()?;
+        self.fetch_latency().await;
         let mut s = self.lock();
         s.tick()?;
         let out = s.folders[&name]
@@ -383,6 +399,7 @@ impl ImapOps for FakeImap {
 
     async fn fetch_raw(&mut self, uid: u32) -> Result<Vec<u8>> {
         let name = self.selected()?;
+        self.fetch_latency().await;
         let mut s = self.lock();
         s.tick()?;
         s.fetch_raw_calls.push(uid);

@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-pub const SCOPE: &str = "https://mail.google.com/";
+/// Full IMAP/SMTP access, plus `openid email` so the token response
+/// carries an ID token naming the account that consented.
+pub const SCOPE: &str = "https://mail.google.com/ openid email";
 
 /// How long `authorize` waits for the browser to come back.
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
@@ -59,6 +61,8 @@ impl std::fmt::Debug for AccessToken {
 pub struct Tokens {
     pub refresh_token: String,
     pub access: AccessToken,
+    /// The Google account that consented, from the ID token.
+    pub email: String,
 }
 
 impl std::fmt::Debug for Tokens {
@@ -66,6 +70,7 @@ impl std::fmt::Debug for Tokens {
         f.debug_struct("Tokens")
             .field("refresh_token", &"<redacted>")
             .field("access", &self.access)
+            .field("email", &self.email)
             .finish()
     }
 }
@@ -97,7 +102,30 @@ struct TokenResponse {
     access_token: Option<String>,
     expires_in: Option<u64>,
     refresh_token: Option<String>,
+    id_token: Option<String>,
     error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct IdClaims {
+    email: Option<String>,
+    email_verified: Option<bool>,
+}
+
+/// The verified email in an ID token. The token comes straight from the
+/// token endpoint over TLS, so its signature need not be checked
+/// (OpenID Connect Core 3.1.3.7).
+fn email_from_id_token(id_token: &str) -> Result<String> {
+    let bad = || AuthError::Network("unreadable ID token in token response".into());
+    let payload = id_token.split('.').nth(1).ok_or_else(bad)?;
+    let raw = BASE64_URL_SAFE_NO_PAD
+        .decode(payload.trim_end_matches('='))
+        .map_err(|_| bad())?;
+    let claims: IdClaims = serde_json::from_slice(&raw).map_err(|_| bad())?;
+    match (claims.email, claims.email_verified) {
+        (Some(email), Some(true)) => Ok(email),
+        _ => Err(AuthError::Network("ID token has no verified email".into()).into()),
+    }
 }
 
 impl OAuthClient {
@@ -157,8 +185,14 @@ impl OAuthClient {
             .refresh_token
             .clone()
             .ok_or_else(|| AuthError::Network("no refresh_token in token response".into()))?;
+        let id_token = resp
+            .id_token
+            .as_deref()
+            .ok_or_else(|| AuthError::Network("no id_token in token response".into()))?;
+        let email = email_from_id_token(id_token)?;
         Ok(Tokens {
             refresh_token,
+            email,
             access: access_from(resp)?,
         })
     }

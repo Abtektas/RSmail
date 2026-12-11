@@ -1036,6 +1036,7 @@ dependencies = [
 name = "mailctl"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "rsmail-core",
  "tokio",
 ]

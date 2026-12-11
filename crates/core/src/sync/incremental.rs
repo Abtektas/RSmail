@@ -100,7 +100,8 @@ pub async fn shallow(
             store.save_folder_state(id, &st)?;
         }
 
-        if store.folder_count(id)? != info.exists {
+        // Until the initial sync is done the counts differ anyway.
+        if st.synced_min_uid == Some(1) && store.folder_count(id)? != info.exists {
             recount.push((folder, id));
         }
     }
@@ -117,6 +118,17 @@ pub async fn deep(
     acct: AccountId,
 ) -> Result<SyncReport> {
     let mut report = shallow(imap, store, acct).await?;
+    report.merge(reconcile(imap, store, acct).await?);
+    report.finish(store, acct)
+}
+
+/// The part of [`deep`] after [`shallow`]: every UID and every flag.
+pub async fn reconcile(
+    imap: &mut impl ImapOps,
+    store: &mut Store,
+    acct: AccountId,
+) -> Result<SyncReport> {
+    let mut report = SyncReport::default();
     for folder in SpecialUse::SYNCED {
         imap.select(folder).await?;
         let id = store.ensure_special_folder(acct, folder.attr())?;

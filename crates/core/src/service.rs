@@ -48,6 +48,7 @@ pub struct ThreadDetail {
 pub struct MailService<S> {
     data_dir: PathBuf,
     acct: AccountId,
+    email: String,
     store: Mutex<Store>,
     blobs: BlobStore,
     bus: EventBus,
@@ -78,22 +79,21 @@ impl MailService<GmailSession> {
     }
 
     /// Browser sign-in. Keeps the refresh token in the Keychain and
-    /// remembers the account and the client secret path.
-    pub async fn login(data_dir: &Path, client_secret: &Path, email: &str) -> Result<Self> {
+    /// remembers the account Google reports and the client secret path.
+    pub async fn login(data_dir: &Path, client_secret: &Path) -> Result<Self> {
         let client_secret = std::path::absolute(client_secret)?;
-        let tm = TokenManager::new(
+        let tm = TokenManager::sign_in(
             OAuthClient::from_file(&client_secret)?,
             Arc::new(KeychainStore::new()?),
-            email,
-        );
-        tm.sign_in(|url| {
-            // Best effort: the caller also prints nothing secret here.
-            let _ = std::process::Command::new("open")
-                .arg(url.as_str())
-                .status();
-        })
+            |url| {
+                // Best effort: the caller also prints nothing secret here.
+                let _ = std::process::Command::new("open")
+                    .arg(url.as_str())
+                    .status();
+            },
+        )
         .await?;
-        let svc = Self::for_gmail(data_dir, email, &client_secret)?;
+        let svc = Self::for_gmail(data_dir, tm.email(), &client_secret)?;
         svc.lock()
             .kv_set(CLIENT_SECRET_KEY, &client_secret.to_string_lossy())?;
         Ok(svc)
@@ -130,6 +130,7 @@ where
         Ok(MailService {
             data_dir: data_dir.to_path_buf(),
             acct,
+            email: email.to_owned(),
             store: Mutex::new(store),
             blobs: BlobStore::new(data_dir.join("blobs")),
             bus: EventBus::new(),
@@ -141,6 +142,11 @@ where
 
     pub fn account(&self) -> AccountId {
         self.acct
+    }
+
+    /// The account's address.
+    pub fn email(&self) -> &str {
+        &self.email
     }
 
     pub fn db_path(&self) -> PathBuf {

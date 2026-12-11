@@ -35,7 +35,7 @@ Talking to a real account needs your own Google Cloud OAuth client
 ("Desktop app" type); see [docs/setup-gcp.md](docs/setup-gcp.md).
 
 ```sh
-cargo run -p mailctl -- login --client ~/.config/mailclient/client_secret.json --email you@gmail.com
+cargo run -p mailctl -- login --client ~/.config/mailclient/client_secret.json
 cargo run -p mailctl -- sync            # keeps syncing; Ctrl-C to stop
 cargo run -p mailctl -- list --view inbox --limit 20
 cargo run -p mailctl -- show <thread-id>

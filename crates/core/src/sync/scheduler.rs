@@ -2,9 +2,11 @@
 //! one worker connection that syncs (2 of Gmail's allowed connections).
 //!
 //! The worker runs a pass on start, on every IDLE change, every
-//! `shallow_every`, and at once on `wake_now`. The first pass and every
-//! `deep_every` (and every wake) is a deep reconcile. Between passes it
-//! downloads bodies in slices, so new mail is never stuck behind a backlog.
+//! `shallow_every`, and at once on `wake_now`. Every pass looks for new
+//! mail first. The initial header sync then advances one window per pass,
+//! and bodies download in slices that stop at an IDLE change, so new mail
+//! is never stuck behind a backlog. Once the initial sync is done, every
+//! `deep_every` (and every wake) is a deep reconcile.
 //! Errors back off from 1 s to 5 min; a revoked sign-in pauses everything
 //! until `wake_now`.
 
@@ -18,6 +20,7 @@ use crate::sync::{initial, unix_now};
 use crate::{AccountId, AuthError, CoreError, Result};
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
@@ -97,6 +100,7 @@ impl Scheduler {
         let (wake_tx, wake_rx) = watch::channel(0u64);
         let (stop_tx, stop_rx) = watch::channel(false);
         let changed = Arc::new(Notify::new());
+        let dirty = Arc::new(AtomicBool::new(false));
         let now = Instant::now();
         let worker = Worker {
             budget: ByteBudget::daily(cfg.daily_body_bytes),
@@ -107,6 +111,7 @@ impl Scheduler {
             blobs,
             bus,
             changed: changed.clone(),
+            dirty: dirty.clone(),
             wake: wake_rx.clone(),
             stop: stop_rx.clone(),
             started: now,
@@ -119,6 +124,7 @@ impl Scheduler {
             cfg,
             connect,
             changed,
+            dirty,
             wake: wake_rx,
             stop: stop_rx,
         };
@@ -158,6 +164,8 @@ struct Worker<C> {
     blobs: BlobStore,
     bus: EventBus,
     changed: Arc<Notify>,
+    /// Set by IDLE on a change; cuts a body slice short.
+    dirty: Arc<AtomicBool>,
     wake: watch::Receiver<u64>,
     stop: watch::Receiver<bool>,
     started: Instant,
@@ -220,20 +228,32 @@ where
         }
     }
 
-    /// One sync pass. Returns whether bodies are still waiting.
+    /// One sync pass. Returns whether work (headers or bodies) is still
+    /// waiting.
     async fn pass(&mut self, conn: &mut S) -> Result<bool> {
+        // This pass sees every change made until now.
+        self.dirty.store(false, Ordering::SeqCst);
         let synced = SpecialUse::SYNCED.map(SpecialUse::attr);
-        if !self.store.initial_sync_done(self.acct, &synced)? {
-            initial::run(conn, &mut self.store, self.acct, self.cfg.initial_window).await?;
-        }
-        let report = if Instant::now() >= self.next_deep {
-            let r = incremental::deep(conn, &mut self.store, self.acct).await?;
-            self.next_deep = Instant::now() + self.cfg.deep_every;
-            r
-        } else {
-            incremental::shallow(conn, &mut self.store, self.acct).await?
-        };
+        let initial_done = self.store.initial_sync_done(self.acct, &synced)?;
+        let report = incremental::shallow(conn, &mut self.store, self.acct).await?;
         self.publish(&report)?;
+        if initial_done && Instant::now() >= self.next_deep {
+            // After the new mail is out: on a large mailbox this takes a
+            // minute or more.
+            let report = incremental::reconcile(conn, &mut self.store, self.acct).await?;
+            self.next_deep = Instant::now() + self.cfg.deep_every;
+            self.publish(&report)?;
+        }
+        if !initial_done {
+            if initial::step(conn, &mut self.store, self.acct, self.cfg.initial_window).await? {
+                // Headers were just fetched in full: only categories are
+                // missing, a deep reconcile can wait its turn.
+                initial::backfill_categories(conn, &mut self.store, self.acct).await?;
+                self.next_deep = Instant::now() + self.cfg.deep_every;
+            }
+            return Ok(true);
+        }
+        let dirty = self.dirty.clone();
         let n = bodies::run_slice(
             conn,
             &mut self.store,
@@ -241,9 +261,10 @@ where
             self.acct,
             &mut self.budget,
             self.cfg.body_slice,
+            || dirty.load(Ordering::SeqCst),
         )
         .await?;
-        Ok(n >= self.cfg.body_slice)
+        Ok(n >= self.cfg.body_slice || self.dirty.load(Ordering::SeqCst))
     }
 
     fn publish(&self, report: &SyncReport) -> Result<()> {
@@ -327,6 +348,7 @@ struct IdleLoop<C> {
     cfg: SchedulerConfig,
     connect: Arc<C>,
     changed: Arc<Notify>,
+    dirty: Arc<AtomicBool>,
     wake: watch::Receiver<u64>,
     stop: watch::Receiver<bool>,
 }
@@ -364,6 +386,7 @@ where
                 match r {
                     Ok(IdleOutcome::Changed) => {
                         backoff = BACKOFF_MIN;
+                        self.dirty.store(true, Ordering::SeqCst);
                         self.changed.notify_one();
                     }
                     Ok(IdleOutcome::Timeout) => backoff = BACKOFF_MIN,

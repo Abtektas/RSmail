@@ -10,7 +10,7 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 usage: mailctl <command>
 
-  login --client <client_secret.json> --email <address>
+  login --client <client_secret.json>
   sync [--once]
   list [--view inbox|promotions|starred|sent|spam|trash|all] [--limit 20]
   show <thread-id>
@@ -22,6 +22,12 @@ Data lives in ~/Library/Application Support/mailclient
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    // Die quietly when the reader goes away (`mailctl list | head`), like
+    // other Unix tools, instead of panicking in `println!`.
+    // SAFETY: called before any other thread runs Rust code that writes.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args).await {
         Ok(()) => ExitCode::SUCCESS,
@@ -30,9 +36,7 @@ async fn main() -> ExitCode {
             ExitCode::from(2)
         }
         Err(Failure::Core(CoreError::Auth(AuthError::InvalidGrant))) => {
-            eprintln!(
-                "Not signed in (or the sign-in expired). Run: mailctl login --client <json> --email <address>"
-            );
+            eprintln!("Not signed in (or the sign-in expired). Run: mailctl login --client <json>");
             ExitCode::FAILURE
         }
         Err(Failure::Core(e)) => {
@@ -81,10 +85,9 @@ async fn run(args: &[String]) -> std::result::Result<(), Failure> {
     match cmd.as_str() {
         "login" => {
             let client = flag(rest, "--client").ok_or(Failure::Usage)?;
-            let email = flag(rest, "--email").ok_or(Failure::Usage)?;
             println!("Opening the browser for Google sign-in...");
-            MailService::login(&dir, Path::new(client), email).await?;
-            println!("Signed in. Next: mailctl sync");
+            let svc = MailService::login(&dir, Path::new(client)).await?;
+            println!("Signed in as {}. Next: mailctl sync", svc.email());
         }
         "sync" => {
             sync(
@@ -236,23 +239,22 @@ fn clip(s: &str, n: usize) -> String {
     }
 }
 
-/// `YYYY-MM-DD HH:MM` in UTC.
+/// `YYYY-MM-DD HH:MM` in the local time zone.
 fn fmt_date(ts: i64) -> String {
-    let (days, secs) = (ts.div_euclid(86_400), ts.rem_euclid(86_400));
-    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
+    let t: libc::time_t = ts;
+    // SAFETY: `tm` is plain data; both pointers are valid for the call and
+    // `localtime_r` writes only to `tm`.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+        return ts.to_string();
+    }
     format!(
-        "{y:04}-{m:02}-{d:02} {:02}:{:02}",
-        secs / 3600,
-        secs % 3600 / 60
+        "{:04}-{:02}-{:02} {:02}:{:02}",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min
     )
 }
 
@@ -260,11 +262,21 @@ fn fmt_date(ts: i64) -> String {
 mod tests {
     use super::*;
 
+    unsafe extern "C" {
+        fn tzset();
+    }
+
     #[test]
-    fn formats_dates_in_utc() {
-        assert_eq!(fmt_date(0), "1970-01-01 00:00");
-        assert_eq!(fmt_date(1_767_225_600), "2026-01-01 00:00");
-        assert_eq!(fmt_date(837_596_665), "1996-07-17 09:44");
+    fn formats_dates_in_local_time() {
+        // The only test that reads the time zone.
+        // SAFETY: no other thread reads the environment meanwhile.
+        unsafe {
+            std::env::set_var("TZ", "Europe/Oslo");
+            tzset();
+        }
+        assert_eq!(fmt_date(0), "1970-01-01 01:00");
+        assert_eq!(fmt_date(1_767_225_600), "2026-01-01 01:00");
+        assert_eq!(fmt_date(837_596_665), "1996-07-17 11:44"); // summer time
     }
 
     #[test]

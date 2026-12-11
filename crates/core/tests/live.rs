@@ -19,21 +19,26 @@ fn live_env() -> Option<String> {
 
 async fn tokens(email: &str) -> TokenManager {
     let home = std::env::var("HOME").unwrap();
-    let client = OAuthClient::from_file(
-        &std::path::Path::new(&home).join(".config/mailclient/client_secret.json"),
-    )
-    .unwrap();
-    let tm = TokenManager::new(client, Arc::new(KeychainStore::new().unwrap()), email);
-    if tm.access_token().await.is_err() {
-        tm.sign_in(|url| {
-            std::process::Command::new("open")
-                .arg(url.as_str())
-                .status()
-                .unwrap();
-        })
-        .await
-        .unwrap();
+    let client = || {
+        OAuthClient::from_file(
+            &std::path::Path::new(&home).join(".config/mailclient/client_secret.json"),
+        )
+        .unwrap()
+    };
+    let secrets = Arc::new(KeychainStore::new().unwrap());
+    let tm = TokenManager::new(client(), secrets.clone(), email);
+    if tm.access_token().await.is_ok() {
+        return tm;
     }
+    let tm = TokenManager::sign_in(client(), secrets, |url| {
+        std::process::Command::new("open")
+            .arg(url.as_str())
+            .status()
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    assert_eq!(tm.email(), email, "signed in as another account");
     tm
 }
 

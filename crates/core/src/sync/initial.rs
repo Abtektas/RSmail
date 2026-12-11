@@ -21,10 +21,28 @@ pub async fn run(
     acct: AccountId,
     window: u32,
 ) -> Result<()> {
-    for folder in SpecialUse::SYNCED {
-        sync_folder(imap, store, acct, folder, window.max(1)).await?;
-    }
+    while !step(imap, store, acct, window).await? {}
     Ok(())
+}
+
+/// Fetches one window of headers for the first folder not yet done, so
+/// a caller can check for new mail between windows. Returns whether every
+/// folder is done.
+pub async fn step(
+    imap: &mut impl ImapOps,
+    store: &mut Store,
+    acct: AccountId,
+    window: u32,
+) -> Result<bool> {
+    for folder in SpecialUse::SYNCED {
+        let id = store.ensure_special_folder(acct, folder.attr())?;
+        if store.folder_state(id)?.synced_min_uid != Some(1) {
+            sync_window(imap, store, acct, folder, window.max(1)).await?;
+            let synced = SpecialUse::SYNCED.map(SpecialUse::attr);
+            return store.initial_sync_done(acct, &synced);
+        }
+    }
+    Ok(true)
 }
 
 /// Syncs one folder; returns `(gm_msgid, gm_thrid)` of rows removed after
@@ -36,6 +54,22 @@ pub(crate) async fn sync_folder(
     folder: SpecialUse,
     window: u32,
 ) -> Result<Vec<(u64, u64)>> {
+    loop {
+        if let Some(removed) = sync_window(imap, store, acct, folder, window).await? {
+            return Ok(removed);
+        }
+    }
+}
+
+/// Fetches the next window of one folder, newest first. When the folder
+/// is done, returns the rows removed (see [`sync_folder`]).
+async fn sync_window(
+    imap: &mut impl ImapOps,
+    store: &mut Store,
+    acct: AccountId,
+    folder: SpecialUse,
+    window: u32,
+) -> Result<Option<Vec<(u64, u64)>>> {
     let info = imap.select(folder).await?;
     let folder_id = store.ensure_special_folder(acct, folder.attr())?;
     let mut state = store.folder_state(folder_id)?;
@@ -56,24 +90,24 @@ pub(crate) async fn sync_folder(
         store.save_folder_state(folder_id, &state)?;
     }
 
-    let mut hi = match state.synced_min_uid {
+    let hi = match state.synced_min_uid {
         Some(min) => min.saturating_sub(1),
         None => state.uidnext.saturating_sub(1),
     };
-    while hi >= 1 {
+    if hi >= 1 {
         let lo = hi.saturating_sub(window - 1).max(1);
         let metas = imap.fetch_meta(lo..=hi).await?;
         store.upsert_messages(acct, folder_id, &metas)?;
         state.synced_min_uid = Some(lo);
-        store.save_folder_state(folder_id, &state)?;
-        hi = lo - 1;
-    }
-    if state.synced_min_uid.is_none() {
-        // Empty folder: mark it done.
+    } else {
+        // Empty folder, or the last window is done: mark it done.
         state.synced_min_uid = Some(1);
-        store.save_folder_state(folder_id, &state)?;
     }
-    store.remove_unmapped(acct, folder_id)
+    store.save_folder_state(folder_id, &state)?;
+    if state.synced_min_uid != Some(1) {
+        return Ok(None);
+    }
+    store.remove_unmapped(acct, folder_id).map(Some)
 }
 
 /// Fills `messages.category` from Gmail's category search.

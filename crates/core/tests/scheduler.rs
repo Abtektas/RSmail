@@ -150,15 +150,81 @@ async fn health_warning_after_5_min_of_failures() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn deep_runs_at_start_and_daily() {
+async fn categories_after_initial_sync_deep_daily() {
     let r = start(mailbox(3), None);
     tokio::time::sleep(MIN).await;
-    // A deep pass ends with the category backfill: 5 X-GM-RAW searches.
+    // The initial sync ends with the category backfill: 5 X-GM-RAW searches.
     assert_eq!(r.fake.search_raw_calls(), 5);
+    assert!(
+        r.fake
+            .fetch_changed_calls()
+            .iter()
+            .all(|(_, since, _)| *since > 0),
+        "no full flag scan right after the initial sync"
+    );
     tokio::time::sleep(12 * 60 * MIN).await;
     assert_eq!(r.fake.search_raw_calls(), 5);
     tokio::time::sleep(12 * 60 * MIN).await;
+    // A deep pass ends with the category backfill too.
     assert_eq!(r.fake.search_raw_calls(), 10);
+    r.handle.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn new_mail_not_stuck_behind_initial_sync() {
+    // 6 windows of 500 headers, 1 s each.
+    let mut fake = mailbox(3000);
+    fake.set_fetch_delay(Duration::from_secs(1));
+    let mut r = start(fake, None);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    r.fake
+        .add(meta(3001, 3001, 3001, Flags::empty(), &["\\Inbox"]));
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(new_mail(&drain(&mut r.rx)), vec![3001]);
+    let windows = r
+        .fake
+        .fetch_meta_calls()
+        .iter()
+        .filter(|(f, range)| *f == SpecialUse::All && *range.end() <= 3000)
+        .count();
+    assert!(windows < 6, "initial sync still running: {windows} windows");
+    r.handle.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn new_mail_published_before_deep_reconcile() {
+    let mut r = start(mailbox(20_000), None);
+    tokio::time::sleep(MIN).await;
+    drain(&mut r.rx);
+    // From here a shallow pass takes ~3 s and a reconcile ~2 s more.
+    r.fake.set_fetch_delay(Duration::from_secs(1));
+    r.fake
+        .add(meta(20_001, 20_001, 20_001, Flags::empty(), &["\\Inbox"]));
+    r.handle.wake_now(); // a wake also asks for a deep reconcile
+    tokio::time::sleep(Duration::from_millis(4500)).await;
+    assert_eq!(new_mail(&drain(&mut r.rx)), vec![20_001]);
+    r.handle.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn new_mail_not_stuck_behind_body_backlog() {
+    let mut fake = mailbox(100);
+    for uid in 1..=100 {
+        fake.set_raw(uid, format!("Subject: m{uid}\r\n\r\nbody\r\n").into_bytes());
+    }
+    fake.set_fetch_delay(Duration::from_secs(1));
+    let mut r = start(fake, None);
+    // Headers take a few seconds; then bodies, 1 s each.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    drain(&mut r.rx);
+    r.fake
+        .add(meta(101, 101, 101, Flags::empty(), &["\\Inbox"]));
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(
+        new_mail(&drain(&mut r.rx)),
+        vec![101],
+        "a body slice of 25 would take 25 s"
+    );
     r.handle.shutdown().await;
 }
 

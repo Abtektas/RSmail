@@ -48,13 +48,19 @@ impl TokenManager {
         &self.email
     }
 
-    /// Runs the browser sign-in and stores the refresh token.
-    pub async fn sign_in(&self, open_browser: impl Fn(&Url)) -> Result<()> {
-        let tokens = self.client.authorize(open_browser).await?;
-        self.secrets
-            .set(&self.secret_key(), &tokens.refresh_token)?;
-        *self.cached.lock().await = Some(tokens.access);
-        Ok(())
+    /// Runs the browser sign-in and stores the refresh token under the
+    /// account Google reports, so a token is never filed under the wrong
+    /// address.
+    pub async fn sign_in(
+        client: OAuthClient,
+        secrets: Arc<dyn SecretStore>,
+        open_browser: impl Fn(&Url),
+    ) -> Result<Self> {
+        let tokens = client.authorize(open_browser).await?;
+        let tm = TokenManager::new(client, secrets, tokens.email);
+        tm.secrets.set(&tm.secret_key(), &tokens.refresh_token)?;
+        *tm.cached.lock().await = Some(tokens.access);
+        Ok(tm)
     }
 
     /// A valid access token. Without a stored refresh token this is
