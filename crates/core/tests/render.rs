@@ -161,3 +161,62 @@ fn whole_corpus_renders() {
         }
     }
 }
+
+const ALLOW: RenderOpts = RenderOpts {
+    plain: false,
+    remote: RemotePolicy::Allow,
+};
+
+#[test]
+fn cid_images_point_to_mail_scheme() {
+    let r = render(&corpus("apple-inline-image.eml"), 42, &BLOCK);
+    assert!(
+        r.html
+            .contains("src=\"mail://localhost/cid/42/img1%40example.com\""),
+        "{}",
+        r.html
+    );
+    assert!(!r.html.contains("cid:"));
+}
+
+#[test]
+fn blocked_remote_becomes_placeholder() {
+    let r = render(&corpus("newsletter.eml"), 1, &BLOCK);
+    assert!(r.remote_count > 0);
+    assert!(r.html.contains("src=\"data:image/svg+xml,"));
+    assert!(r.remote_urls.is_empty());
+}
+
+#[test]
+fn allowed_remote_uses_proxy_urls() {
+    let parsed = corpus("newsletter.eml");
+    let r = render(&parsed, 7, &ALLOW);
+    assert!(!r.remote_urls.is_empty());
+    for (n, _) in r.remote_urls.iter().enumerate() {
+        assert!(
+            r.html
+                .contains(&format!("src=\"mail://localhost/remote/7/{n}\""))
+        );
+    }
+    assert!(r.remote_urls.iter().all(|u| u.starts_with("http")));
+    assert_eq!(rsmail_core::render::remote_urls(&parsed), r.remote_urls);
+}
+
+#[test]
+fn quotes_fold() {
+    for (name, reply) in [
+        ("gmail-html-reply.eml", "Sounds good"),
+        ("outlook-reply.eml", "Thanks, received."),
+    ] {
+        let r = render(&corpus(name), 1, &BLOCK);
+        assert_eq!(
+            r.html.matches("<details class=\"q\">").count(),
+            1,
+            "{name}: {}",
+            r.html
+        );
+        let fold = r.html.find("<details class=\"q\">").unwrap();
+        assert!(r.html.find(reply).unwrap() < fold, "{name}");
+        assert!(r.html.matches("</details>").count() == 1, "{name}");
+    }
+}

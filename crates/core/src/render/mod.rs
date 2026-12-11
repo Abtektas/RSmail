@@ -102,6 +102,25 @@ struct Sanitized {
     proxied: Vec<String>,
 }
 
+const GENERIC_ATTRS: [&str; 16] = [
+    "id",
+    "style",
+    "class",
+    "align",
+    "valign",
+    "width",
+    "height",
+    "bgcolor",
+    "border",
+    "cellpadding",
+    "cellspacing",
+    "dir",
+    "color",
+    "face",
+    "size",
+    "background",
+];
+
 fn is_remote(url: &str) -> bool {
     let u = url.trim_start().to_ascii_lowercase();
     u.starts_with("http:") || u.starts_with("https:") || u.starts_with("//")
@@ -120,6 +139,13 @@ fn sanitize(html: &str, gm_msgid: u64, policy: RemotePolicy) -> Sanitized {
             let (css, n) = strip_remote_css(val);
             *r.lock().unwrap() += n;
             Some(Cow::Owned(css))
+        }
+        "src" if val.trim_start().to_ascii_lowercase().starts_with("cid:") => {
+            let cid = val.trim_start()[4..].trim();
+            Some(Cow::Owned(format!(
+                "mail://localhost/cid/{gm_msgid}/{}",
+                percent_encode(cid)
+            )))
         }
         "src" | "srcset" | "background" | "poster" if is_remote(val) => {
             if el == "img" && attr == "src" {
@@ -141,29 +167,15 @@ fn sanitize(html: &str, gm_msgid: u64, policy: RemotePolicy) -> Sanitized {
     });
     let clean = builder
         .add_tags(["font", "center", "details", "summary"])
-        .add_generic_attributes([
-            "style",
-            "class",
-            "align",
-            "valign",
-            "width",
-            "height",
-            "bgcolor",
-            "border",
-            "cellpadding",
-            "cellspacing",
-            "dir",
-            "color",
-            "face",
-            "size",
-            "background",
-        ])
+        .add_tag_attributes("blockquote", ["type"])
+        .add_generic_attributes(GENERIC_ATTRS)
         .url_schemes(HashSet::from(["http", "https", "mailto", "cid", "data"]))
         .url_relative(ammonia::UrlRelative::Deny)
         .link_rel(Some("noopener noreferrer"))
         .strip_comments(true)
         .clean(html)
         .to_string();
+    let clean = fold_quotes(&clean);
     let removed = *removed.lock().unwrap();
     let proxied = std::mem::take(&mut *proxied.lock().unwrap());
     Sanitized {
@@ -240,6 +252,69 @@ fn style_blocks(html: &str) -> (String, u32) {
         pos += 1;
     }
     (out, n)
+}
+
+/// The originals of the images `render` proxies under
+/// [`RemotePolicy::Allow`], in `n` order.
+pub fn remote_urls(parsed: &ParsedMessage) -> Vec<String> {
+    match &parsed.html {
+        Some(html) => sanitize(html, 0, RemotePolicy::Allow).proxied,
+        None => Vec::new(),
+    }
+}
+
+fn percent_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Whether a (sanitised) start tag opens quoted history: Gmail's
+/// `gmail_quote`, Apple's `blockquote type=cite`, Outlook's reply header.
+fn is_quote_start(tag: &str) -> bool {
+    let t = tag.to_ascii_lowercase();
+    (t.starts_with("<div") || t.starts_with("<blockquote"))
+        && (t.contains("gmail_quote")
+            || t.contains("type=\"cite\"")
+            || t.contains("id=\"divrplyfwdmsg\"")
+            || t.contains("id=\"appendonsend\""))
+}
+
+/// Folds the first quoted block and everything after it in the same
+/// parent into one `<details class="q">`. The open tag is inserted into
+/// sanitised HTML and a second clean closes it where its parent ends.
+fn fold_quotes(clean: &str) -> String {
+    let mut pos = 0;
+    while let Some(i) = clean[pos..].find('<') {
+        let start = pos + i;
+        let end = clean[start..]
+            .find('>')
+            .map_or(clean.len(), |e| start + e + 1);
+        if is_quote_start(&clean[start..end]) {
+            let folded = format!(
+                "{}<details class=\"q\"><summary>•••</summary>{}",
+                &clean[..start],
+                &clean[start..]
+            );
+            return ammonia::Builder::default()
+                .add_tags(["font", "center", "details", "summary"])
+                .add_tag_attributes("blockquote", ["type"])
+                .add_generic_attributes(GENERIC_ATTRS)
+                .url_schemes(HashSet::from(["http", "https", "mailto", "data", "mail"]))
+                .url_relative(ammonia::UrlRelative::Deny)
+                .link_rel(Some("noopener noreferrer"))
+                .clean(&folded)
+                .to_string();
+        }
+        pos = end;
+    }
+    clean.to_owned()
 }
 
 fn escape(s: &str) -> String {
