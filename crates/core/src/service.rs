@@ -209,6 +209,10 @@ where
         self.lock().list_threads(self.acct, view, after, limit)
     }
 
+    pub fn unread_threads(&self, view: View) -> Result<u32> {
+        self.lock().unread_threads(self.acct, view)
+    }
+
     pub fn get_thread(&self, thrid: u64) -> Result<ThreadDetail> {
         let messages = self.lock().thread_messages(self.acct, thrid)?;
         let first = messages.first().ok_or(CoreError::NotFound)?;

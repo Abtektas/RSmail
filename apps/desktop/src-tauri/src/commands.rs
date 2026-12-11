@@ -43,5 +43,19 @@ pub async fn sign_in(app: AppHandle, state: State<'_, AppState>) -> CmdResult<St
 
 #[tauri::command]
 pub fn health(state: State<'_, AppState>) -> CmdResult<dto::Health> {
-    Ok(svc(&state)?.health().map_err(err)?.into())
+    let mut h: dto::Health = svc(&state)?.health().map_err(err)?.into();
+    h.sync_busy = state.sync_busy();
+    Ok(h)
+}
+
+/// Unread conversations for the sidebar and the inbox tabs.
+#[tauri::command]
+pub fn unread_counts(state: State<'_, AppState>) -> CmdResult<dto::Counts> {
+    let svc = svc(&state)?;
+    let n = |v: dto::ViewName| svc.unread_threads(v.into()).map_err(err);
+    Ok(dto::Counts {
+        primary: n(dto::ViewName::Primary)?,
+        promotions: n(dto::ViewName::Promotions)?,
+        spam: n(dto::ViewName::Spam)?,
+    })
 }

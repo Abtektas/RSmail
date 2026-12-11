@@ -16,4 +16,16 @@ export const strings = {
   bodyFailed: 'Could not download this message.',
   retry: 'Retry',
   fromGmail: 'From Gmail',
+  views: {
+    inbox: 'Inbox',
+    primary: 'Primary',
+    promotions: 'Promotions',
+    sent: 'Sent',
+    all: 'All Mail',
+    spam: 'Spam',
+    trash: 'Trash',
+  },
+  syncedAt: (when: string) => `Updated ${when}`,
+  offline: 'Offline',
+  newCount: (n: number) => `${n} new`,
 } as const;

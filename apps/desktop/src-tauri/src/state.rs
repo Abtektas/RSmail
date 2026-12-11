@@ -7,6 +7,7 @@ use rsmail_core::gmail::GmailSession;
 use rsmail_core::service::MailService;
 use rsmail_core::sync::scheduler::SchedulerHandle;
 use serde_json::json;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tauri::{AppHandle, Emitter};
 
@@ -16,11 +17,17 @@ pub type Service = MailService<GmailSession>;
 pub struct AppState {
     svc: RwLock<Option<Arc<Service>>>,
     sync: Mutex<Option<SchedulerHandle>>,
+    /// The event may fire before the window listens; `health` reports it too.
+    busy: AtomicBool,
 }
 
 impl AppState {
     pub fn service(&self) -> Option<Arc<Service>> {
         self.svc.read().unwrap().clone()
+    }
+
+    pub fn sync_busy(&self) -> bool {
+        self.busy.load(Ordering::Relaxed)
     }
 
     /// Installs the signed-in service, forwards its events and starts sync.
@@ -34,6 +41,7 @@ impl AppState {
         match svc.start_sync() {
             Ok(h) => *self.sync.lock().unwrap() = Some(h),
             Err(CoreError::SyncBusy) => {
+                self.busy.store(true, Ordering::Relaxed);
                 let _ = app.emit("sync-busy", json!({}));
             }
             Err(e) => eprintln!("sync did not start: {e}"),

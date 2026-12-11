@@ -747,6 +747,11 @@ impl Store {
         threads::list(&self.conn, acct, &view, after, limit)
     }
 
+    /// Unread conversations in `view`, for the sidebar and tab counts.
+    pub fn unread_threads(&self, acct: AccountId, view: View) -> Result<u32> {
+        threads::unread(&self.conn, acct, &view)
+    }
+
     /// Full-text search over subject, addresses and body. Returns
     /// `gm_msgid`s, best match first.
     pub fn search(&self, acct: AccountId, q: &str, limit: u32) -> Result<Vec<u64>> {

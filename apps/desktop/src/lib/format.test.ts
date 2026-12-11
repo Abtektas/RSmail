@@ -1,0 +1,12 @@
+import { formatListDate } from './format';
+
+const at = (s: string) => new Date(s).getTime() / 1000;
+
+test('formats_list_dates', () => {
+  const now = new Date('2026-12-11T15:30:00');
+  expect(formatListDate(at('2026-12-11T09:05:00'), now)).toBe('09:05');
+  expect(formatListDate(at('2026-12-10T23:59:00'), now)).toBe('Yesterday');
+  expect(formatListDate(at('2026-12-09T08:00:00'), now)).toBe('9 Dec');
+  expect(formatListDate(at('2026-01-01T00:00:00'), now)).toBe('1 Jan');
+  expect(formatListDate(at('2025-12-09T08:00:00'), now)).toBe('9 Dec 2025');
+});

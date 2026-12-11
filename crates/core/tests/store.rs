@@ -176,3 +176,20 @@ fn thread_row_has_newest_snippet() {
     assert_eq!(t[1].thrid, 8);
     assert_eq!(t[1].snippet, None);
 }
+
+#[test]
+fn unread_threads_counts_unseen_conversations_per_view() {
+    let mut f = fixture();
+    let metas = [
+        meta(1, 1, 100, Flags::empty(), &["\\Inbox"]),
+        meta(2, 1, 110, Flags::empty(), &["\\Inbox"]),
+        meta(3, 3, 120, Flags::SEEN, &["\\Inbox"]),
+        meta(4, 4, 130, Flags::empty(), &["\\Inbox"]),
+    ];
+    f.store.upsert_messages(f.acct, f.all_mail, &metas).unwrap();
+    f.store.set_category(f.acct, 4, "promotions").unwrap();
+    let count = |v| f.store.unread_threads(f.acct, v).unwrap();
+    assert_eq!(count(View::Inbox(Category::Primary)), 1);
+    assert_eq!(count(View::Inbox(Category::Promotions)), 1);
+    assert_eq!(count(View::Spam), 0);
+}

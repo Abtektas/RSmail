@@ -49,6 +49,7 @@ fn main() {
             commands::account,
             commands::sign_in,
             commands::health,
+            commands::unread_counts,
         ])
         .run(tauri::generate_context!())
         .expect("error while running RSmail");

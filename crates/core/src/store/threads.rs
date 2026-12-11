@@ -87,17 +87,9 @@ fn in_folder(special_use: &str) -> String {
     format!("m.folder_id IN (SELECT id FROM folders WHERE special_use = '{special_use}')")
 }
 
-pub(super) fn list(
-    conn: &Connection,
-    acct: AccountId,
-    view: &View,
-    after: Option<ThreadCursor>,
-    limit: u32,
-) -> Result<Vec<ThreadSummary>> {
-    // The view condition applies to the messages of a thread: a thread is
-    // listed when at least one of its messages matches.
-    let mut args: Vec<Value> = vec![Value::Integer(acct)];
-    let cond = match view {
+/// SQL condition on message `m` for `view`; pushes its parameters.
+fn view_cond(view: &View, args: &mut Vec<Value>) -> String {
+    match view {
         View::Inbox(Category::Primary) => {
             args.push(Value::Text("\\Inbox".into()));
             format!("{HAS_LABEL} AND coalesce(m.category, 'primary') = 'primary'")
@@ -118,7 +110,34 @@ pub(super) fn list(
         View::Spam => in_folder("\\Junk"),
         View::Trash => in_folder("\\Trash"),
         View::All => in_folder("\\All"),
-    };
+    }
+}
+
+/// Conversations in `view` with an unread message in that view, as
+/// Gmail counts them (from `\Seen`).
+pub(super) fn unread(conn: &Connection, acct: AccountId, view: &View) -> Result<u32> {
+    let mut args: Vec<Value> = vec![Value::Integer(acct)];
+    let cond = view_cond(view, &mut args);
+    let sql = format!(
+        "SELECT count(DISTINCT m.gm_thrid) FROM messages m
+         WHERE m.account_id = ? AND (m.flags & 1) = 0 AND {cond}"
+    );
+    Ok(conn
+        .prepare_cached(&sql)?
+        .query_row(params_from_iter(args), |r| r.get(0))?)
+}
+
+pub(super) fn list(
+    conn: &Connection,
+    acct: AccountId,
+    view: &View,
+    after: Option<ThreadCursor>,
+    limit: u32,
+) -> Result<Vec<ThreadSummary>> {
+    // The view condition applies to the messages of a thread: a thread is
+    // listed when at least one of its messages matches.
+    let mut args: Vec<Value> = vec![Value::Integer(acct)];
+    let cond = view_cond(view, &mut args);
     let keyset = match after {
         Some(c) => {
             args.push(Value::Integer(c.last_date));
