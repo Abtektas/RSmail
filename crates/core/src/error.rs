@@ -12,6 +12,9 @@ pub enum AuthError {
     Network(String),
     #[error("keychain error: {0}")]
     Keychain(String),
+    /// The user cancelled or did not finish the browser sign-in.
+    #[error("sign-in not completed: {0}")]
+    Denied(String),
 }
 
 /// Top-level error of the core crate.

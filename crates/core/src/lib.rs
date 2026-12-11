@@ -1,6 +1,7 @@
 //! Headless core of RSmail: Gmail sync, local storage and search.
 //! It has no UI or Tauri dependency.
 
+pub mod auth;
 pub mod blobs;
 pub mod error;
 pub mod search;
