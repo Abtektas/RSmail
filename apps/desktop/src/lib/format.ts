@@ -53,3 +53,16 @@ export function senderAddress(from: string): string {
   const m = from.match(/<([^>]+)>/);
   return (m ? m[1] : from).trim().toLowerCase();
 }
+
+export function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+const EXECUTABLE = /\.(app|pkg|mpkg|command|sh|dmg|tool|terminal|workflow|scpt|jar)$/i;
+
+/** Files that can run code when opened: warn first. */
+export function isExecutable(name: string): boolean {
+  return EXECUTABLE.test(name.trim());
+}

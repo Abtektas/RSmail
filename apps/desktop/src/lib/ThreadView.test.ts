@@ -35,7 +35,7 @@ test('body_error_shows_retry', async () => {
       },
     ],
   });
-  loadBody.mockRejectedValueOnce('offline').mockResolvedValue({ remoteCount: 0, spam: false });
+  loadBody.mockRejectedValueOnce('offline').mockResolvedValue({ remoteCount: 0, spam: false, attachments: [] });
   render(ThreadView, { thrid: '7', onclose: () => {} });
   await flush();
   const retry = await screen.findByRole('button', { name: strings.retry });

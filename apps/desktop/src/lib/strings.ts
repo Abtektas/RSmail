@@ -40,4 +40,10 @@ export const strings = {
   linkMismatchBody: (shown: string, target: string) => `The text says ${shown}, but the link opens ${target}.`,
   openAnyway: 'Open anyway',
   cancel: 'Cancel',
+  open: 'Open',
+  save: 'Save',
+  saved: (path: string) => `Saved to ${path}`,
+  executableTitle: 'This file can run programs',
+  executableBody: (name: string) =>
+    `${name} can change your Mac. Open it only if you expected it from this sender.`,
 } as const;

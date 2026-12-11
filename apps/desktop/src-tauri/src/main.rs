@@ -4,6 +4,7 @@
 mod commands;
 mod dto;
 mod events;
+mod platform;
 mod scheme;
 mod state;
 
@@ -14,6 +15,7 @@ use tauri::Manager;
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())
         .register_asynchronous_uri_scheme_protocol("mail", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
@@ -55,6 +57,8 @@ fn main() {
             commands::load_body,
             commands::allow_sender,
             commands::open_link,
+            commands::open_attachment,
+            commands::save_attachment,
         ])
         .run(tauri::generate_context!())
         .expect("error while running RSmail");

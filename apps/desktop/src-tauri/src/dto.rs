@@ -161,6 +161,16 @@ pub struct BodyInfo {
     /// Remote references blocked under the current policy.
     pub remote_count: u32,
     pub spam: bool,
+    pub attachments: Vec<Attachment>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Attachment {
+    pub idx: u32,
+    pub name: String,
+    pub mime: String,
+    pub size: u64,
 }
 
 pub fn parse_id(s: &str) -> Result<u64, String> {

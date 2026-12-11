@@ -2,6 +2,7 @@
   import { api, type BodyInfo, type Message, type ThreadDetail } from './api';
   import { formatFullDate, formatListDate, senderAddress, senderNames } from './format';
   import { linkMismatch } from './frameMessages';
+  import Attachments from './Attachments.svelte';
   import MessageFrame from './MessageFrame.svelte';
   import { strings } from './strings';
 
@@ -105,6 +106,9 @@
               {/if}
             </div>
             <MessageFrame msgid={m.msgid} plain={!!plain[m.msgid]} images={!!images[m.msgid]} {onlink} />
+            {#if body.info.attachments.length}
+              <Attachments msgid={m.msgid} items={body.info.attachments} />
+            {/if}
           {/if}
         </section>
       {:else}

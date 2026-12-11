@@ -53,9 +53,17 @@ export interface ThreadDetail {
   messages: Message[];
 }
 
+export interface Attachment {
+  idx: number;
+  name: string;
+  mime: string;
+  size: number;
+}
+
 export interface BodyInfo {
   remoteCount: number;
   spam: boolean;
+  attachments: Attachment[];
 }
 
 export type EventName = 'threads-changed' | 'new-mail' | 'sync-status' | 'auth-required' | 'sync-busy';
@@ -71,6 +79,8 @@ export const api = {
   loadBody: (msgid: Id) => invoke<BodyInfo>('load_body', { msgid }),
   allowSender: (sender: string) => invoke<void>('allow_sender', { sender }),
   openLink: (url: string) => invoke<void>('open_link', { url }),
+  openAttachment: (msgid: Id, idx: number) => invoke<void>('open_attachment', { msgid, idx }),
+  saveAttachment: (msgid: Id, idx: number) => invoke<string | null>('save_attachment', { msgid, idx }),
 };
 
 export function onEvent<T>(name: EventName, cb: (payload: T) => void): Promise<UnlistenFn> {

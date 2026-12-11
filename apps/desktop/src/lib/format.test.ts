@@ -21,3 +21,10 @@ test('formats_participants', () => {
   expect(senderNames('Ann <a@x.com>, Bob <b@y.com>')).toBe('Ann, Bob');
   expect(senderNames('')).toBe('');
 });
+
+import { isExecutable } from './format';
+
+test('flags_executable_attachments', () => {
+  for (const n of ['Setup.app', 'x.PKG', 'run.command', 'a.sh', 'disk.dmg']) expect(isExecutable(n)).toBe(true);
+  for (const n of ['a.pdf', 'photo.jpg', 'app.txt']) expect(isExecutable(n)).toBe(false);
+});

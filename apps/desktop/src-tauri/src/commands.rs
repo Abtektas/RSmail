@@ -2,11 +2,14 @@
 //! window as strings.
 
 use crate::dto;
+use crate::platform::macos::{sanitize_filename, set_quarantine};
 use crate::state::{AppState, Service};
+use rsmail_core::mime::{Disposition, PartInfo};
 use rsmail_core::service::{MailService, default_data_dir};
 use std::path::PathBuf;
 use std::sync::Arc;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 pub type CmdResult<T> = Result<T, String>;
@@ -90,9 +93,10 @@ pub fn get_thread(state: State<'_, AppState>, thrid: String) -> CmdResult<dto::T
 pub async fn load_body(state: State<'_, AppState>, msgid: String) -> CmdResult<dto::BodyInfo> {
     let svc = svc(&state)?;
     let id = dto::parse_id(&msgid)?;
-    if svc.cached_body(id).map_err(err)?.is_none() {
-        svc.get_message_body(id).await.map_err(err)?;
-    }
+    let parsed = match svc.cached_body(id).map_err(err)? {
+        Some(p) => p,
+        None => svc.get_message_body(id).await.map_err(err)?,
+    };
     let rendered = svc
         .render_message(id, false, false)
         .map_err(err)?
@@ -100,6 +104,17 @@ pub async fn load_body(state: State<'_, AppState>, msgid: String) -> CmdResult<d
     Ok(dto::BodyInfo {
         remote_count: rendered.remote_count,
         spam: svc.in_spam(id).map_err(err)?,
+        attachments: parsed
+            .parts
+            .iter()
+            .filter(|p| is_attachment(p))
+            .map(|p| dto::Attachment {
+                idx: p.idx,
+                name: part_name(p),
+                mime: p.mime.clone(),
+                size: p.size,
+            })
+            .collect(),
     })
 }
 
@@ -150,4 +165,78 @@ mod tests {
             assert!(!link_allowed(bad), "{bad}");
         }
     }
+}
+
+/// Parts listed under a message: real attachments, not images the HTML
+/// shows inline by `cid:`.
+fn is_attachment(p: &PartInfo) -> bool {
+    match p.disposition {
+        Disposition::Attachment => true,
+        _ => p.filename.is_some() && p.content_id.is_none(),
+    }
+}
+
+fn part_name(p: &PartInfo) -> String {
+    sanitize_filename(p.filename.as_deref().unwrap_or("attachment"))
+}
+
+/// Writes the part under the app cache (quarantined) and opens it: images
+/// and PDFs in Quick Look, the rest with the default app.
+#[tauri::command]
+pub fn open_attachment(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    msgid: String,
+    idx: u32,
+) -> CmdResult<()> {
+    let id = dto::parse_id(&msgid)?;
+    let (info, bytes) = svc(&state)?.attachment(id, idx).map_err(err)?;
+    let dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(err)?
+        .join("attachments")
+        .join(format!("{id}-{idx}"));
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    let path = dir.join(part_name(&info));
+    std::fs::write(&path, bytes).map_err(err)?;
+    set_quarantine(&path).map_err(err)?;
+    if info.mime.starts_with("image/") || info.mime == "application/pdf" {
+        std::process::Command::new("qlmanage")
+            .arg("-p")
+            .arg(&path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(err)?;
+        Ok(())
+    } else {
+        app.opener()
+            .open_path(path.to_string_lossy(), None::<&str>)
+            .map_err(err)
+    }
+}
+
+/// Save dialog, then write (quarantined). `None` when the user cancels.
+#[tauri::command]
+pub async fn save_attachment(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    msgid: String,
+    idx: u32,
+) -> CmdResult<Option<String>> {
+    let id = dto::parse_id(&msgid)?;
+    let (info, bytes) = svc(&state)?.attachment(id, idx).map_err(err)?;
+    let Some(target) = app
+        .dialog()
+        .file()
+        .set_file_name(part_name(&info))
+        .blocking_save_file()
+    else {
+        return Ok(None);
+    };
+    let path = target.into_path().map_err(err)?;
+    std::fs::write(&path, bytes).map_err(err)?;
+    set_quarantine(&path).map_err(err)?;
+    Ok(Some(path.to_string_lossy().into_owned()))
 }
