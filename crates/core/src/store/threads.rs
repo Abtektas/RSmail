@@ -44,6 +44,9 @@ pub struct ThreadSummary {
     /// Bit set of system labels on any message of the thread:
     /// 1 `\Inbox`, 2 `\Sent`, 4 `\Starred`, 8 `\Important`, 16 `\Draft`.
     pub label_mask: u32,
+    /// Snippet of the newest message that has one; `None` until a body
+    /// of the thread is downloaded.
+    pub snippet: Option<String>,
 }
 
 /// Recomputes the summary row of one thread; removes it if no message
@@ -127,7 +130,11 @@ pub(super) fn list(
     args.push(Value::Integer(limit.into()));
     let sql = format!(
         "SELECT t.id, t.last_date, t.subject, t.participants, t.unread_count,
-                t.message_count, t.label_mask
+                t.message_count, t.label_mask,
+                (SELECT s.snippet FROM messages s
+                 WHERE s.account_id = t.account_id AND s.gm_thrid = t.id
+                   AND s.snippet IS NOT NULL
+                 ORDER BY s.internal_date DESC LIMIT 1)
          FROM threads t
          WHERE t.account_id = ?
            AND EXISTS (SELECT 1 FROM messages m
@@ -146,6 +153,7 @@ pub(super) fn list(
             unread_count: r.get(4)?,
             message_count: r.get(5)?,
             label_mask: r.get(6)?,
+            snippet: r.get(7)?,
         })
     })?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)

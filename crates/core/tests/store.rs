@@ -143,3 +143,36 @@ fn folder_state_roundtrip() {
     f.store.save_folder_state(f.all_mail, &s).unwrap();
     assert_eq!(f.store.folder_state(f.all_mail).unwrap(), s);
 }
+
+fn body(text: &str) -> rsmail_core::mime::ParsedMessage {
+    rsmail_core::mime::ParsedMessage {
+        text: Some(text.into()),
+        html: None,
+        parts: vec![],
+        warnings: vec![],
+    }
+}
+
+#[test]
+fn thread_row_has_newest_snippet() {
+    use rsmail_core::blobs::BlobHash;
+    let mut f = fixture();
+    let metas = [
+        meta(1, 7, 100, Flags::empty(), &["\\Inbox"]),
+        meta(2, 7, 200, Flags::empty(), &["\\Inbox"]),
+        meta(3, 8, 50, Flags::empty(), &["\\Inbox"]),
+    ];
+    f.store.upsert_messages(f.acct, f.all_mail, &metas).unwrap();
+    let h = BlobHash("00".into());
+    f.store
+        .store_body(f.acct, 1, &h, 1, &body("old body"))
+        .unwrap();
+    f.store
+        .store_body(f.acct, 2, &h, 1, &body("new body"))
+        .unwrap();
+    let t = f.store.list_threads(f.acct, View::All, None, 50).unwrap();
+    assert_eq!(t[0].thrid, 7);
+    assert_eq!(t[0].snippet.as_deref(), Some("new body"));
+    assert_eq!(t[1].thrid, 8);
+    assert_eq!(t[1].snippet, None);
+}
