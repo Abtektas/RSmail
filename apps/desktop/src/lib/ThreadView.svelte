@@ -58,6 +58,7 @@
 
   function onkeydown(e: KeyboardEvent) {
     if (e.key !== 'Escape' || e.target instanceof HTMLInputElement) return;
+    e.preventDefault();
     if (confirmLink) confirmLink = null;
     else onclose();
   }

@@ -240,3 +240,29 @@ pub async fn save_attachment(
     set_quarantine(&path).map_err(err)?;
     Ok(Some(path.to_string_lossy().into_owned()))
 }
+
+/// Local search only; never touches the network.
+#[tauri::command]
+pub fn search_local(state: State<'_, AppState>, q: String, limit: u32) -> CmdResult<Vec<dto::Hit>> {
+    let hits = svc(&state)?.search_local(&q, limit.min(200)).map_err(err)?;
+    Ok(hits.into_iter().map(Into::into).collect())
+}
+
+/// Extra hits from Gmail (`X-GM-RAW`), skipping threads already shown.
+#[tauri::command]
+pub async fn search_server(
+    state: State<'_, AppState>,
+    q: String,
+    limit: u32,
+    exclude: Vec<String>,
+) -> CmdResult<Vec<dto::Hit>> {
+    let exclude = exclude
+        .iter()
+        .map(|s| dto::parse_id(s))
+        .collect::<Result<Vec<_>, _>>()?;
+    let hits = svc(&state)?
+        .search_server(&q, limit.min(200), &exclude)
+        .await
+        .map_err(err)?;
+    Ok(hits.into_iter().map(Into::into).collect())
+}

@@ -59,6 +59,8 @@ fn main() {
             commands::open_link,
             commands::open_attachment,
             commands::save_attachment,
+            commands::search_local,
+            commands::search_server,
         ])
         .run(tauri::generate_context!())
         .expect("error while running RSmail");

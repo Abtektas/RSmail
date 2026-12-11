@@ -1,12 +1,17 @@
 <script lang="ts">
   import { strings } from './strings';
 
-  let { value = $bindable(''), onsubmit }: { value?: string; onsubmit?: (q: string) => void } = $props();
+  let {
+    value = $bindable(''),
+    onsubmit,
+    onescape,
+  }: { value?: string; onsubmit?: (q: string) => void; onescape?: () => void } = $props();
   let input: HTMLInputElement;
   let focused = $state(false);
 
   function onkeydown(e: KeyboardEvent) {
-    if (e.metaKey && e.key === 'k') {
+    const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+    if ((e.metaKey && e.key === 'k') || (e.key === '/' && !typing && !e.metaKey && !e.ctrlKey)) {
       e.preventDefault();
       input.focus();
       input.select();
@@ -22,7 +27,7 @@
     class:on={focused}
     onsubmit={(e) => {
       e.preventDefault();
-      onsubmit?.(value);
+      if (value.trim()) onsubmit?.(value.trim());
     }}
   >
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
@@ -34,7 +39,12 @@
       autocomplete="off"
       onfocus={() => (focused = true)}
       onblur={() => (focused = false)}
-      onkeydown={(e) => e.key === 'Escape' && input.blur()}
+      onkeydown={(e) => {
+        if (e.key !== 'Escape') return;
+        e.preventDefault();
+        input.blur();
+        onescape?.();
+      }}
     />
     <span class="kbd">{focused ? 'esc' : '⌘K'}</span>
   </form>

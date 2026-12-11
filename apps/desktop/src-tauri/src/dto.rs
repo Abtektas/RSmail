@@ -2,6 +2,7 @@
 //! decimal string here.
 
 use rsmail_core::events::SyncHealth;
+use rsmail_core::search::{SearchHit, Segment};
 use rsmail_core::service::ThreadDetail;
 use rsmail_core::store::{Category, MessageSummary, ThreadCursor, ThreadSummary, View};
 use serde::{Deserialize, Serialize};
@@ -175,4 +176,30 @@ pub struct Attachment {
 
 pub fn parse_id(s: &str) -> Result<u64, String> {
     s.parse().map_err(|_| format!("bad id {s:?}"))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Hit {
+    pub thrid: String,
+    pub msgid: String,
+    pub from: String,
+    pub date: i64,
+    pub subject: Vec<Segment>,
+    pub snippet: Vec<Segment>,
+    pub has_attachments: bool,
+}
+
+impl From<SearchHit> for Hit {
+    fn from(h: SearchHit) -> Self {
+        Hit {
+            thrid: h.thrid.to_string(),
+            msgid: h.gm_msgid.to_string(),
+            from: h.from,
+            date: h.date,
+            subject: h.subject,
+            snippet: h.snippet,
+            has_attachments: h.has_attachments,
+        }
+    }
 }

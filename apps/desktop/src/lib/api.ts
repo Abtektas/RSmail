@@ -66,6 +66,21 @@ export interface BodyInfo {
   attachments: Attachment[];
 }
 
+export interface Segment {
+  text: string;
+  hit: boolean;
+}
+
+export interface Hit {
+  thrid: Id;
+  msgid: Id;
+  from: string;
+  date: number;
+  subject: Segment[];
+  snippet: Segment[];
+  hasAttachments: boolean;
+}
+
 export type EventName = 'threads-changed' | 'new-mail' | 'sync-status' | 'auth-required' | 'sync-busy';
 
 export const api = {
@@ -79,6 +94,9 @@ export const api = {
   loadBody: (msgid: Id) => invoke<BodyInfo>('load_body', { msgid }),
   allowSender: (sender: string) => invoke<void>('allow_sender', { sender }),
   openLink: (url: string) => invoke<void>('open_link', { url }),
+  searchLocal: (q: string, limit: number) => invoke<Hit[]>('search_local', { q, limit }),
+  searchServer: (q: string, limit: number, exclude: Id[]) =>
+    invoke<Hit[]>('search_server', { q, limit, exclude }),
   openAttachment: (msgid: Id, idx: number) => invoke<void>('open_attachment', { msgid, idx }),
   saveAttachment: (msgid: Id, idx: number) => invoke<string | null>('save_attachment', { msgid, idx }),
 };

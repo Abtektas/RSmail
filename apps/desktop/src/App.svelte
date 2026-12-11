@@ -7,8 +7,8 @@
   import SignIn from './lib/SignIn.svelte';
   import ThreadList from './lib/ThreadList.svelte';
   import ThreadView from './lib/ThreadView.svelte';
+  import SearchView from './lib/SearchView.svelte';
   import TitleBar from './lib/TitleBar.svelte';
-  import type { Thread } from './lib/api';
 
   let email = $state<string | null | undefined>(undefined);
   let view = $state<View>('primary');
@@ -18,7 +18,22 @@
   let syncBusy = $state(false);
   let query = $state('');
   let changed = $state(0);
-  let open = $state<Thread | null>(null);
+  /** The thread shown over the list or the search results. */
+  let open = $state<{ thrid: string } | null>(null);
+  /** The submitted search; `null` shows the list. */
+  let search = $state<string | null>(null);
+
+  function clearSearch() {
+    search = null;
+    query = '';
+    open = null;
+  }
+
+  function onkeydown(e: KeyboardEvent) {
+    if (e.key !== 'Escape' || e.defaultPrevented || open || search === null) return;
+    if (e.target instanceof HTMLInputElement) return;
+    clearSearch();
+  }
 
   async function refresh() {
     if (!email) return;
@@ -59,6 +74,8 @@
   }
 </script>
 
+<svelte:window {onkeydown} />
+
 {#if email === null}
   <SignIn
     onsignedin={(e) => {
@@ -68,7 +85,14 @@
   />
 {:else if email}
   <div class="app">
-    <TitleBar bind:value={query} />
+    <TitleBar
+      bind:value={query}
+      onsubmit={(q) => {
+        search = q;
+        open = null;
+      }}
+      onescape={() => search !== null && clearSearch()}
+    />
     <Sidebar
       {email}
       {view}
@@ -77,6 +101,8 @@
       onselect={(v) => {
         view = v;
         open = null;
+        search = null;
+        query = '';
       }}
     />
     <section>
@@ -87,7 +113,17 @@
         <Banner>{strings.syncBusy}</Banner>
       {/if}
       <div class="stage">
-        <ThreadList {view} {counts} {changed} active={!open} onview={(v) => (view = v)} onopen={(t) => (open = t)} />
+        <ThreadList
+          {view}
+          {counts}
+          {changed}
+          active={!open && search === null}
+          onview={(v) => (view = v)}
+          onopen={(t) => (open = t)}
+        />
+        {#if search !== null}
+          <SearchView query={search} active={!open} onopen={(h) => (open = h)} />
+        {/if}
         {#if open}
           <ThreadView thrid={open.thrid} onclose={() => (open = null)} />
         {/if}
