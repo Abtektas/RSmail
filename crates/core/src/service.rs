@@ -7,7 +7,9 @@ use crate::blobs::BlobStore;
 use crate::events::{CoreEvent, EventBus, SyncHealth};
 use crate::gmail::{GmailSession, Idle, ImapOps, SpecialUse};
 use crate::lock::SyncLock;
-use crate::mime::{self, ParsedMessage};
+use crate::mime::{self, ParsedMessage, PartInfo};
+use crate::remote::RemoteFetcher;
+use crate::render::{self, RemotePolicy, RenderOpts, Rendered};
 use crate::search::{SearchHit, parse_query};
 use crate::store::{BodyState, MessageSummary, Store, ThreadCursor, ThreadSummary, View};
 use crate::sync::incremental::{self, SyncReport};
@@ -59,6 +61,7 @@ pub struct MailService<S> {
     /// they do not pay for a new TLS and login each time.
     on_demand: tokio::sync::Mutex<Option<S>>,
     cfg: SchedulerConfig,
+    remote: RemoteFetcher,
 }
 
 /// `~/Library/Application Support/mailclient`.
@@ -139,6 +142,7 @@ where
             connect: Arc::new(connect),
             on_demand: tokio::sync::Mutex::new(None),
             cfg: SchedulerConfig::default(),
+            remote: RemoteFetcher::new(),
         })
     }
 
@@ -257,6 +261,100 @@ where
         self.lock()
             .store_body(self.acct, gm_msgid, &hash, raw.len() as u64, &parsed)?;
         Ok(parsed)
+    }
+
+    /// The parsed body if it is downloaded; never touches the network.
+    pub fn cached_body(&self, gm_msgid: u64) -> Result<Option<ParsedMessage>> {
+        let (state, blob) = {
+            let st = self.lock();
+            (
+                st.body_state(self.acct, gm_msgid)?,
+                st.raw_blob(self.acct, gm_msgid)?,
+            )
+        };
+        match (state, blob) {
+            (BodyState::Ready | BodyState::Failed, Some(h)) => {
+                Ok(Some(mime::parse(&self.blobs.get(&h)?)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn in_spam(&self, gm_msgid: u64) -> Result<bool> {
+        let st = self.lock();
+        let Some((folder, _)) = st.message_location(self.acct, gm_msgid)? else {
+            return Ok(false);
+        };
+        Ok(st.folder_special_use(folder)?.as_deref() == Some(SpecialUse::Junk.attr()))
+    }
+
+    /// The mail as a safe document; `None` until its body is downloaded.
+    /// Remote images load when the user asked (`show_images`) or always
+    /// allows the sender, never in spam.
+    pub fn render_message(
+        &self,
+        gm_msgid: u64,
+        plain: bool,
+        show_images: bool,
+    ) -> Result<Option<Rendered>> {
+        let Some(parsed) = self.cached_body(gm_msgid)? else {
+            return Ok(None);
+        };
+        let from = self.get_message(gm_msgid)?.from;
+        let allowed = (show_images || self.lock().sender_allowed(self.acct, &from)?)
+            && !self.in_spam(gm_msgid)?;
+        let remote = if allowed {
+            RemotePolicy::Allow
+        } else {
+            RemotePolicy::Block
+        };
+        Ok(Some(render::render(
+            &parsed,
+            gm_msgid,
+            &RenderOpts { plain, remote },
+        )))
+    }
+
+    /// One attachment or inline part of a downloaded message.
+    pub fn attachment(&self, gm_msgid: u64, idx: u32) -> Result<(PartInfo, Vec<u8>)> {
+        let h = self
+            .lock()
+            .raw_blob(self.acct, gm_msgid)?
+            .ok_or(CoreError::NotFound)?;
+        let raw = self.blobs.get(&h)?;
+        let info = mime::parse(&raw)
+            .parts
+            .into_iter()
+            .find(|p| p.idx == idx)
+            .ok_or(CoreError::NotFound)?;
+        let bytes = mime::part_bytes(&raw, idx).ok_or(CoreError::NotFound)?;
+        Ok((info, bytes))
+    }
+
+    /// "Always show images" from this address or domain.
+    pub fn allow_sender(&self, sender_or_domain: &str) -> Result<()> {
+        self.lock().allow_sender(self.acct, sender_or_domain)
+    }
+
+    /// Image `n` of the message's proxied remote images, from the cache or
+    /// fetched now. Refused for spam.
+    pub async fn remote_image(&self, gm_msgid: u64, n: u32) -> Result<(String, Vec<u8>)> {
+        if self.in_spam(gm_msgid)? {
+            return Err(CoreError::Refused("remote content in spam".into()));
+        }
+        let parsed = self.cached_body(gm_msgid)?.ok_or(CoreError::NotFound)?;
+        let url = render::remote_urls(&parsed)
+            .into_iter()
+            .nth(n as usize)
+            .ok_or(CoreError::NotFound)?;
+        let cached = self.lock().remote_cached(&url)?;
+        if let Some((mime, h)) = cached {
+            return Ok((mime, self.blobs.get(&h)?));
+        }
+        let (mime, bytes) = self.remote.fetch_image(&url).await?;
+        let h = self.blobs.put(&bytes)?;
+        self.lock().remote_cache_put(&url, &mime, &h)?;
+        Ok((mime, bytes))
     }
 
     /// Local search only: never touches the network.

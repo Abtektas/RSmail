@@ -174,3 +174,88 @@ async fn start_sync_twice_is_busy() {
     drop(handle);
     svc.sync_once().await.unwrap();
 }
+
+mod reader {
+    use super::*;
+    use rsmail_core::gmail::SpecialUse;
+
+    fn corpus(name: &str) -> Vec<u8> {
+        std::fs::read(format!(
+            "{}/tests/corpus/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    }
+
+    /// Inbox newsletter (msgid 20), inline-image mail (21), spam newsletter (22).
+    fn reader_box() -> FakeImap {
+        let mut fake = FakeImap::new();
+        let mut news = meta(20, 20, 20, Flags::empty(), &["\\Inbox"]);
+        news.from = "Shop <news@shop.no>".into();
+        fake.add(news);
+        fake.set_raw(20, corpus("newsletter.eml"));
+        fake.add(meta(21, 21, 21, Flags::empty(), &["\\Inbox"]));
+        fake.set_raw(21, corpus("apple-inline-image.eml"));
+        fake.add_to(SpecialUse::Junk, meta(22, 22, 22, Flags::empty(), &[]));
+        fake.set_raw(22, corpus("newsletter.eml"));
+        fake
+    }
+
+    #[tokio::test]
+    async fn cached_body_none_until_downloaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = reader_box();
+        let svc = service(&dir, &fake);
+        svc.sync_once().await.unwrap();
+        assert!(svc.cached_body(20).unwrap().is_none());
+        assert!(svc.render_message(20, false, false).unwrap().is_none());
+        svc.get_message_body(20).await.unwrap();
+        assert!(svc.cached_body(20).unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn allowed_sender_renders_remote() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = reader_box();
+        let svc = service(&dir, &fake);
+        svc.sync_once().await.unwrap();
+        svc.get_message_body(20).await.unwrap();
+        let r = svc.render_message(20, false, false).unwrap().unwrap();
+        assert!(r.remote_count > 0 && r.remote_urls.is_empty());
+        svc.allow_sender("shop.no").unwrap();
+        let r = svc.render_message(20, false, false).unwrap().unwrap();
+        assert!(!r.remote_urls.is_empty());
+    }
+
+    #[tokio::test]
+    async fn spam_never_allows_remote() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = reader_box();
+        let svc = service(&dir, &fake);
+        svc.sync_once().await.unwrap();
+        svc.get_message_body(22).await.unwrap();
+        let r = svc.render_message(22, false, true).unwrap().unwrap();
+        assert!(r.remote_count > 0 && r.remote_urls.is_empty());
+        assert!(matches!(
+            svc.remote_image(22, 0).await,
+            Err(CoreError::Refused(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn attachment_returns_part_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = reader_box();
+        let svc = service(&dir, &fake);
+        svc.sync_once().await.unwrap();
+        let parsed = svc.get_message_body(21).await.unwrap();
+        let part = parsed.parts.first().expect("inline image part");
+        let (info, bytes) = svc.attachment(21, part.idx).unwrap();
+        assert_eq!(info, *part);
+        assert_eq!(
+            bytes,
+            rsmail_core::mime::part_bytes(&corpus("apple-inline-image.eml"), part.idx).unwrap()
+        );
+        assert!(matches!(svc.attachment(21, 999), Err(CoreError::NotFound)));
+    }
+}
