@@ -149,3 +149,28 @@ async fn readonly_open_does_not_block_writer() {
     );
     handle.shutdown().await;
 }
+
+#[test]
+fn lock_released_on_drop_and_exclusive() {
+    use rsmail_core::lock::SyncLock;
+    let dir = tempfile::tempdir().unwrap();
+    let first = SyncLock::acquire(dir.path()).unwrap();
+    assert!(matches!(
+        SyncLock::acquire(dir.path()),
+        Err(CoreError::SyncBusy)
+    ));
+    drop(first);
+    SyncLock::acquire(dir.path()).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn start_sync_twice_is_busy() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = mailbox();
+    let svc = service(&dir, &fake);
+    let handle = svc.start_sync().unwrap();
+    assert!(matches!(svc.start_sync(), Err(CoreError::SyncBusy)));
+    assert!(matches!(svc.sync_once().await, Err(CoreError::SyncBusy)));
+    drop(handle);
+    svc.sync_once().await.unwrap();
+}

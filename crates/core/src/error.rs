@@ -39,6 +39,9 @@ pub enum CoreError {
     /// remote content in spam.
     #[error("refused: {0}")]
     Refused(String),
+    /// Another process is syncing this data dir.
+    #[error("another process is syncing this mailbox")]
+    SyncBusy,
 }
 
 pub type Result<T> = std::result::Result<T, CoreError>;

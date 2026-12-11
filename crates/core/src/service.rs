@@ -6,6 +6,7 @@ use crate::auth::{KeychainStore, OAuthClient, TokenManager};
 use crate::blobs::BlobStore;
 use crate::events::{CoreEvent, EventBus, SyncHealth};
 use crate::gmail::{GmailSession, Idle, ImapOps, SpecialUse};
+use crate::lock::SyncLock;
 use crate::mime::{self, ParsedMessage};
 use crate::search::{SearchHit, parse_query};
 use crate::store::{BodyState, MessageSummary, Store, ThreadCursor, ThreadSummary, View};
@@ -160,6 +161,7 @@ where
 
     /// Starts background sync with its own database connection.
     pub fn start_sync(&self) -> Result<SchedulerHandle> {
+        let lock = SyncLock::acquire(&self.data_dir)?;
         let store = Store::open(&self.db_path())?;
         let connect = self.connect.clone();
         Ok(Scheduler::spawn(
@@ -169,11 +171,13 @@ where
             store,
             self.blobs.clone(),
             self.bus.clone(),
-        ))
+        )
+        .hold(lock))
     }
 
     /// One header sync pass in the foreground (no bodies).
     pub async fn sync_once(&self) -> Result<SyncReport> {
+        let _lock = SyncLock::acquire(&self.data_dir)?;
         let mut store = Store::open(&self.db_path())?;
         let report = self
             .with_conn(async |conn| {

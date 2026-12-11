@@ -64,6 +64,20 @@ pub struct SchedulerHandle {
     wake: watch::Sender<u64>,
     shutdown: watch::Sender<bool>,
     tasks: Vec<JoinHandle<()>>,
+    lock: Option<crate::lock::SyncLock>,
+}
+
+/// Dropping the handle stops sync at once (tasks are aborted) and only then
+/// releases the sync lock.
+impl Drop for SchedulerHandle {
+    fn drop(&mut self) {
+        let _ = self.shutdown.send(true);
+        for t in &self.tasks {
+            t.abort();
+        }
+        self.tasks.clear();
+        self.lock.take();
+    }
 }
 
 impl SchedulerHandle {
@@ -72,11 +86,17 @@ impl SchedulerHandle {
         self.wake.send_modify(|n| *n += 1);
     }
 
-    pub async fn shutdown(self) {
+    pub async fn shutdown(mut self) {
         let _ = self.shutdown.send(true);
-        for t in self.tasks {
+        for t in std::mem::take(&mut self.tasks) {
             let _ = t.await;
         }
+    }
+
+    /// Keeps `lock` until the handle is dropped.
+    pub(crate) fn hold(mut self, lock: crate::lock::SyncLock) -> Self {
+        self.lock = Some(lock);
+        self
     }
 }
 
@@ -132,6 +152,7 @@ impl Scheduler {
             wake: wake_tx,
             shutdown: stop_tx,
             tasks: vec![tokio::spawn(worker.run()), tokio::spawn(idle.run())],
+            lock: None,
         }
     }
 }

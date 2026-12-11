@@ -39,6 +39,10 @@ async fn main() -> ExitCode {
             eprintln!("Not signed in (or the sign-in expired). Run: mailctl login --client <json>");
             ExitCode::FAILURE
         }
+        Err(Failure::Core(CoreError::SyncBusy)) => {
+            eprintln!("Another RSmail process is syncing this mailbox.");
+            ExitCode::FAILURE
+        }
         Err(Failure::Core(e)) => {
             eprintln!("error: {e}");
             ExitCode::FAILURE
