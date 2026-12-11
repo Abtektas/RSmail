@@ -1,0 +1,47 @@
+//! Tauri commands: thin wrappers around `MailService`. Errors reach the
+//! window as strings.
+
+use crate::dto;
+use crate::state::{AppState, Service};
+use rsmail_core::service::{MailService, default_data_dir};
+use std::path::PathBuf;
+use std::sync::Arc;
+use tauri::{AppHandle, State};
+
+pub type CmdResult<T> = Result<T, String>;
+
+pub fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+pub fn svc(state: &AppState) -> CmdResult<Arc<Service>> {
+    state.service().ok_or_else(|| "signed-out".to_owned())
+}
+
+/// `~/.config/mailclient/client_secret.json`, shared with `mailctl`.
+fn client_secret() -> Option<PathBuf> {
+    let p = PathBuf::from(std::env::var_os("HOME")?).join(".config/mailclient/client_secret.json");
+    p.exists().then_some(p)
+}
+
+#[tauri::command]
+pub fn account(state: State<'_, AppState>) -> Option<String> {
+    state.service().map(|s| s.email().to_owned())
+}
+
+/// Browser sign-in; "missing-client-secret" when there is no client file.
+#[tauri::command]
+pub async fn sign_in(app: AppHandle, state: State<'_, AppState>) -> CmdResult<String> {
+    let secret = client_secret().ok_or_else(|| "missing-client-secret".to_owned())?;
+    let svc = MailService::login(&default_data_dir().map_err(err)?, &secret)
+        .await
+        .map_err(err)?;
+    let email = svc.email().to_owned();
+    state.start(&app, svc);
+    Ok(email)
+}
+
+#[tauri::command]
+pub fn health(state: State<'_, AppState>) -> CmdResult<dto::Health> {
+    Ok(svc(&state)?.health().map_err(err)?.into())
+}
