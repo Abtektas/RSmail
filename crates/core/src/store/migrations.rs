@@ -5,9 +5,19 @@ use rusqlite::Connection;
 use std::path::Path;
 
 /// Migration `i` takes the schema from version `i` to `i + 1`.
-const MIGRATIONS: &[&str] = &[V1];
+const MIGRATIONS: &[&str] = &[V1, V2];
 
 pub const LATEST: i64 = MIGRATIONS.len() as i64;
+
+/// Remote images fetched for allowed mails, by URL.
+const V2: &str = r#"
+CREATE TABLE remote_cache (
+    url        TEXT PRIMARY KEY,
+    mime       TEXT NOT NULL,
+    blob       TEXT NOT NULL,
+    fetched_at INTEGER NOT NULL
+);
+"#;
 
 const V1: &str = r#"
 CREATE TABLE accounts (

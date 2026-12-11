@@ -807,6 +807,56 @@ impl Store {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    pub fn remote_cached(&self, url: &str) -> Result<Option<(String, BlobHash)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT mime, blob FROM remote_cache WHERE url = ?1",
+                [url],
+                |r| Ok((r.get(0)?, BlobHash(r.get(1)?))),
+            )
+            .optional()?)
+    }
+
+    pub fn remote_cache_put(&mut self, url: &str, mime: &str, h: &BlobHash) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO remote_cache (url, mime, blob, fetched_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![url, mime, h.0, crate::sync::unix_now()],
+        )?;
+        Ok(())
+    }
+
+    /// "Always show images" for an address or a whole domain.
+    pub fn allow_sender(&mut self, acct: AccountId, sender_or_domain: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO remote_content_allow (account_id, sender_or_domain)
+             VALUES (?1, ?2)",
+            params![acct, sender_or_domain.trim().to_lowercase()],
+        )?;
+        Ok(())
+    }
+
+    /// Whether `from` (a `From:` value) or its domain is allowed.
+    pub fn sender_allowed(&self, acct: AccountId, from: &str) -> Result<bool> {
+        let addr = match (from.rfind('<'), from.rfind('>')) {
+            (Some(a), Some(b)) if a < b => &from[a + 1..b],
+            _ => from,
+        }
+        .trim()
+        .to_lowercase();
+        let domain = addr
+            .rsplit_once('@')
+            .map(|(_, d)| d.to_owned())
+            .unwrap_or_default();
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM remote_content_allow
+                            WHERE account_id = ?1 AND sender_or_domain IN (?2, ?3))",
+            params![acct, addr, domain],
+            |r| r.get(0),
+        )?)
+    }
+
     /// The hit for one message, highlighted for `q`.
     pub fn search_hit(
         &self,

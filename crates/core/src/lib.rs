@@ -7,6 +7,7 @@ pub mod error;
 pub mod events;
 pub mod gmail;
 pub mod mime;
+pub mod remote;
 pub mod render;
 pub mod search;
 pub mod service;

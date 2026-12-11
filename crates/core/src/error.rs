@@ -35,6 +35,10 @@ pub enum CoreError {
     Throttled,
     #[error("not found")]
     NotFound,
+    /// A request the reader will not make: a private address, a non-image,
+    /// remote content in spam.
+    #[error("refused: {0}")]
+    Refused(String),
 }
 
 pub type Result<T> = std::result::Result<T, CoreError>;
