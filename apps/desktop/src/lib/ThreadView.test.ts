@@ -45,3 +45,17 @@ test('body_error_shows_retry', async () => {
   expect(loadBody).toHaveBeenCalledTimes(2);
   expect(screen.queryByRole('button', { name: strings.retry })).toBeNull();
 });
+
+test('spam_hides_show_images', async () => {
+  getThread.mockResolvedValue({
+    thrid: '8',
+    subject: 'Win',
+    messages: [{ msgid: '10', from: 'X <x@spam.example>', to: [], cc: [], date: 1, snippet: null, hasAttachments: false }],
+  });
+  loadBody.mockReset();
+  loadBody.mockResolvedValue({ remoteCount: 3, spam: true, attachments: [] });
+  render(ThreadView, { thrid: '8', onclose: () => {} });
+  await flush();
+  await screen.findByText(strings.imagesBlocked(3));
+  expect(screen.queryByRole('button', { name: strings.showImages })).toBeNull();
+});

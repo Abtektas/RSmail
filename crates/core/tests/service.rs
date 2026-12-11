@@ -243,6 +243,54 @@ mod reader {
     }
 
     #[tokio::test]
+    async fn remote_image_needs_an_allowing_render() {
+        use rsmail_core::blobs::BlobStore;
+        let dir = tempfile::tempdir().unwrap();
+        let fake = reader_box();
+        let svc = service(&dir, &fake);
+        svc.sync_once().await.unwrap();
+        svc.get_message_body(20).await.unwrap();
+        // Cache image 0 so the allowed call needs no network.
+        let parsed = svc.cached_body(20).unwrap().unwrap();
+        let url = rsmail_core::render::remote_urls(&parsed).remove(0);
+        let h = BlobStore::new(dir.path().join("blobs"))
+            .put(b"GIF89a")
+            .unwrap();
+        Store::open(&svc.db_path())
+            .unwrap()
+            .remote_cache_put(&url, "image/gif", &h)
+            .unwrap();
+        assert!(matches!(
+            svc.remote_image(20, 0).await,
+            Err(CoreError::Refused(_))
+        ));
+        svc.render_message(20, false, false).unwrap();
+        assert!(matches!(
+            svc.remote_image(20, 0).await,
+            Err(CoreError::Refused(_))
+        ));
+        svc.render_message(20, false, true).unwrap();
+        assert_eq!(
+            svc.remote_image(20, 0).await.unwrap(),
+            ("image/gif".to_owned(), b"GIF89a".to_vec())
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_body_fetch_times_out_and_reconnects() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut fake = reader_box();
+        let svc = service(&dir, &fake);
+        svc.sync_once().await.unwrap();
+        fake.set_fetch_delay(Duration::from_secs(3600));
+        let started = tokio::time::Instant::now();
+        assert!(svc.get_message_body(20).await.is_err());
+        assert!(started.elapsed() < Duration::from_secs(60));
+        fake.set_fetch_delay(Duration::ZERO);
+        svc.get_message_body(20).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn attachment_returns_part_bytes() {
         let dir = tempfile::tempdir().unwrap();
         let fake = reader_box();

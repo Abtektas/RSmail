@@ -20,9 +20,12 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 use tokio::sync::broadcast;
 
 const CLIENT_SECRET_KEY: &str = "client_secret_path";
+/// Longest wait for one on-demand IMAP step (connect, or select + fetch).
+const ON_DEMAND_TIMEOUT: Duration = Duration::from_secs(20);
 
 type BoxFuture<S> = Pin<Box<dyn Future<Output = Result<S>> + Send>>;
 
@@ -62,6 +65,9 @@ pub struct MailService<S> {
     on_demand: tokio::sync::Mutex<Option<S>>,
     cfg: SchedulerConfig,
     remote: RemoteFetcher,
+    /// Messages last rendered with remote images allowed; only these may
+    /// load `mail://localhost/remote/…`.
+    remote_ok: std::sync::Mutex<std::collections::HashSet<u64>>,
 }
 
 /// `~/Library/Application Support/mailclient`.
@@ -143,6 +149,7 @@ where
             on_demand: tokio::sync::Mutex::new(None),
             cfg: SchedulerConfig::default(),
             remote: RemoteFetcher::new(),
+            remote_ok: Default::default(),
         })
     }
 
@@ -313,6 +320,13 @@ where
         } else {
             RemotePolicy::Block
         };
+        let mut ok = self.remote_ok.lock().unwrap();
+        if allowed {
+            ok.insert(gm_msgid);
+        } else {
+            ok.remove(&gm_msgid);
+        }
+        drop(ok);
         Ok(Some(render::render(
             &parsed,
             gm_msgid,
@@ -346,6 +360,9 @@ where
     pub async fn remote_image(&self, gm_msgid: u64, n: u32) -> Result<(String, Vec<u8>)> {
         if self.in_spam(gm_msgid)? {
             return Err(CoreError::Refused("remote content in spam".into()));
+        }
+        if !self.remote_ok.lock().unwrap().contains(&gm_msgid) {
+            return Err(CoreError::Refused("remote images not allowed".into()));
         }
         let parsed = self.cached_body(gm_msgid)?.ok_or(CoreError::NotFound)?;
         let url = render::remote_urls(&parsed)
@@ -442,14 +459,21 @@ where
     }
 
     /// Runs `op` on the on-demand connection, connecting if needed. A
-    /// failed operation drops the connection so the next call reconnects.
+    /// failed or stalled operation drops the connection so the next call
+    /// reconnects: after sleep or a network change the old one can be
+    /// half-open and would otherwise hang every later call.
     async fn with_conn<T>(&self, op: impl AsyncFnOnce(&mut S) -> Result<T>) -> Result<T> {
+        let timed_out = || CoreError::Imap("Gmail did not answer in time".into());
         let mut slot = self.on_demand.lock().await;
         let mut conn = match slot.take() {
             Some(c) => c,
-            None => self.connect.connect().await?,
+            None => tokio::time::timeout(ON_DEMAND_TIMEOUT, self.connect.connect())
+                .await
+                .map_err(|_| timed_out())??,
         };
-        let out = op(&mut conn).await;
+        let out = tokio::time::timeout(ON_DEMAND_TIMEOUT, op(&mut conn))
+            .await
+            .unwrap_or_else(|_| Err(timed_out()));
         if out.is_ok() {
             *slot = Some(conn);
         }

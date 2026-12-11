@@ -100,8 +100,9 @@
               </button>
               {#if body.info.remoteCount > 0 && !images[m.msgid] && !plain[m.msgid]}
                 <span class="blocked">{strings.imagesBlocked(body.info.remoteCount)}</span>
-                <button onclick={() => (images[m.msgid] = true)}>{strings.showImages}</button>
+                <!-- Spam never loads remote content (Rust refuses it too). -->
                 {#if !body.info.spam}
+                  <button onclick={() => (images[m.msgid] = true)}>{strings.showImages}</button>
                   <button onclick={() => allow(m)}>{strings.alwaysFor(senderAddress(m.from))}</button>
                 {/if}
               {/if}

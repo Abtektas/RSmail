@@ -38,13 +38,13 @@
   async function refresh() {
     if (!email) return;
     [counts, health] = await Promise.all([api.unreadCounts(), api.health()]);
-    syncBusy ||= health.syncBusy;
+    syncBusy = health.syncBusy;
   }
 
   onMount(() => {
     const offs = [
       onEvent('auth-required', () => (signedOut = true)),
-      onEvent('sync-busy', () => (syncBusy = true)),
+      onEvent<{ busy: boolean }>('sync-busy', (p) => (syncBusy = p.busy)),
       onEvent<Health>('sync-status', (h) => (health = h)),
       onEvent('threads-changed', () => {
         changed++;

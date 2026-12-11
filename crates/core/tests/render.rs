@@ -220,3 +220,43 @@ fn quotes_fold() {
         assert!(r.html.matches("</details>").count() == 1, "{name}");
     }
 }
+
+#[test]
+fn css_escapes_and_mail_urls_never_survive() {
+    let html = r#"<html><head><style>p{background:\75rl(https://evil.example/a.png)} b{background:url(mail://localhost/remote/1/0)}</style></head><body>
+<p style="background:\000075rl(https://evil.example/b.png)">x</p>
+<div style="background-image:url('mail://localhost/remote/1/1')">y</div>
+<i style="background:u\72l(https://evil.example/c.png)">z</i></body></html>"#;
+    let parsed = mime::ParsedMessage {
+        text: None,
+        html: Some(html.into()),
+        parts: vec![],
+        warnings: vec![],
+    };
+    for policy in [RemotePolicy::Block, RemotePolicy::Allow] {
+        let r = render(
+            &parsed,
+            1,
+            &RenderOpts {
+                plain: false,
+                remote: policy,
+            },
+        );
+        let lower = r.html.to_ascii_lowercase();
+        assert!(
+            !lower.contains("url(https://evil"),
+            "{policy:?}: {}",
+            r.html
+        );
+        assert!(
+            !r.html.contains('\\'),
+            "escape survived, {policy:?}: {}",
+            r.html
+        );
+        assert!(
+            !r.html.contains("mail://localhost/remote"),
+            "{policy:?}: {}",
+            r.html
+        );
+    }
+}

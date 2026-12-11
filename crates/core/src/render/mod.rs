@@ -187,7 +187,39 @@ fn sanitize(html: &str, gm_msgid: u64, policy: RemotePolicy) -> Sanitized {
 
 /// Removes `@import` rules and remote `url(…)` values from CSS. Returns
 /// the CSS and how many references it removed.
+/// Removes CSS escapes (`\\75`, `\\u`, `\\` + newline), so an escaped
+/// `url(` or `@import` cannot hide from the scan. Removing never creates
+/// markup such as `<`, and a `url(` formed by the removal is still seen.
+fn drop_css_escapes(css: &str) -> Cow<'_, str> {
+    if !css.contains('\\') {
+        return Cow::Borrowed(css);
+    }
+    let mut out = String::with_capacity(css.len());
+    let mut it = css.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let mut hex = 0;
+        while hex < 6 && it.peek().is_some_and(char::is_ascii_hexdigit) {
+            it.next();
+            hex += 1;
+        }
+        if hex > 0 {
+            if it.peek().is_some_and(|c| c.is_ascii_whitespace()) {
+                it.next();
+            }
+        } else {
+            it.next();
+        }
+    }
+    Cow::Owned(out)
+}
+
 fn strip_remote_css(css: &str) -> (String, u32) {
+    let css = drop_css_escapes(css);
+    let css = css.as_ref();
     let mut out = String::with_capacity(css.len());
     let mut n = 0;
     let mut rest = css;
@@ -206,7 +238,11 @@ fn strip_remote_css(css: &str) -> (String, u32) {
                     .trim()
                     .trim_matches(|c| c == '"' || c == '\'');
                 out.push_str(&rest[..u]);
-                if is_remote(inner) || inner.contains('\\') {
+                // `mail:` too: CSS must never reach the remote-image route.
+                if is_remote(inner)
+                    || inner.contains('\\')
+                    || inner.to_ascii_lowercase().starts_with("mail:")
+                {
                     out.push_str("none");
                     n += 1;
                 } else {

@@ -3,13 +3,17 @@
 use crate::dto;
 use crate::events::{Outgoing, forward};
 use rsmail_core::CoreError;
-use rsmail_core::gmail::GmailSession;
+use rsmail_core::gmail::{GmailSession, Idle, ImapOps};
 use rsmail_core::service::MailService;
 use rsmail_core::sync::scheduler::SchedulerHandle;
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use tauri::{AppHandle, Emitter};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager};
+
+/// How often a busy sync lock is tried again.
+const SYNC_RETRY: Duration = Duration::from_secs(60);
 
 pub type Service = MailService<GmailSession>;
 
@@ -41,12 +45,43 @@ impl AppState {
         match svc.start_sync() {
             Ok(h) => *self.sync.lock().unwrap() = Some(h),
             Err(CoreError::SyncBusy) => {
+                // Another process (e.g. `mailctl sync`) syncs now; take
+                // over once it quits.
                 self.busy.store(true, Ordering::Relaxed);
-                let _ = app.emit("sync-busy", json!({}));
+                let _ = app.emit("sync-busy", json!({ "busy": true }));
+                let (app, svc) = (app.clone(), svc.clone());
+                tauri::async_runtime::spawn(async move {
+                    match acquire_sync(&svc, SYNC_RETRY).await {
+                        Ok(h) => {
+                            let st = app.state::<AppState>();
+                            *st.sync.lock().unwrap() = Some(h);
+                            st.busy.store(false, Ordering::Relaxed);
+                            let _ = app.emit("sync-busy", json!({ "busy": false }));
+                        }
+                        Err(e) => eprintln!("sync did not start: {e}"),
+                    }
+                });
             }
             Err(e) => eprintln!("sync did not start: {e}"),
         }
         *self.svc.write().unwrap() = Some(svc);
+    }
+}
+
+/// Starts sync, trying again every `every` while another process holds
+/// the sync lock.
+pub async fn acquire_sync<S>(
+    svc: &MailService<S>,
+    every: Duration,
+) -> rsmail_core::Result<SchedulerHandle>
+where
+    S: ImapOps + Idle + Send + 'static,
+{
+    loop {
+        match svc.start_sync() {
+            Err(CoreError::SyncBusy) => tokio::time::sleep(every).await,
+            other => return other,
+        }
     }
 }
 
@@ -57,4 +92,34 @@ fn emit(app: &AppHandle, o: Outgoing) {
         Outgoing::SyncStatus(h) => app.emit("sync-status", dto::Health::from(h)),
         Outgoing::AuthRequired => app.emit("auth-required", json!({})),
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rsmail_core::testing::FakeImap;
+    use std::time::Duration;
+
+    fn service(dir: &std::path::Path) -> MailService<FakeImap> {
+        let fake = FakeImap::new();
+        MailService::with_connector(dir, "u@example.com", move || {
+            let c = fake.clone();
+            async move { Ok::<_, CoreError>(c) }
+        })
+        .unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sync_starts_once_the_other_holder_quits() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = service(dir.path()).start_sync().unwrap();
+        let svc = Arc::new(service(dir.path()));
+        let s = svc.clone();
+        let task = tokio::spawn(async move { acquire_sync(&s, Duration::from_secs(60)).await });
+        tokio::time::sleep(Duration::from_secs(61)).await;
+        assert!(!task.is_finished());
+        drop(other);
+        tokio::time::sleep(Duration::from_secs(61)).await;
+        assert!(task.await.unwrap().is_ok());
+    }
 }
