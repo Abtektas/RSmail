@@ -4,8 +4,12 @@
 pub mod auth;
 pub mod blobs;
 pub mod error;
+pub mod gmail;
 pub mod search;
 pub mod store;
+pub mod sync;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
 pub use error::{AuthError, CoreError, Result};
 

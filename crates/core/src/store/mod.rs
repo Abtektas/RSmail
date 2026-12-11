@@ -106,20 +106,22 @@ impl Store {
             })?)
     }
 
-    pub fn ensure_folder(
+    /// The folder with the given special-use attribute (`\All`, `\Junk`,
+    /// `\Trash`). Folders are keyed by special use, never by their
+    /// (localised) name, so the attribute is also stored as the path.
+    pub fn ensure_special_folder(
         &mut self,
         acct: AccountId,
-        path: &str,
-        special_use: Option<&str>,
+        special_use: &str,
     ) -> Result<FolderId> {
         self.conn.execute(
-            "INSERT INTO folders (account_id, path, special_use) VALUES (?1, ?2, ?3)
-             ON CONFLICT (account_id, path) DO UPDATE SET special_use = excluded.special_use",
-            params![acct, path, special_use],
+            "INSERT INTO folders (account_id, path, special_use) VALUES (?1, ?2, ?2)
+             ON CONFLICT (account_id, path) DO NOTHING",
+            params![acct, special_use],
         )?;
         Ok(self.conn.query_row(
             "SELECT id FROM folders WHERE account_id = ?1 AND path = ?2",
-            params![acct, path],
+            params![acct, special_use],
             |r| r.get(0),
         )?)
     }
@@ -155,6 +157,26 @@ impl Store {
             "UPDATE messages SET category = ?3 WHERE account_id = ?1 AND gm_msgid = ?2",
             params![acct, gm_msgid as i64, category],
         )?;
+        Ok(())
+    }
+
+    /// Sets the category of the messages at `uids` in `folder`.
+    pub fn set_category_for_uids(
+        &mut self,
+        folder: FolderId,
+        uids: &[u32],
+        category: &str,
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "UPDATE messages SET category = ?3 WHERE folder_id = ?1 AND uid = ?2",
+            )?;
+            for uid in uids {
+                stmt.execute(params![folder, uid, category])?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -337,7 +359,7 @@ fn set_labels(tx: &Transaction, acct: AccountId, message_id: i64, labels: &[Stri
         [message_id],
     )?;
     for name in labels {
-        let system_kind = name.starts_with('\\').then_some(name.as_str());
+        let system_kind = crate::gmail::labels::system_kind(name);
         tx.execute(
             "INSERT INTO labels (account_id, name, system_kind) VALUES (?1, ?2, ?3)
              ON CONFLICT (account_id, name) DO NOTHING",

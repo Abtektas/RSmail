@@ -15,9 +15,7 @@ pub fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(&dir.path().join("mail.db")).unwrap();
     let acct = store.ensure_account("user@example.com").unwrap();
-    let all_mail = store
-        .ensure_folder(acct, "[Gmail]/All Mail", Some("\\All"))
-        .unwrap();
+    let all_mail = store.ensure_special_folder(acct, "\\All").unwrap();
     Fixture {
         dir,
         store,

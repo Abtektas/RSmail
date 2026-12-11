@@ -1,0 +1,278 @@
+//! The real Gmail IMAP session (TLS, XOAUTH2).
+//!
+//! FETCH and SEARCH go through `run_command` + `read_response`, not the
+//! typed fetch stream: only the parsed response carries `X-GM-THRID`
+//! (spike S8), and it also shows us unsolicited responses.
+
+use super::parse;
+use crate::auth::{TokenManager, xoauth2_payload};
+use crate::gmail::{FlagUpdate, ImapOps, SelectInfo, SpecialUse};
+use crate::store::MessageMeta;
+use crate::{CoreError, Result};
+use async_imap::imap_proto::{AttributeValue, MailboxDatum, NameAttribute, Response, Status};
+use futures_util::TryStreamExt;
+use std::collections::HashMap;
+use std::ops::RangeInclusive;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
+use tokio_rustls::client::TlsStream;
+use tokio_rustls::rustls::pki_types::ServerName;
+use tokio_rustls::rustls::{ClientConfig, RootCertStore};
+
+const HOST: &str = "imap.gmail.com";
+const PORT: u16 = 993;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Capabilities sync depends on.
+const REQUIRED_CAPS: [&str; 2] = ["X-GM-EXT-1", "CONDSTORE"];
+
+const META_ITEMS: &str = "UID FLAGS INTERNALDATE RFC822.SIZE MODSEQ X-GM-MSGID X-GM-THRID X-GM-LABELS \
+    BODY.PEEK[HEADER.FIELDS (SUBJECT FROM TO CC MESSAGE-ID IN-REPLY-TO REFERENCES)]";
+
+type Session = async_imap::Session<TlsStream<TcpStream>>;
+
+/// A logged-in IMAP connection to Gmail.
+pub struct GmailSession {
+    session: Session,
+    folders: HashMap<SpecialUse, String>,
+}
+
+struct XOAuth2 {
+    payload: String,
+    sent: bool,
+}
+
+impl async_imap::Authenticator for &mut XOAuth2 {
+    type Response = String;
+
+    fn process(&mut self, _challenge: &[u8]) -> String {
+        // On failure Gmail sends an error challenge; an empty reply ends
+        // the exchange so the tagged NO comes back.
+        if self.sent {
+            return String::new();
+        }
+        self.sent = true;
+        self.payload.clone()
+    }
+}
+
+impl GmailSession {
+    pub async fn connect(email: &str, tokens: &TokenManager) -> Result<GmailSession> {
+        let token = tokens.access_token().await?;
+        let mut roots = RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let config = ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((HOST, PORT)))
+            .await
+            .map_err(|_| CoreError::Imap("connect timed out".into()))??;
+        let name = ServerName::try_from(HOST).expect("valid host name");
+        let tls = TlsConnector::from(Arc::new(config))
+            .connect(name, tcp)
+            .await?;
+
+        let mut client = async_imap::Client::new(tls);
+        client
+            .read_response()
+            .await?
+            .ok_or_else(|| CoreError::Imap("no greeting".into()))?;
+        let mut auth = XOAuth2 {
+            payload: xoauth2_payload(email, &token),
+            sent: false,
+        };
+        let mut session = client
+            .authenticate("XOAUTH2", &mut auth)
+            .await
+            .map_err(|(e, _)| CoreError::Imap(format!("authentication failed: {e}")))?;
+
+        let caps = session.capabilities().await.map_err(imap_err)?;
+        for cap in REQUIRED_CAPS {
+            if !caps.has_str(cap) {
+                return Err(CoreError::Imap(format!("server lacks {cap}")));
+            }
+        }
+
+        let names: Vec<_> = session
+            .list(Some(""), Some("*"))
+            .await
+            .map_err(imap_err)?
+            .try_collect()
+            .await
+            .map_err(imap_err)?;
+        let mut folders = HashMap::new();
+        for n in &names {
+            for attr in n.attributes() {
+                let special = match attr {
+                    NameAttribute::All => SpecialUse::All,
+                    NameAttribute::Junk => SpecialUse::Junk,
+                    NameAttribute::Trash => SpecialUse::Trash,
+                    _ => continue,
+                };
+                folders.insert(special, n.name().to_owned());
+            }
+        }
+        if !folders.contains_key(&SpecialUse::All) {
+            return Err(CoreError::Imap("no \\All folder".into()));
+        }
+        Ok(GmailSession { session, folders })
+    }
+
+    /// Sends one command and hands every untagged response to `on` until
+    /// the command completes. `verb` names the command in errors; the full
+    /// command can hold search terms and is never put in an error.
+    async fn command(
+        &mut self,
+        verb: &str,
+        cmd: &str,
+        mut on: impl FnMut(&Response<'_>),
+    ) -> Result<()> {
+        let id = self.session.run_command(cmd).await.map_err(imap_err)?;
+        loop {
+            let resp = self
+                .session
+                .read_response()
+                .await?
+                .ok_or_else(|| CoreError::Imap("connection closed".into()))?;
+            match resp.parsed() {
+                Response::Done {
+                    tag,
+                    status,
+                    outcome,
+                } if *tag == id => {
+                    if matches!(status, Status::Ok) {
+                        return Ok(());
+                    }
+                    let info = outcome.information.as_deref().unwrap_or("");
+                    if info.contains("THROTTLED") || info.contains("OVERQUOTA") {
+                        return Err(CoreError::Throttled);
+                    }
+                    return Err(CoreError::Imap(format!("{verb} failed: {status:?} {info}")));
+                }
+                other => on(other),
+            }
+        }
+    }
+
+    async fn uid_search(&mut self, verb: &str, cmd: &str) -> Result<Vec<u32>> {
+        let mut uids = Vec::new();
+        self.command(verb, cmd, |r| {
+            if let Response::MailboxData(MailboxDatum::Search(found)) = r {
+                uids.extend_from_slice(found);
+            }
+        })
+        .await?;
+        uids.sort_unstable();
+        uids.dedup();
+        Ok(uids)
+    }
+}
+
+impl ImapOps for GmailSession {
+    async fn select(&mut self, folder: SpecialUse) -> Result<SelectInfo> {
+        let path = self
+            .folders
+            .get(&folder)
+            .ok_or_else(|| CoreError::Imap(format!("no {} folder", folder.attr())))?
+            .clone();
+        let mb = self
+            .session
+            .select_condstore(&path)
+            .await
+            .map_err(imap_err)?;
+        let missing = |what: &str| CoreError::Imap(format!("SELECT without {what}"));
+        Ok(SelectInfo {
+            uidvalidity: mb.uid_validity.ok_or_else(|| missing("UIDVALIDITY"))?,
+            uidnext: mb.uid_next.ok_or_else(|| missing("UIDNEXT"))?,
+            highestmodseq: mb.highest_modseq.ok_or_else(|| missing("HIGHESTMODSEQ"))?,
+            exists: mb.exists,
+        })
+    }
+
+    async fn fetch_meta(&mut self, uids: RangeInclusive<u32>) -> Result<Vec<MessageMeta>> {
+        let cmd = format!("UID FETCH {}:{} ({META_ITEMS})", uids.start(), uids.end());
+        let mut out = Vec::new();
+        self.command("UID FETCH", &cmd, |r| {
+            if let Response::Fetch(_, attrs) = r
+                && let Some(m) = parse::message_meta(attrs)
+                && uids.contains(&m.uid)
+            {
+                out.push(m);
+            }
+        })
+        .await?;
+        Ok(out)
+    }
+
+    async fn fetch_changed(
+        &mut self,
+        since_modseq: u64,
+        uids: RangeInclusive<u32>,
+    ) -> Result<Vec<FlagUpdate>> {
+        let cmd = format!(
+            "UID FETCH {}:{} (UID FLAGS X-GM-LABELS) (CHANGEDSINCE {since_modseq})",
+            uids.start(),
+            uids.end()
+        );
+        let mut out = Vec::new();
+        self.command("UID FETCH CHANGEDSINCE", &cmd, |r| {
+            if let Response::Fetch(_, attrs) = r
+                && let Some(u) = parse::flag_update(attrs)
+                && uids.contains(&u.uid)
+            {
+                out.push(u);
+            }
+        })
+        .await?;
+        Ok(out)
+    }
+
+    async fn search_all_uids(&mut self) -> Result<Vec<u32>> {
+        self.uid_search("UID SEARCH", "UID SEARCH ALL").await
+    }
+
+    async fn search_raw(&mut self, gmail_query: &str) -> Result<Vec<u32>> {
+        if !gmail_query.is_ascii() || gmail_query.contains(['\r', '\n']) {
+            // Non-ASCII needs CHARSET UTF-8 with a literal; no caller needs
+            // it yet.
+            return Err(CoreError::Imap("X-GM-RAW query must be ASCII".into()));
+        }
+        let quoted = gmail_query.replace('\\', "\\\\").replace('"', "\\\"");
+        self.uid_search(
+            "UID SEARCH X-GM-RAW",
+            &format!("UID SEARCH X-GM-RAW \"{quoted}\""),
+        )
+        .await
+    }
+
+    async fn fetch_raw(&mut self, uid: u32) -> Result<Vec<u8>> {
+        let mut raw = None;
+        self.command(
+            "UID FETCH BODY",
+            &format!("UID FETCH {uid} (UID BODY.PEEK[])"),
+            |r| {
+                if let Response::Fetch(_, attrs) = r
+                    && attrs
+                        .iter()
+                        .any(|a| matches!(a, AttributeValue::Uid(u) if *u == uid))
+                {
+                    for a in attrs {
+                        if let AttributeValue::BodySection { data: Some(d), .. } = a {
+                            raw = Some(d.to_vec());
+                        }
+                    }
+                }
+            },
+        )
+        .await?;
+        raw.ok_or(CoreError::NotFound)
+    }
+}
+
+fn imap_err(e: async_imap::error::Error) -> CoreError {
+    match e {
+        async_imap::error::Error::Io(io) => CoreError::Io(io),
+        other => CoreError::Imap(other.to_string()),
+    }
+}
