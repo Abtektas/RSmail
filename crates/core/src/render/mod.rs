@@ -1,0 +1,281 @@
+//! Turns a parsed mail into a self-contained, inert HTML document for the
+//! sandboxed mail frame (main design §7, spikes S5 and S6).
+//!
+//! Layers: an `ammonia` allowlist removes scripts, forms, event handlers
+//! and every tag that can navigate or embed; remote references are removed
+//! (or, once allowed, pointed at the `mail://` proxy); the document CSP only
+//! lets `mail:` and `data:` images and the one pinned [`FRAME_SCRIPT`] run.
+
+use crate::mime::ParsedMessage;
+use base64::Engine;
+use sha2::{Digest, Sha256};
+use std::borrow::Cow;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+
+/// The only script a mail document may run: it reports the document
+/// height to the parent and turns link clicks into `{open, text}` messages,
+/// so links never navigate the frame.
+pub const FRAME_SCRIPT: &str = "(function(){function h(){parent.postMessage({h:document.documentElement.scrollHeight},'*')}addEventListener('load',h);document.addEventListener('load',function(e){if(e.target.tagName==='IMG')h()},true);document.addEventListener('toggle',h,true);document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a[href]');if(a){e.preventDefault();parent.postMessage({open:a.href,text:a.textContent},'*')}},true);h()})()";
+
+/// What to do with images and styles that live on other servers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemotePolicy {
+    Block,
+    /// Images point at `mail://localhost/remote/<msgid>/<n>`; Rust fetches
+    /// them. CSS backgrounds and `srcset` stay blocked.
+    Allow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RenderOpts {
+    pub plain: bool,
+    pub remote: RemotePolicy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rendered {
+    pub html: String,
+    /// Value of the document's `Content-Security-Policy` header.
+    pub csp: String,
+    /// Remote references removed; above zero the UI offers "Show images".
+    pub remote_count: u32,
+    /// Originals of the proxied images, in `n` order (`Allow` only).
+    pub remote_urls: Vec<String>,
+}
+
+/// The CSP for every mail document.
+pub fn csp() -> String {
+    let hash = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(FRAME_SCRIPT));
+    format!(
+        "default-src 'none'; img-src mail: data:; style-src 'unsafe-inline'; script-src 'sha256-{hash}'"
+    )
+}
+
+pub fn render(parsed: &ParsedMessage, gm_msgid: u64, opts: &RenderOpts) -> Rendered {
+    let (body, styles, themed, remote_count, remote_urls) = match (&parsed.html, opts.plain) {
+        (Some(html), false) => {
+            let s = sanitize(html, gm_msgid, opts.remote);
+            let (styles, css_removed) = style_blocks(html);
+            (
+                s.html,
+                styles,
+                !has_own_colours(html),
+                s.removed + css_removed,
+                s.proxied,
+            )
+        }
+        _ => (
+            plain_html(parsed.text.as_deref().unwrap_or("")),
+            String::new(),
+            true,
+            0,
+            Vec::new(),
+        ),
+    };
+    let scheme = if themed { "light dark" } else { "light" };
+    let html = format!(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>{BASE_CSS}:root{{color-scheme: {scheme};}}</style><style>{styles}</style></head><body>{body}<script>{FRAME_SCRIPT}</script></body></html>"
+    );
+    Rendered {
+        html,
+        csp: csp(),
+        remote_count,
+        remote_urls,
+    }
+}
+
+const BASE_CSS: &str = "body{margin:0;padding:4px 2px;font:16px/1.5 -apple-system,BlinkMacSystemFont,\"SF Pro Text\",system-ui,sans-serif;overflow-wrap:anywhere}img{max-width:100%;height:auto}pre.plain{white-space:pre-wrap;font:inherit;margin:0}";
+
+/// A mail that sets its own colours or backgrounds is shown as a white
+/// card in both themes; one without follows the app's theme.
+fn has_own_colours(html: &str) -> bool {
+    let l = html.to_ascii_lowercase();
+    ["bgcolor", "background", "color:", "<style"]
+        .iter()
+        .any(|k| l.contains(k))
+}
+
+struct Sanitized {
+    html: String,
+    removed: u32,
+    proxied: Vec<String>,
+}
+
+fn is_remote(url: &str) -> bool {
+    let u = url.trim_start().to_ascii_lowercase();
+    u.starts_with("http:") || u.starts_with("https:") || u.starts_with("//")
+}
+
+/// Grey box shown in place of a blocked image; keeps its size attributes.
+const BLOCKED_IMG: &str = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'%3E%3Crect width='16' height='16' fill='%23d8d8d8'/%3E%3C/svg%3E";
+
+fn sanitize(html: &str, gm_msgid: u64, policy: RemotePolicy) -> Sanitized {
+    let removed = Arc::new(Mutex::new(0u32));
+    let proxied = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (r, p) = (removed.clone(), proxied.clone());
+    let mut builder = ammonia::Builder::default();
+    builder.attribute_filter(move |el, attr, val| match attr {
+        "style" => {
+            let (css, n) = strip_remote_css(val);
+            *r.lock().unwrap() += n;
+            Some(Cow::Owned(css))
+        }
+        "src" | "srcset" | "background" | "poster" if is_remote(val) => {
+            if el == "img" && attr == "src" {
+                if policy == RemotePolicy::Allow {
+                    let mut list = p.lock().unwrap();
+                    list.push(val.trim().to_owned());
+                    return Some(Cow::Owned(format!(
+                        "mail://localhost/remote/{gm_msgid}/{}",
+                        list.len() - 1
+                    )));
+                }
+                *r.lock().unwrap() += 1;
+                return Some(Cow::Borrowed(BLOCKED_IMG));
+            }
+            *r.lock().unwrap() += 1;
+            None
+        }
+        _ => Some(Cow::Borrowed(val)),
+    });
+    let clean = builder
+        .add_tags(["font", "center", "details", "summary"])
+        .add_generic_attributes([
+            "style",
+            "class",
+            "align",
+            "valign",
+            "width",
+            "height",
+            "bgcolor",
+            "border",
+            "cellpadding",
+            "cellspacing",
+            "dir",
+            "color",
+            "face",
+            "size",
+            "background",
+        ])
+        .url_schemes(HashSet::from(["http", "https", "mailto", "cid", "data"]))
+        .url_relative(ammonia::UrlRelative::Deny)
+        .link_rel(Some("noopener noreferrer"))
+        .strip_comments(true)
+        .clean(html)
+        .to_string();
+    let removed = *removed.lock().unwrap();
+    let proxied = std::mem::take(&mut *proxied.lock().unwrap());
+    Sanitized {
+        html: clean,
+        removed,
+        proxied,
+    }
+}
+
+/// Removes `@import` rules and remote `url(…)` values from CSS. Returns
+/// the CSS and how many references it removed.
+fn strip_remote_css(css: &str) -> (String, u32) {
+    let mut out = String::with_capacity(css.len());
+    let mut n = 0;
+    let mut rest = css;
+    loop {
+        let lower = rest.to_ascii_lowercase();
+        let next_url = lower.find("url(");
+        let next_imp = lower.find("@import");
+        match (next_url, next_imp) {
+            (None, None) => {
+                out.push_str(rest);
+                break;
+            }
+            (Some(u), i) if i.is_none_or(|i| u < i) => {
+                let end = rest[u..].find(')').map_or(rest.len(), |e| u + e + 1);
+                let inner = rest[u + 4..end.saturating_sub(1).max(u + 4)]
+                    .trim()
+                    .trim_matches(|c| c == '"' || c == '\'');
+                out.push_str(&rest[..u]);
+                if is_remote(inner) || inner.contains('\\') {
+                    out.push_str("none");
+                    n += 1;
+                } else {
+                    out.push_str(&rest[u..end]);
+                }
+                rest = &rest[end..];
+            }
+            (_, Some(i)) => {
+                let end = rest[i..].find(';').map_or(rest.len(), |e| i + e + 1);
+                out.push_str(&rest[..i]);
+                n += 1;
+                rest = &rest[end..];
+            }
+            _ => unreachable!(),
+        }
+    }
+    (out, n)
+}
+
+/// The text of every `<style>` element, cleaned, safe to put inside one
+/// `<style>` element (no `</` can close it).
+fn style_blocks(html: &str) -> (String, u32) {
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::new();
+    let mut n = 0;
+    let mut pos = 0;
+    while let Some(s) = lower[pos..].find("<style") {
+        let open_end = match lower[pos + s..].find('>') {
+            Some(e) => pos + s + e + 1,
+            None => break,
+        };
+        let close = lower[open_end..]
+            .find("</style")
+            .map_or(html.len(), |c| open_end + c);
+        let (css, k) = strip_remote_css(&html[open_end..close]);
+        out.push_str(&css.replace("</", "<\\/"));
+        out.push('\n');
+        n += k;
+        pos = close.max(open_end);
+        if pos >= html.len() {
+            break;
+        }
+        pos += 1;
+    }
+    (out, n)
+}
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Plain text as HTML: escaped, with `http`, `https` and `mailto` links.
+fn plain_html(text: &str) -> String {
+    let mut out = String::from("<pre class=\"plain\">");
+    let mut last = 0;
+    for (start, word) in words_with_pos(text) {
+        let lower = word.to_ascii_lowercase();
+        if !["http://", "https://", "mailto:"]
+            .iter()
+            .any(|p| lower.starts_with(p))
+        {
+            continue;
+        }
+        let link = word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '\'', '"']);
+        if link.len() <= 8 {
+            continue;
+        }
+        out.push_str(&escape(&text[last..start]));
+        let l = escape(link);
+        out.push_str(&format!("<a href=\"{l}\">{l}</a>"));
+        last = start + link.len();
+    }
+    out.push_str(&escape(&text[last..]));
+    out.push_str("</pre>");
+    out
+}
+
+fn words_with_pos(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.split_whitespace()
+        .map(move |w| (w.as_ptr() as usize - text.as_ptr() as usize, w))
+}
