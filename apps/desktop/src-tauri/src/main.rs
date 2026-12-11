@@ -12,7 +12,11 @@ use rsmail_core::service::{MailService, default_data_dir};
 use state::AppState;
 use tauri::Manager;
 
+/// Process start, for the `RSMAIL_TIMING` cold-start log.
+pub static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
 fn main() {
+    STARTED.get_or_init(std::time::Instant::now);
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())

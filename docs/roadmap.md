@@ -6,7 +6,7 @@ Tasarım: [2026-12-10-gmail-client-design.md](2026-12-10-gmail-client-design.md)
 |---|---|---|---|---|
 | **F0 Spike'lar** | `spikes/imap_probe`, `spikes/tauri_render`, `docs/spike-results.md` | S1–S8 cevaplandı, tasarım güncellendi | [plan](superpowers/plans/2026-12-10-f0-f1a-core.md) | 1 hafta |
 | **F1a Çekirdek (arayüzsüz)** | `crates/core` + `mailctl` komut satırı aracı | `mailctl sync` gerçek hesabı senkronlar, `list/show/search` doğru çalışır, IDLE ile yeni mail 10 sn içinde görünür | [plan](superpowers/plans/2026-12-10-f0-f1a-core.md) | 3–4 hafta |
-| F1b Okuyucu arayüzü | Tauri kabuğu, thread listesi, mail görünümü, `mail://` şeması, ekler, arama | Gmail web yerine okuma için kullanılabilir | ayrı plan, F1a sonunda | 3 hafta |
+| F1b Okuyucu arayüzü | Tauri kabuğu, thread listesi, mail görünümü, `mail://` şeması, ekler, arama | Gmail web yerine okuma için kullanılabilir | [plan](superpowers/plans/2026-12-11-f1b-reader.md), [kabul](f1b-acceptance.md) | 3 hafta |
 | F2 İşlemler | Op kuyruğu, arşivle, sil, etiket, yıldız, geri al, kısayollar | Gelen kutusu yönetilebilir | ayrı plan | 2 hafta |
 | F3 Yazma | TipTap, MIME üretimi, ekler, taslaklar, gönder ve geri al | Mail gönderilebilir, hiç kaybolmaz | ayrı plan | 3 hafta |
 | F4 Günlük kullanım | Bildirim, tepsi, otomatik başlatma, tanılama ekranı, cila | 1 hafta Gmail web açılmaz | ayrı plan | 2 hafta |

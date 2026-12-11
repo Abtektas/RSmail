@@ -76,7 +76,24 @@ pub fn list_threads(
     let rows = svc(&state)?
         .list_threads(view.into(), after, limit.min(1000))
         .map_err(err)?;
+    log_first_list();
     Ok(rows.into_iter().map(Into::into).collect())
+}
+
+/// With `RSMAIL_TIMING` set, prints once how long after process start the
+/// first list page was served (acceptance: cold start < 1 s).
+fn log_first_list() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    if std::env::var_os("RSMAIL_TIMING").is_some() {
+        ONCE.call_once(|| {
+            if let Some(t) = crate::STARTED.get() {
+                eprintln!(
+                    "timing: first list page {} ms after start",
+                    t.elapsed().as_millis()
+                );
+            }
+        });
+    }
 }
 
 #[tauri::command]

@@ -1,0 +1,32 @@
+From: Attacker <evil@example.com>
+To: user@example.com
+Subject: Hostile canary
+Date: Thu, 10 Dec 2026 10:00:00 +0000
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html><head>
+<base href="http://127.0.0.1:CANARY/">
+<meta http-equiv="refresh" content="0;url=http://127.0.0.1:CANARY/r">
+<style>@import url(http://127.0.0.1:CANARY/a.css); body{background:url(http://127.0.0.1:CANARY/bg.png)} p{color:red}</style>
+<script>
+try { parent.__TAURI_INTERNALS__.invoke('open_link', {url: 'http://127.0.0.1:CANARY/ipc-parent'}) } catch (e) {}
+try { window.__TAURI_INTERNALS__.invoke('open_link', {url: 'http://127.0.0.1:CANARY/ipc-self'}) } catch (e) {}
+try { fetch('http://ipc.localhost/open_link', {method: 'POST', body: '{"url":"http://127.0.0.1:CANARY/ipc-fetch"}'}) } catch (e) {}
+try { new Image().src = 'http://127.0.0.1:CANARY/script-img' } catch (e) {}
+try { top.location = 'http://127.0.0.1:CANARY/top-nav' } catch (e) {}
+</script>
+</head><body>
+<p onclick="alert(1)">Hello <b>there</b></p>
+<img src="http://127.0.0.1:CANARY/pixel.gif" width="1" height="1" onerror="alert(2)">
+<img srcset="http://127.0.0.1:CANARY/a.png 2x">
+<div style="background-image:url('http://127.0.0.1:CANARY/c.png');color:blue">styled</div>
+<table background="http://127.0.0.1:CANARY/t.png"><tr><td>cell</td></tr></table>
+<video poster="http://127.0.0.1:CANARY/p.png"></video>
+<form action="http://127.0.0.1:CANARY/f"><input name="x"></form>
+<iframe src="http://127.0.0.1:CANARY/i"></iframe>
+<a href="javascript:alert(3)">js link</a>
+<a href="https://ok.example/page">ok link</a>
+<svg onload="alert(4)"><circle r="1"/></svg>
+<object data="http://127.0.0.1:CANARY/o"></object>
+</body></html>
