@@ -49,6 +49,8 @@ struct Server {
     search_raw_calls: usize,
     /// IDLE does not report changes (to test the other triggers).
     idle_blind: bool,
+    /// Answers for `search_raw` queries other than `category:`.
+    search_results: HashMap<String, Vec<u32>>,
 }
 
 impl Server {
@@ -256,6 +258,13 @@ impl FakeImap {
         self.lock().search_raw_calls
     }
 
+    /// What `search_raw(query)` returns in All Mail.
+    pub fn set_search_result(&mut self, query: &str, uids: &[u32]) {
+        self.lock()
+            .search_results
+            .insert(query.into(), uids.to_vec());
+    }
+
     pub fn set_idle_blind(&mut self, blind: bool) {
         self.lock().idle_blind = blind;
     }
@@ -349,6 +358,13 @@ impl ImapOps for FakeImap {
         let mut s = self.lock();
         s.tick()?;
         s.search_raw_calls += 1;
+        if let Some(uids) = s.search_results.get(gmail_query) {
+            return Ok(if name == SpecialUse::All {
+                uids.clone()
+            } else {
+                Vec::new()
+            });
+        }
         let Some(cat) = gmail_query.strip_prefix("category:") else {
             return Err(CoreError::Imap(format!(
                 "fake does not support query {gmail_query:?}"

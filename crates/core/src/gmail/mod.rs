@@ -25,6 +25,10 @@ impl SpecialUse {
     /// Initial sync order: everything first, then Spam and Trash.
     pub const SYNCED: [SpecialUse; 3] = [SpecialUse::All, SpecialUse::Junk, SpecialUse::Trash];
 
+    pub fn from_attr(attr: &str) -> Option<SpecialUse> {
+        SpecialUse::SYNCED.into_iter().find(|f| f.attr() == attr)
+    }
+
     pub fn attr(self) -> &'static str {
         match self {
             SpecialUse::All => "\\All",

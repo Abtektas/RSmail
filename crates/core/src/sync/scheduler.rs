@@ -23,6 +23,9 @@ use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, sleep_until};
 
+/// `kv` key holding the Unix time of the last successful pass.
+pub const LAST_SYNC_KEY: &str = "last_sync_ok";
+
 const BACKOFF_MIN: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(300);
 /// "Until woken": long enough to never fire.
@@ -189,7 +192,10 @@ where
                 match self.pass(&mut conn).await {
                     Ok(more_bodies) => {
                         backoff = BACKOFF_MIN;
-                        self.last_success = Some((Instant::now(), unix_now()));
+                        let now = unix_now();
+                        self.last_success = Some((Instant::now(), now));
+                        // For readers in other processes (`mailctl health`).
+                        let _ = self.store.kv_set(LAST_SYNC_KEY, &now.to_string());
                         self.warned = false;
                         self.emit_status();
                         let pause = if more_bodies {

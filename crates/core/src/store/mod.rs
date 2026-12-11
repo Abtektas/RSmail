@@ -79,6 +79,23 @@ impl BodyState {
     }
 }
 
+/// One message of a thread, as the reader shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MessageSummary {
+    pub gm_msgid: u64,
+    pub from: String,
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub subject: String,
+    /// Unix seconds.
+    pub date: i64,
+    pub flags: Flags,
+    pub labels: Vec<String>,
+    pub snippet: Option<String>,
+    pub has_attachments: bool,
+    pub body_state: BodyState,
+}
+
 /// Sync cursor of one IMAP folder.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FolderState {
@@ -505,6 +522,91 @@ impl Store {
         Ok(true)
     }
 
+    /// The messages of a thread, oldest first.
+    pub fn thread_messages(&self, acct: AccountId, thrid: u64) -> Result<Vec<MessageSummary>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, gm_msgid, from_addr, to_json, cc_json, subject, internal_date, flags,
+                    snippet, has_attachments, body_state
+             FROM messages WHERE account_id = ?1 AND gm_thrid = ?2 ORDER BY internal_date, id",
+        )?;
+        let rows = stmt.query_map(params![acct, thrid as i64], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                MessageSummary {
+                    gm_msgid: r.get::<_, i64>(1)? as u64,
+                    from: r.get(2)?,
+                    to: parse_list(&r.get::<_, String>(3)?),
+                    cc: parse_list(&r.get::<_, String>(4)?),
+                    subject: r.get(5)?,
+                    date: r.get(6)?,
+                    flags: Flags::from_bits_truncate(r.get(7)?),
+                    labels: Vec::new(),
+                    snippet: r.get(8)?,
+                    has_attachments: r.get(9)?,
+                    body_state: BodyState::parse(&r.get::<_, String>(10)?)
+                        .unwrap_or(BodyState::None),
+                },
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, mut m) = row?;
+            m.labels = labels_of(&self.conn, id)?;
+            m.labels.sort();
+            out.push(m);
+        }
+        Ok(out)
+    }
+
+    /// The special-use attribute (`\All`, ...) of a folder.
+    pub fn folder_special_use(&self, folder: FolderId) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT special_use FROM folders WHERE id = ?1",
+                [folder],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    pub fn msgid_for_uid(&self, folder: FolderId, uid: u32) -> Result<Option<u64>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT gm_msgid FROM messages WHERE folder_id = ?1 AND uid = ?2",
+                params![folder, uid],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .map(|v| v as u64))
+    }
+
+    /// The folder with this special use, if it was ever synced.
+    pub fn folder_id(&self, acct: AccountId, special_use: &str) -> Result<Option<FolderId>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM folders WHERE account_id = ?1 AND special_use = ?2",
+                params![acct, special_use],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// The first account, if any (single-account for now).
+    pub fn first_account(&self) -> Result<Option<(AccountId, String)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, email FROM accounts ORDER BY id LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
     /// Where a message currently lives on the server.
     pub fn message_location(
         &self,
@@ -783,7 +885,7 @@ fn snippet(text: &str) -> String {
         .collect()
 }
 
-fn labels_of(tx: &Transaction, message_id: i64) -> Result<Vec<String>> {
+fn labels_of(tx: &Connection, message_id: i64) -> Result<Vec<String>> {
     let mut stmt = tx.prepare_cached(
         "SELECT l.name FROM message_labels ml JOIN labels l ON l.id = ml.label_id WHERE ml.message_id = ?1",
     )?;

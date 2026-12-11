@@ -8,6 +8,7 @@ pub mod events;
 pub mod gmail;
 pub mod mime;
 pub mod search;
+pub mod service;
 pub mod store;
 pub mod sync;
 #[cfg(any(test, feature = "testing"))]

@@ -28,9 +28,24 @@ Details: [design document](docs/2026-12-10-gmail-client-design.md) (Turkish),
 cargo test --workspace
 ```
 
-Talking to a real account needs your own Google Cloud OAuth client; see
-[docs/setup-gcp.md](docs/setup-gcp.md). Credentials are read from
-`~/.config/mailclient/` and are never part of this repository.
+## Trying it: `mailctl`
+
+Until the desktop app exists, the core is driven by a small CLI.
+Talking to a real account needs your own Google Cloud OAuth client
+("Desktop app" type); see [docs/setup-gcp.md](docs/setup-gcp.md).
+
+```sh
+cargo run -p mailctl -- login --client ~/.config/mailclient/client_secret.json --email you@gmail.com
+cargo run -p mailctl -- sync            # keeps syncing; Ctrl-C to stop
+cargo run -p mailctl -- list --view inbox --limit 20
+cargo run -p mailctl -- show <thread-id>
+cargo run -p mailctl -- search istanbul
+cargo run -p mailctl -- health
+```
+
+The refresh token is kept in the macOS Keychain (service `mailclient`).
+Mail data lives in `~/Library/Application Support/mailclient/`. Neither is
+ever part of this repository.
 
 ## License
 

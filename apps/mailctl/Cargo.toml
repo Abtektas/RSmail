@@ -1,0 +1,11 @@
+[package]
+name = "mailctl"
+description = "Command-line client for the RSmail core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rsmail-core = { path = "../../crates/core" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }

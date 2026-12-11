@@ -1,0 +1,334 @@
+//! `MailService`: the one API the UI (Tauri), the CLI and the MCP server
+//! call. It owns the local store, starts background sync, and serves
+//! reads, fetching what is missing on demand.
+
+use crate::auth::{KeychainStore, OAuthClient, TokenManager};
+use crate::blobs::BlobStore;
+use crate::events::{CoreEvent, EventBus, SyncHealth};
+use crate::gmail::{GmailSession, Idle, ImapOps, SpecialUse};
+use crate::mime::{self, ParsedMessage};
+use crate::store::{BodyState, MessageSummary, Store, ThreadCursor, ThreadSummary, View};
+use crate::sync::incremental::{self, SyncReport};
+use crate::sync::scheduler::{LAST_SYNC_KEY, Scheduler, SchedulerConfig, SchedulerHandle};
+use crate::sync::{initial, unix_now};
+use crate::{AccountId, AuthError, CoreError, Result};
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard};
+use tokio::sync::broadcast;
+
+const CLIENT_SECRET_KEY: &str = "client_secret_path";
+
+type BoxFuture<S> = Pin<Box<dyn Future<Output = Result<S>> + Send>>;
+
+/// Opens a new IMAP connection.
+trait Connect<S>: Send + Sync {
+    fn connect(&self) -> BoxFuture<S>;
+}
+
+impl<S, F, Fut> Connect<S> for F
+where
+    F: Fn() -> Fut + Send + Sync,
+    Fut: Future<Output = Result<S>> + Send + 'static,
+{
+    fn connect(&self) -> BoxFuture<S> {
+        Box::pin(self())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThreadDetail {
+    pub thrid: u64,
+    pub subject: String,
+    /// Oldest first.
+    pub messages: Vec<MessageSummary>,
+}
+
+pub struct MailService<S> {
+    data_dir: PathBuf,
+    acct: AccountId,
+    store: Mutex<Store>,
+    blobs: BlobStore,
+    bus: EventBus,
+    connect: Arc<dyn Connect<S>>,
+    /// A connection kept for on-demand reads (bodies, server search), so
+    /// they do not pay for a new TLS and login each time.
+    on_demand: tokio::sync::Mutex<Option<S>>,
+    cfg: SchedulerConfig,
+}
+
+/// `~/Library/Application Support/mailclient`.
+pub fn default_data_dir() -> Result<PathBuf> {
+    let home =
+        std::env::var_os("HOME").ok_or_else(|| CoreError::Parse("HOME is not set".into()))?;
+    Ok(PathBuf::from(home).join("Library/Application Support/mailclient"))
+}
+
+impl MailService<GmailSession> {
+    /// Opens the service for the signed-in account.
+    pub fn open(data_dir: &Path) -> Result<Self> {
+        let store = Store::open(&data_dir.join("mail.db"))?;
+        let (_, email) = store.first_account()?.ok_or(AuthError::InvalidGrant)?;
+        let secret = store
+            .kv_get(CLIENT_SECRET_KEY)?
+            .ok_or(AuthError::InvalidGrant)?;
+        drop(store);
+        Self::for_gmail(data_dir, &email, Path::new(&secret))
+    }
+
+    /// Browser sign-in. Keeps the refresh token in the Keychain and
+    /// remembers the account and the client secret path.
+    pub async fn login(data_dir: &Path, client_secret: &Path, email: &str) -> Result<Self> {
+        let client_secret = std::path::absolute(client_secret)?;
+        let tm = TokenManager::new(
+            OAuthClient::from_file(&client_secret)?,
+            Arc::new(KeychainStore::new()?),
+            email,
+        );
+        tm.sign_in(|url| {
+            // Best effort: the caller also prints nothing secret here.
+            let _ = std::process::Command::new("open")
+                .arg(url.as_str())
+                .status();
+        })
+        .await?;
+        let svc = Self::for_gmail(data_dir, email, &client_secret)?;
+        svc.lock()
+            .kv_set(CLIENT_SECRET_KEY, &client_secret.to_string_lossy())?;
+        Ok(svc)
+    }
+
+    fn for_gmail(data_dir: &Path, email: &str, client_secret: &Path) -> Result<Self> {
+        let tm = Arc::new(TokenManager::new(
+            OAuthClient::from_file(client_secret)?,
+            Arc::new(KeychainStore::new()?),
+            email,
+        ));
+        let email = email.to_owned();
+        Self::with_connector(data_dir, &email.clone(), move || {
+            let (tm, email) = (tm.clone(), email.clone());
+            async move { GmailSession::connect(&email, &tm).await }
+        })
+    }
+}
+
+impl<S> MailService<S>
+where
+    S: ImapOps + Idle + Send + 'static,
+{
+    /// A service whose IMAP connections come from `connect` (tests use a
+    /// fake server).
+    pub fn with_connector<F, Fut>(data_dir: &Path, email: &str, connect: F) -> Result<Self>
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<S>> + Send + 'static,
+    {
+        std::fs::create_dir_all(data_dir)?;
+        let mut store = Store::open(&data_dir.join("mail.db"))?;
+        let acct = store.ensure_account(email)?;
+        Ok(MailService {
+            data_dir: data_dir.to_path_buf(),
+            acct,
+            store: Mutex::new(store),
+            blobs: BlobStore::new(data_dir.join("blobs")),
+            bus: EventBus::new(),
+            connect: Arc::new(connect),
+            on_demand: tokio::sync::Mutex::new(None),
+            cfg: SchedulerConfig::default(),
+        })
+    }
+
+    pub fn account(&self) -> AccountId {
+        self.acct
+    }
+
+    pub fn db_path(&self) -> PathBuf {
+        self.data_dir.join("mail.db")
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Store> {
+        self.store.lock().expect("store lock")
+    }
+
+    /// Starts background sync with its own database connection.
+    pub fn start_sync(&self) -> Result<SchedulerHandle> {
+        let store = Store::open(&self.db_path())?;
+        let connect = self.connect.clone();
+        Ok(Scheduler::spawn(
+            self.cfg.clone(),
+            self.acct,
+            move || connect.connect(),
+            store,
+            self.blobs.clone(),
+            self.bus.clone(),
+        ))
+    }
+
+    /// One header sync pass in the foreground (no bodies).
+    pub async fn sync_once(&self) -> Result<SyncReport> {
+        let mut store = Store::open(&self.db_path())?;
+        let report = self
+            .with_conn(async |conn| {
+                let synced = SpecialUse::SYNCED.map(SpecialUse::attr);
+                if !store.initial_sync_done(self.acct, &synced)? {
+                    initial::run(conn, &mut store, self.acct, self.cfg.initial_window).await?;
+                }
+                incremental::shallow(conn, &mut store, self.acct).await
+            })
+            .await?;
+        store.kv_set(LAST_SYNC_KEY, &unix_now().to_string())?;
+        Ok(report)
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<CoreEvent> {
+        self.bus.subscribe()
+    }
+
+    pub fn list_threads(
+        &self,
+        view: View,
+        after: Option<ThreadCursor>,
+        limit: u32,
+    ) -> Result<Vec<ThreadSummary>> {
+        self.lock().list_threads(self.acct, view, after, limit)
+    }
+
+    pub fn get_thread(&self, thrid: u64) -> Result<ThreadDetail> {
+        let messages = self.lock().thread_messages(self.acct, thrid)?;
+        let first = messages.first().ok_or(CoreError::NotFound)?;
+        Ok(ThreadDetail {
+            thrid,
+            subject: first.subject.clone(),
+            messages,
+        })
+    }
+
+    pub fn get_message(&self, gm_msgid: u64) -> Result<MessageSummary> {
+        let st = self.lock();
+        let thrid = *st
+            .thread_ids(self.acct, &[gm_msgid])?
+            .first()
+            .ok_or(CoreError::NotFound)?;
+        st.thread_messages(self.acct, thrid)?
+            .into_iter()
+            .find(|m| m.gm_msgid == gm_msgid)
+            .ok_or(CoreError::NotFound)
+    }
+
+    /// The parsed body; downloaded now, ahead of the queue, if missing.
+    pub async fn get_message_body(&self, gm_msgid: u64) -> Result<ParsedMessage> {
+        let (state, blob, location) = {
+            let st = self.lock();
+            (
+                st.body_state(self.acct, gm_msgid)?,
+                st.raw_blob(self.acct, gm_msgid)?,
+                st.message_location(self.acct, gm_msgid)?,
+            )
+        };
+        if let (BodyState::Ready | BodyState::Failed, Some(h)) = (state, &blob) {
+            return Ok(mime::parse(&self.blobs.get(h)?));
+        }
+        let (folder, uid) = location.ok_or(CoreError::NotFound)?;
+        let special = self
+            .lock()
+            .folder_special_use(folder)?
+            .and_then(|a| SpecialUse::from_attr(&a))
+            .ok_or(CoreError::NotFound)?;
+        let raw = self
+            .with_conn(async |conn| {
+                conn.select(special).await?;
+                conn.fetch_raw(uid).await
+            })
+            .await?;
+        let hash = self.blobs.put(&raw)?;
+        let parsed = mime::parse(&raw);
+        self.lock()
+            .store_body(self.acct, gm_msgid, &hash, raw.len() as u64, &parsed)?;
+        Ok(parsed)
+    }
+
+    /// Local full-text search; when it finds fewer than `limit`, Gmail's
+    /// own search fills up the rest. Offline, the local hits are returned.
+    pub async fn search(&self, q: &str, limit: u32) -> Result<Vec<u64>> {
+        let mut hits = self.lock().search(self.acct, q, limit)?;
+        if hits.len() >= limit as usize {
+            return Ok(hits);
+        }
+        let server = self
+            .with_conn(async |conn| {
+                conn.select(SpecialUse::All).await?;
+                let mut uids = conn.search_raw(q).await?;
+                uids.sort_unstable_by(|a, b| b.cmp(a)); // newest first
+                uids.truncate(limit as usize);
+                let mut found = Vec::new();
+                for uid in uids {
+                    let known = {
+                        let st = self.lock();
+                        let all = st.folder_id(self.acct, SpecialUse::All.attr())?;
+                        all.map(|f| st.msgid_for_uid(f, uid)).transpose()?.flatten()
+                    };
+                    match known {
+                        Some(id) => found.push(id),
+                        None => {
+                            // Not synced yet: fetch its headers now.
+                            let metas = conn.fetch_meta(uid..=uid).await?;
+                            let mut st = self.lock();
+                            let all =
+                                st.ensure_special_folder(self.acct, SpecialUse::All.attr())?;
+                            st.upsert_messages(self.acct, all, &metas)?;
+                            found.extend(metas.iter().map(|m| m.gm_msgid));
+                        }
+                    }
+                }
+                Ok(found)
+            })
+            .await;
+        if let Ok(server) = server {
+            for id in server {
+                if hits.len() >= limit as usize {
+                    break;
+                }
+                if !hits.contains(&id) {
+                    hits.push(id);
+                }
+            }
+        }
+        Ok(hits)
+    }
+
+    /// Sync health as stored by the last successful pass (any process).
+    pub fn health(&self) -> Result<SyncHealth> {
+        let st = self.lock();
+        let last = st
+            .kv_get(LAST_SYNC_KEY)?
+            .and_then(|v| v.parse::<i64>().ok());
+        let warn_after = self.cfg.health_warn_after.as_secs() as i64;
+        let quiet = last.map(|t| unix_now() - t);
+        let fresh = quiet.is_some_and(|q| q < warn_after);
+        Ok(SyncHealth {
+            last_success_at: last,
+            connected: fresh,
+            warning: (!fresh).then(|| match quiet {
+                Some(q) => format!("No successful sync for {} min", q / 60),
+                None => "Never synced".to_owned(),
+            }),
+            pending_bodies: st.pending_bodies(self.acct)?,
+        })
+    }
+
+    /// Runs `op` on the on-demand connection, connecting if needed. A
+    /// failed operation drops the connection so the next call reconnects.
+    async fn with_conn<T>(&self, op: impl AsyncFnOnce(&mut S) -> Result<T>) -> Result<T> {
+        let mut slot = self.on_demand.lock().await;
+        let mut conn = match slot.take() {
+            Some(c) => c,
+            None => self.connect.connect().await?,
+        };
+        let out = op(&mut conn).await;
+        if out.is_ok() {
+            *slot = Some(conn);
+        }
+        out
+    }
+}
