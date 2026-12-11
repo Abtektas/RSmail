@@ -168,14 +168,22 @@ async fn run(args: &[String]) -> std::result::Result<(), Failure> {
                 .filter(|q| !q.starts_with("--"))
                 .ok_or(Failure::Usage)?;
             let svc = MailService::open(&dir)?;
-            for id in svc.search(q, limit(rest)?).await? {
-                let m = svc.get_message(id)?;
-                println!(
-                    "{} {:<28} {}",
-                    fmt_date(m.date),
-                    clip(&m.from, 28),
-                    m.subject
-                );
+            let limit = limit(rest)?;
+            let print = |h: &rsmail_core::search::SearchHit| {
+                let subject: String = h.subject.iter().map(|s| s.text.as_str()).collect();
+                println!("{} {:<28} {}", fmt_date(h.date), clip(&h.from, 28), subject);
+            };
+            let local = svc.search_local(q, limit)?;
+            local.iter().for_each(print);
+            if local.len() < limit as usize {
+                let shown: Vec<u64> = local.iter().map(|h| h.thrid).collect();
+                let server = svc
+                    .search_server(q, limit - local.len() as u32, &shown)
+                    .await?;
+                if !server.is_empty() {
+                    println!("-- From Gmail --");
+                    server.iter().for_each(print);
+                }
             }
         }
         "health" => {

@@ -136,3 +136,71 @@ fn highlight_agrees_with_index_on_slashed_o() {
         rsmail_core::search::highlight("søknad", &rsmail_core::search::parse_query("soknad"));
     assert!(segs.iter().all(|s| !s.hit));
 }
+
+#[test]
+fn local_hits_group_by_thread() {
+    use rsmail_core::search::parse_query;
+    let mut f = fixture();
+    let metas = [
+        meta(1, 7, 100, Flags::empty(), &[]),
+        meta(2, 7, 200, Flags::empty(), &[]),
+        meta(3, 8, 300, Flags::empty(), &[]),
+    ];
+    f.store.upsert_messages(f.acct, f.all_mail, &metas).unwrap();
+    for id in 1..=3 {
+        f.store
+            .set_body_text(f.acct, id, "northwind application")
+            .unwrap();
+    }
+    let hits = f
+        .store
+        .search_local(f.acct, &parse_query("northwind"), 10)
+        .unwrap();
+    let mut thr: Vec<u64> = hits.iter().map(|h| h.thrid).collect();
+    thr.sort();
+    assert_eq!(thr, vec![7, 8]);
+}
+
+#[test]
+fn has_attachment_filters() {
+    use rsmail_core::search::parse_query;
+    let mut f = fixture();
+    let metas = [
+        meta(1, 1, 100, Flags::empty(), &[]),
+        meta(2, 2, 200, Flags::empty(), &[]),
+    ];
+    f.store.upsert_messages(f.acct, f.all_mail, &metas).unwrap();
+    f.store.set_body_text(f.acct, 1, "invoice").unwrap();
+    let parsed = rsmail_core::mime::ParsedMessage {
+        text: Some("invoice".into()),
+        html: None,
+        parts: vec![rsmail_core::mime::PartInfo {
+            idx: 1,
+            mime: "application/pdf".into(),
+            filename: Some("a.pdf".into()),
+            size: 10,
+            content_id: None,
+            disposition: rsmail_core::mime::Disposition::Attachment,
+        }],
+        warnings: vec![],
+    };
+    f.store
+        .store_body(
+            f.acct,
+            2,
+            &rsmail_core::blobs::BlobHash("00".into()),
+            1,
+            &parsed,
+        )
+        .unwrap();
+    let ids = |q: &str| -> Vec<u64> {
+        f.store
+            .search_local(f.acct, &parse_query(q), 10)
+            .unwrap()
+            .iter()
+            .map(|h| h.gm_msgid)
+            .collect()
+    };
+    assert_eq!(ids("invoice has:attachment"), vec![2]);
+    assert_eq!(ids("has:attachment"), vec![2]);
+}

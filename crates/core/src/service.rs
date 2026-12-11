@@ -7,6 +7,7 @@ use crate::blobs::BlobStore;
 use crate::events::{CoreEvent, EventBus, SyncHealth};
 use crate::gmail::{GmailSession, Idle, ImapOps, SpecialUse};
 use crate::mime::{self, ParsedMessage};
+use crate::search::{SearchHit, parse_query};
 use crate::store::{BodyState, MessageSummary, Store, ThreadCursor, ThreadSummary, View};
 use crate::sync::incremental::{self, SyncReport};
 use crate::sync::scheduler::{LAST_SYNC_KEY, Scheduler, SchedulerConfig, SchedulerHandle};
@@ -254,19 +255,25 @@ where
         Ok(parsed)
     }
 
-    /// Local full-text search; when it finds fewer than `limit`, Gmail's
-    /// own search fills up the rest. Offline, the local hits are returned.
-    pub async fn search(&self, q: &str, limit: u32) -> Result<Vec<u64>> {
-        let mut hits = self.lock().search(self.acct, q, limit)?;
-        if hits.len() >= limit as usize {
-            return Ok(hits);
-        }
-        let server = self
+    /// Local search only: never touches the network.
+    pub fn search_local(&self, q: &str, limit: u32) -> Result<Vec<SearchHit>> {
+        self.lock().search_local(self.acct, &parse_query(q), limit)
+    }
+
+    /// Gmail's own search (`X-GM-RAW`), newest first, one hit per thread,
+    /// skipping the threads in `exclude` (already shown from local search).
+    /// Messages not synced yet get their headers fetched now.
+    pub async fn search_server(
+        &self,
+        q: &str,
+        limit: u32,
+        exclude: &[u64],
+    ) -> Result<Vec<SearchHit>> {
+        let ids = self
             .with_conn(async |conn| {
                 conn.select(SpecialUse::All).await?;
                 let mut uids = conn.search_raw(q).await?;
                 uids.sort_unstable_by(|a, b| b.cmp(a)); // newest first
-                uids.truncate(limit as usize);
                 let mut found = Vec::new();
                 for uid in uids {
                     let known = {
@@ -277,7 +284,6 @@ where
                     match known {
                         Some(id) => found.push(id),
                         None => {
-                            // Not synced yet: fetch its headers now.
                             let metas = conn.fetch_meta(uid..=uid).await?;
                             let mut st = self.lock();
                             let all =
@@ -289,15 +295,20 @@ where
                 }
                 Ok(found)
             })
-            .await;
-        if let Ok(server) = server {
-            for id in server {
-                if hits.len() >= limit as usize {
-                    break;
-                }
-                if !hits.contains(&id) {
-                    hits.push(id);
-                }
+            .await?;
+        let query = parse_query(q);
+        let st = self.lock();
+        let mut seen: Vec<u64> = exclude.to_vec();
+        let mut hits = Vec::new();
+        for id in ids {
+            if hits.len() >= limit as usize {
+                break;
+            }
+            if let Some(hit) = st.search_hit(self.acct, id, &query)?
+                && !seen.contains(&hit.thrid)
+            {
+                seen.push(hit.thrid);
+                hits.push(hit);
             }
         }
         Ok(hits)

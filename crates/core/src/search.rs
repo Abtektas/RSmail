@@ -268,3 +268,15 @@ pub fn highlight(text: &str, q: &Query) -> Vec<Segment> {
     }
     out
 }
+
+/// One search result: the best-ranked message of a thread.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SearchHit {
+    pub thrid: u64,
+    pub gm_msgid: u64,
+    pub from: String,
+    pub date: i64,
+    pub subject: Vec<Segment>,
+    pub snippet: Vec<Segment>,
+    pub has_attachments: bool,
+}

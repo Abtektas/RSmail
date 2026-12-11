@@ -75,13 +75,52 @@ async fn search_falls_back_to_server() {
     fake.set_search_result("from:boss has:attachment", &[3]);
     let svc = service(&dir, &fake);
     svc.sync_once().await.unwrap();
-    // Local hit only: enough results, no server round trip.
-    assert_eq!(svc.search("subject 1", 1).await.unwrap(), vec![1]);
-    // No local hit: Gmail's own search answers.
+    let local = svc.search_local("subject 1", 10).unwrap();
     assert_eq!(
-        svc.search("from:boss has:attachment", 10).await.unwrap(),
+        local.iter().map(|h| h.gm_msgid).collect::<Vec<_>>(),
+        vec![1]
+    );
+    let hit: Vec<_> = local[0]
+        .subject
+        .iter()
+        .filter(|s| s.hit)
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(hit, vec!["Subject", "1"]); // two words, two marks
+    // Gmail's own search answers what local search cannot.
+    let server = svc
+        .search_server("from:boss has:attachment", 10, &[])
+        .await
+        .unwrap();
+    assert_eq!(
+        server.iter().map(|h| h.gm_msgid).collect::<Vec<_>>(),
         vec![3]
     );
+}
+
+#[tokio::test]
+async fn server_only_skips_local() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = mailbox();
+    let svc = service(&dir, &fake);
+    svc.sync_once().await.unwrap();
+    assert!(
+        svc.search_local("older_than:1y subject", 10)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(svc.search_local("   ", 10).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn server_hits_exclude_shown_threads() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fake = mailbox();
+    fake.set_search_result("label:x", &[2, 3]);
+    let svc = service(&dir, &fake);
+    svc.sync_once().await.unwrap();
+    let server = svc.search_server("label:x", 10, &[2]).await.unwrap();
+    assert_eq!(server.iter().map(|h| h.thrid).collect::<Vec<_>>(), vec![3]);
 }
 
 #[tokio::test(start_paused = true)]

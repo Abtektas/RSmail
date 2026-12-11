@@ -8,10 +8,11 @@ pub use threads::{Category, ThreadCursor, ThreadSummary, View};
 use crate::blobs::BlobHash;
 use crate::gmail::FlagUpdate;
 use crate::mime::{Disposition, ParsedMessage, PartInfo};
-use crate::search::{normalize, parse_query};
+use crate::search::{Query, SearchHit, highlight, normalize, parse_query};
 use crate::{AccountId, CoreError, FolderId, Result};
 use bitflags::bitflags;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
+use rusqlite::types::Value;
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params, params_from_iter};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -762,6 +763,85 @@ impl Store {
             .map(|r| r.map(|v| v as u64))
             .collect::<std::result::Result<_, _>>()?)
     }
+
+    /// Local search, one hit per thread, best thread first. Empty for a
+    /// query only Gmail understands.
+    pub fn search_local(&self, acct: AccountId, q: &Query, limit: u32) -> Result<Vec<SearchHit>> {
+        if q.server_only || q.is_empty() {
+            return Ok(Vec::new());
+        }
+        let att = if q.has_attachment {
+            "AND m.has_attachments = 1"
+        } else {
+            ""
+        };
+        let (sql, args): (String, Vec<Value>) = match q.fts() {
+            Some(fts) => (
+                format!(
+                    "SELECT {HIT_COLS} FROM (
+                       SELECT m.*, f.rank AS rk,
+                              row_number() OVER (PARTITION BY m.gm_thrid ORDER BY f.rank) AS rn
+                       FROM messages_fts f JOIN messages m ON m.id = f.rowid
+                       WHERE messages_fts MATCH ?1 AND m.account_id = ?2 {att}) m
+                     WHERE rn = 1 ORDER BY rk LIMIT ?3"
+                ),
+                vec![
+                    Value::Text(fts),
+                    Value::Integer(acct),
+                    Value::Integer(limit.into()),
+                ],
+            ),
+            None => (
+                format!(
+                    "SELECT {HIT_COLS} FROM (
+                       SELECT m.*, row_number() OVER (PARTITION BY m.gm_thrid
+                                                      ORDER BY m.internal_date DESC) AS rn
+                       FROM messages m WHERE m.account_id = ?1 {att}) m
+                     WHERE rn = 1 ORDER BY m.internal_date DESC LIMIT ?2"
+                ),
+                vec![Value::Integer(acct), Value::Integer(limit.into())],
+            ),
+        };
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map(params_from_iter(args), |r| hit_row(r, q))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// The hit for one message, highlighted for `q`.
+    pub fn search_hit(
+        &self,
+        acct: AccountId,
+        gm_msgid: u64,
+        q: &Query,
+    ) -> Result<Option<SearchHit>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {HIT_COLS} FROM messages m WHERE m.account_id = ?1 AND m.gm_msgid = ?2"
+                ),
+                params![acct, gm_msgid as i64],
+                |r| hit_row(r, q),
+            )
+            .optional()?)
+    }
+}
+
+const HIT_COLS: &str =
+    "m.gm_thrid, m.gm_msgid, m.from_addr, m.internal_date, m.subject, m.snippet, m.has_attachments";
+
+fn hit_row(r: &rusqlite::Row, q: &Query) -> rusqlite::Result<SearchHit> {
+    let subject: String = r.get(4)?;
+    let snippet: Option<String> = r.get(5)?;
+    Ok(SearchHit {
+        thrid: r.get::<_, i64>(0)? as u64,
+        gm_msgid: r.get::<_, i64>(1)? as u64,
+        from: r.get(2)?,
+        date: r.get(3)?,
+        subject: highlight(&subject, q),
+        snippet: snippet.map(|s| highlight(&s, q)).unwrap_or_default(),
+        has_attachments: r.get(6)?,
+    })
 }
 
 /// Returns the row id and, for an existing row, its previous thread id.
