@@ -1,0 +1,37 @@
+//! Error types shared by every part of the core.
+
+use thiserror::Error;
+
+/// Failures of the OAuth / credential layer.
+#[derive(Debug, Error)]
+pub enum AuthError {
+    /// The refresh token was revoked or expired; the user must sign in again.
+    #[error("refresh token rejected (invalid_grant)")]
+    InvalidGrant,
+    #[error("network error during auth: {0}")]
+    Network(String),
+    #[error("keychain error: {0}")]
+    Keychain(String),
+}
+
+/// Top-level error of the core crate.
+#[derive(Debug, Error)]
+pub enum CoreError {
+    #[error("database error: {0}")]
+    Db(#[from] rusqlite::Error),
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("imap error: {0}")]
+    Imap(String),
+    #[error(transparent)]
+    Auth(#[from] AuthError),
+    #[error("parse error: {0}")]
+    Parse(String),
+    /// The server asked us to slow down (bandwidth or rate limit).
+    #[error("throttled by server")]
+    Throttled,
+    #[error("not found")]
+    NotFound,
+}
+
+pub type Result<T> = std::result::Result<T, CoreError>;
