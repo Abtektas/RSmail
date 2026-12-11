@@ -1,0 +1,19 @@
+From: Sender <sender@example.com>
+To: Reader <reader@example.org>
+Date: Thu, 10 Dec 2026 10:00:00 +0000
+Subject: Outlook rich text
+Message-ID: <tnef-1@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="t1"
+
+--t1
+Content-Type: text/plain; charset=us-ascii
+
+Body in plain text.
+--t1
+Content-Type: application/ms-tnef; name="winmail.dat"
+Content-Disposition: attachment; filename="winmail.dat"
+Content-Transfer-Encoding: base64
+
+eJ8+IgABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=
+--t1--

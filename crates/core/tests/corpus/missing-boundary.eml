@@ -1,0 +1,13 @@
+From: Sender <sender@example.com>
+To: Reader <reader@example.org>
+Date: Thu, 10 Dec 2026 10:00:00 +0000
+Subject: Broken multipart
+Message-ID: <broken-1@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed
+
+--zz
+Content-Type: text/plain
+
+Text with no declared boundary.
+--zz--

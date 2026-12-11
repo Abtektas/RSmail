@@ -1,5 +1,6 @@
 //! Keeps the local store in step with Gmail.
 
+pub mod bodies;
 pub mod incremental;
 pub mod initial;
 
@@ -27,4 +28,11 @@ fn is_reconnectable(e: &CoreError) -> bool {
         e,
         CoreError::Io(_) | CoreError::Imap(_) | CoreError::Auth(AuthError::Network(_))
     )
+}
+
+pub(crate) fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }

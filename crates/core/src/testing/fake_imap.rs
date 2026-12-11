@@ -35,7 +35,7 @@ pub struct FakeImap {
     fetch_meta_calls: Vec<(SpecialUse, RangeInclusive<u32>)>,
     fetch_changed_calls: Vec<(SpecialUse, u64, RangeInclusive<u32>)>,
     search_all_calls: usize,
-    fetch_raw_calls: usize,
+    fetch_raw_calls: Vec<u32>,
 }
 
 impl Default for FakeImap {
@@ -60,7 +60,7 @@ impl FakeImap {
             fetch_meta_calls: Vec::new(),
             fetch_changed_calls: Vec::new(),
             search_all_calls: 0,
-            fetch_raw_calls: 0,
+            fetch_raw_calls: Vec::new(),
         }
     }
 
@@ -164,14 +164,19 @@ impl FakeImap {
     }
 
     pub fn fetch_raw_calls(&self) -> usize {
-        self.fetch_raw_calls
+        self.fetch_raw_calls.len()
+    }
+
+    /// UIDs passed to `fetch_raw`, in call order.
+    pub fn fetch_raw_uids(&self) -> Vec<u32> {
+        self.fetch_raw_calls.clone()
     }
 
     pub fn clear_calls(&mut self) {
         self.fetch_meta_calls.clear();
         self.fetch_changed_calls.clear();
         self.search_all_calls = 0;
-        self.fetch_raw_calls = 0;
+        self.fetch_raw_calls.clear();
     }
 
     fn all_mut(&mut self, uid: u32) -> &mut MessageMeta {
@@ -278,7 +283,7 @@ impl ImapOps for FakeImap {
 
     async fn fetch_raw(&mut self, uid: u32) -> Result<Vec<u8>> {
         self.tick()?;
-        self.fetch_raw_calls += 1;
+        self.fetch_raw_calls.push(uid);
         let (_, f) = self.current()?;
         if !f.msgs.contains_key(&uid) {
             return Err(CoreError::NotFound);

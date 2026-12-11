@@ -1,0 +1,19 @@
+From: Sender <sender@example.com>
+To: Reader <reader@example.org>
+Date: Thu, 10 Dec 2026 10:00:00 +0000
+Subject: Quarterly report
+Message-ID: <outlook-1@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="b1"
+
+--b1
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+Hello,=0A=0AThe report is attached.
+--b1
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+<html xmlns:o=3D"urn:schemas-microsoft-com:office:office"><head><style>p.MsoNormal{margin:0}</style></head><body><p class=3D"MsoNormal">Hello,</p><p class=3D"MsoNormal">The report is attached.</p></body></html>
+--b1--

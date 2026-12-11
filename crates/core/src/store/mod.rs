@@ -5,7 +5,9 @@ mod threads;
 
 pub use threads::{Category, ThreadCursor, ThreadSummary, View};
 
+use crate::blobs::BlobHash;
 use crate::gmail::FlagUpdate;
+use crate::mime::{Disposition, ParsedMessage, PartInfo};
 use crate::search::{fts_query, normalize};
 use crate::{AccountId, CoreError, FolderId, Result};
 use bitflags::bitflags;
@@ -270,6 +272,11 @@ impl Store {
                 it.collect::<std::result::Result<_, _>>()?
             };
             for (id, msgid, thrid) in rows {
+                tx.execute(
+                    "UPDATE blobs SET refcount = refcount - 1
+                     WHERE hash = (SELECT raw_blob FROM messages WHERE id = ?1)",
+                    [id],
+                )?;
                 tx.execute("DELETE FROM messages_fts WHERE rowid = ?1", [id])?;
                 tx.execute("DELETE FROM messages WHERE id = ?1", [id])?;
                 removed.push(msgid as u64);
@@ -294,6 +301,147 @@ impl Store {
     /// Deletes rows of `folder` that a full re-fetch did not map again.
     pub fn remove_unmapped(&mut self, acct: AccountId, folder: FolderId) -> Result<Vec<u64>> {
         self.remove_uids(acct, folder, &[0])
+    }
+
+    /// Records a downloaded body: the raw blob, the attachment index, the
+    /// snippet and the FTS body text. An unreadable message is marked
+    /// `failed` but keeps its raw blob.
+    pub fn store_body(
+        &mut self,
+        acct: AccountId,
+        gm_msgid: u64,
+        raw: &BlobHash,
+        raw_size: u64,
+        parsed: &ParsedMessage,
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let (id, old_blob): (i64, Option<String>) = tx
+            .query_row(
+                "SELECT id, raw_blob FROM messages WHERE account_id = ?1 AND gm_msgid = ?2",
+                params![acct, gm_msgid as i64],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or(CoreError::NotFound)?;
+        if old_blob.as_deref() != Some(raw.0.as_str()) {
+            tx.execute(
+                "INSERT INTO blobs (hash, size, refcount) VALUES (?1, ?2, 1)
+                 ON CONFLICT (hash) DO UPDATE SET refcount = refcount + 1",
+                params![raw.0, raw_size as i64],
+            )?;
+            if let Some(old) = old_blob {
+                tx.execute(
+                    "UPDATE blobs SET refcount = refcount - 1 WHERE hash = ?1",
+                    [old],
+                )?;
+            }
+        }
+        tx.execute("DELETE FROM parts WHERE message_id = ?1", [id])?;
+        for p in &parsed.parts {
+            tx.execute(
+                "INSERT INTO parts (message_id, idx, mime, filename, size, content_id, disposition)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    id,
+                    p.idx,
+                    p.mime,
+                    p.filename,
+                    p.size as i64,
+                    p.content_id,
+                    p.disposition.as_str()
+                ],
+            )?;
+        }
+        let state = if parsed.is_unreadable() {
+            BodyState::Failed
+        } else {
+            BodyState::Ready
+        };
+        let has_attachments = parsed
+            .parts
+            .iter()
+            .any(|p| p.disposition == Disposition::Attachment);
+        tx.execute(
+            "UPDATE messages SET raw_blob = ?2, body_state = ?3, snippet = ?4, has_attachments = ?5
+             WHERE id = ?1",
+            params![
+                id,
+                raw.0,
+                state.as_str(),
+                parsed.text.as_deref().map(snippet),
+                has_attachments
+            ],
+        )?;
+        index_fts(&tx, id, parsed.text.as_deref())?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn raw_blob(&self, acct: AccountId, gm_msgid: u64) -> Result<Option<BlobHash>> {
+        let h: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT raw_blob FROM messages WHERE account_id = ?1 AND gm_msgid = ?2",
+                params![acct, gm_msgid as i64],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(CoreError::NotFound)?;
+        Ok(h.map(BlobHash))
+    }
+
+    /// The attachment index of a message.
+    pub fn parts(&self, acct: AccountId, gm_msgid: u64) -> Result<Vec<PartInfo>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT p.idx, p.mime, p.filename, p.size, p.content_id, p.disposition
+             FROM parts p JOIN messages m ON m.id = p.message_id
+             WHERE m.account_id = ?1 AND m.gm_msgid = ?2 ORDER BY p.idx",
+        )?;
+        let rows = stmt.query_map(params![acct, gm_msgid as i64], |r| {
+            Ok(PartInfo {
+                idx: r.get(0)?,
+                mime: r.get(1)?,
+                filename: r.get(2)?,
+                size: r.get::<_, i64>(3)? as u64,
+                content_id: r.get(4)?,
+                disposition: if r.get::<_, String>(5)? == "inline" {
+                    Disposition::Inline
+                } else {
+                    Disposition::Attachment
+                },
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Messages of `folder` without a body, newest first:
+    /// `(gm_msgid, uid, size)`.
+    pub fn bodies_to_fetch(&self, folder: FolderId, limit: u32) -> Result<Vec<(u64, u32, u32)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT gm_msgid, uid, size FROM messages
+             WHERE folder_id = ?1 AND body_state IN ('none', 'fetching') AND uid > 0
+             ORDER BY internal_date DESC, id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![folder, limit], |r| {
+            Ok((r.get::<_, i64>(0)? as u64, r.get(1)?, r.get(2)?))
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    pub fn kv_get(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM kv WHERE key = ?1", [key], |r| r.get(0))
+            .optional()?)
+    }
+
+    pub fn kv_set(&mut self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO kv (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
     }
 
     /// Where a message currently lives on the server.
@@ -562,6 +710,16 @@ fn set_labels(tx: &Transaction, acct: AccountId, message_id: i64, labels: &[Stri
         )?;
     }
     Ok(())
+}
+
+/// The first ~200 characters of the body, whitespace collapsed.
+fn snippet(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(200)
+        .collect()
 }
 
 fn labels_of(tx: &Transaction, message_id: i64) -> Result<Vec<String>> {

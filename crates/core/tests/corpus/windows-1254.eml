@@ -1,0 +1,10 @@
+From: Sender <sender@example.com>
+To: Reader <reader@example.org>
+Date: Thu, 10 Dec 2026 10:00:00 +0000
+Subject: Windows Turkish
+Message-ID: <cp1254-1@example.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="windows-1254"
+Content-Transfer-Encoding: quoted-printable
+
+Harfler: =F0=FC=FE=FD=F6=E7=D0=DC=DE=DD=D6=C7

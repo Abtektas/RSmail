@@ -112,7 +112,7 @@ pub async fn deep(
         pass.changed =
             apply_changes(imap, store, acct, id, 0, st.uidnext.saturating_sub(1)).await?;
         report.merge(pass);
-        st.last_full_reconcile_at = Some(unix_now());
+        st.last_full_reconcile_at = Some(super::unix_now());
         store.save_folder_state(id, &st)?;
     }
     initial::backfill_categories(imap, store, acct).await?;
@@ -156,11 +156,4 @@ async fn remove_missing(
         .filter(|uid| remote.binary_search(uid).is_err())
         .collect();
     store.remove_uids(acct, id, &gone)
-}
-
-fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
 }
