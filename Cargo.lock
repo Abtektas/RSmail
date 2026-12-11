@@ -3339,12 +3339,14 @@ dependencies = [
 name = "rsmail-desktop"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "rsmail-core",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-opener",
+ "tempfile",
  "tokio",
 ]
 

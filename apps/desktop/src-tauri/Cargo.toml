@@ -17,4 +17,7 @@ serde_json = "1"
 tokio = { version = "1", features = ["sync", "time", "rt", "macros"] }
 
 [dev-dependencies]
+base64 = "0.23.1"
+rsmail-core = { path = "../../../crates/core", features = ["testing"] }
+tempfile = "3"
 tokio = { version = "1", features = ["test-util", "macros", "rt"] }

@@ -4,6 +4,7 @@
 mod commands;
 mod dto;
 mod events;
+mod scheme;
 mod state;
 
 use rsmail_core::service::{MailService, default_data_dir};
@@ -14,6 +15,28 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(AppState::default())
+        .register_asynchronous_uri_scheme_protocol("mail", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            let uri = request.uri().to_string();
+            let range = request
+                .headers()
+                .get("range")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            tauri::async_runtime::spawn(async move {
+                let response = match (scheme::parse_route(&uri), app.state::<AppState>().service())
+                {
+                    (Some(route), Some(svc)) => {
+                        scheme::respond(&svc, route, range.as_deref()).await
+                    }
+                    _ => tauri::http::Response::builder()
+                        .status(404)
+                        .body(Vec::new())
+                        .unwrap(),
+                };
+                responder.respond(response);
+            });
+        })
         .setup(|app| {
             // Signed in before: open the mailbox and sync. Otherwise the
             // window shows the sign-in screen.
