@@ -5,6 +5,7 @@ mod threads;
 
 pub use threads::{Category, ThreadCursor, ThreadSummary, View};
 
+use crate::gmail::FlagUpdate;
 use crate::search::{fts_query, normalize};
 use crate::{AccountId, CoreError, FolderId, Result};
 use bitflags::bitflags;
@@ -44,6 +45,36 @@ pub struct MessageMeta {
     pub in_reply_to: Option<String>,
     pub references: Vec<String>,
     pub bodystructure: Option<String>,
+}
+
+/// Download state of a message body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyState {
+    None,
+    Fetching,
+    Ready,
+    Failed,
+}
+
+impl BodyState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BodyState::None => "none",
+            BodyState::Fetching => "fetching",
+            BodyState::Ready => "ready",
+            BodyState::Failed => "failed",
+        }
+    }
+
+    fn parse(s: &str) -> Result<BodyState> {
+        Ok(match s {
+            "none" => BodyState::None,
+            "fetching" => BodyState::Fetching,
+            "ready" => BodyState::Ready,
+            "failed" => BodyState::Failed,
+            other => return Err(CoreError::Parse(format!("unknown body_state {other}"))),
+        })
+    }
 }
 
 /// Sync cursor of one IMAP folder.
@@ -128,19 +159,24 @@ impl Store {
 
     /// Inserts or updates messages in one transaction, together with their
     /// labels, their FTS header row and the summaries of affected threads.
+    /// Returns the `gm_msgid`s that were not stored before.
     pub fn upsert_messages(
         &mut self,
         acct: AccountId,
         folder: FolderId,
         metas: &[MessageMeta],
-    ) -> Result<()> {
+    ) -> Result<Vec<u64>> {
         let tx = self.conn.transaction()?;
         let mut touched = BTreeSet::new();
+        let mut new = Vec::new();
         for m in metas {
             let (id, old_thrid) = upsert_one(&tx, acct, folder, m)?;
             touched.insert(m.gm_thrid as i64);
-            if let Some(t) = old_thrid {
-                touched.insert(t);
+            match old_thrid {
+                Some(t) => {
+                    touched.insert(t);
+                }
+                None => new.push(m.gm_msgid),
             }
             set_labels(&tx, acct, id, &m.labels)?;
         }
@@ -148,6 +184,160 @@ impl Store {
             threads::refresh(&tx, acct, thrid)?;
         }
         tx.commit()?;
+        Ok(new)
+    }
+
+    /// Applies flag and label changes to messages of `folder`. Returns the
+    /// `gm_msgid`s whose flags or labels differed; unknown UIDs are skipped.
+    pub fn apply_flag_updates(
+        &mut self,
+        acct: AccountId,
+        folder: FolderId,
+        updates: &[FlagUpdate],
+    ) -> Result<Vec<u64>> {
+        let tx = self.conn.transaction()?;
+        let mut touched = BTreeSet::new();
+        let mut changed = Vec::new();
+        for u in updates {
+            let row: Option<(i64, i64, i64, u32)> = tx
+                .query_row(
+                    "SELECT id, gm_msgid, gm_thrid, flags FROM messages WHERE folder_id = ?1 AND uid = ?2",
+                    params![folder, u.uid],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?;
+            let Some((id, msgid, thrid, flags)) = row else {
+                continue;
+            };
+            let mut old_labels = labels_of(&tx, id)?;
+            let mut new_labels = u.labels.clone();
+            old_labels.sort();
+            new_labels.sort();
+            new_labels.dedup();
+            tx.execute(
+                "UPDATE messages SET flags = ?2, modseq = ?3 WHERE id = ?1",
+                params![id, u.flags.bits(), u.modseq as i64],
+            )?;
+            if flags != u.flags.bits() || old_labels != new_labels {
+                set_labels(&tx, acct, id, &new_labels)?;
+                changed.push(msgid as u64);
+                touched.insert(thrid);
+            }
+        }
+        for thrid in touched {
+            threads::refresh(&tx, acct, thrid)?;
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// UIDs stored for `folder`, ascending.
+    pub fn folder_uids(&self, folder: FolderId) -> Result<Vec<u32>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT uid FROM messages WHERE folder_id = ?1 ORDER BY uid")?;
+        let rows = stmt.query_map([folder], |r| r.get(0))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    pub fn folder_count(&self, folder: FolderId) -> Result<u32> {
+        Ok(self.conn.query_row(
+            "SELECT count(*) FROM messages WHERE folder_id = ?1",
+            [folder],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Deletes the messages at `uids` in `folder` (expunged on the server).
+    /// Returns their `gm_msgid`s.
+    pub fn remove_uids(
+        &mut self,
+        acct: AccountId,
+        folder: FolderId,
+        uids: &[u32],
+    ) -> Result<Vec<u64>> {
+        let tx = self.conn.transaction()?;
+        let mut touched = BTreeSet::new();
+        let mut removed = Vec::new();
+        for uid in uids {
+            let rows: Vec<(i64, i64, i64)> = {
+                let mut stmt = tx.prepare_cached(
+                    "SELECT id, gm_msgid, gm_thrid FROM messages WHERE folder_id = ?1 AND uid = ?2",
+                )?;
+                let it = stmt.query_map(params![folder, uid], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?;
+                it.collect::<std::result::Result<_, _>>()?
+            };
+            for (id, msgid, thrid) in rows {
+                tx.execute("DELETE FROM messages_fts WHERE rowid = ?1", [id])?;
+                tx.execute("DELETE FROM messages WHERE id = ?1", [id])?;
+                removed.push(msgid as u64);
+                touched.insert(thrid);
+            }
+        }
+        for thrid in touched {
+            threads::refresh(&tx, acct, thrid)?;
+        }
+        tx.commit()?;
+        Ok(removed)
+    }
+
+    /// Marks every UID of `folder` as unknown (UIDVALIDITY changed). A
+    /// re-fetch sets them again by `gm_msgid`; see [`Store::remove_unmapped`].
+    pub fn reset_uids(&mut self, folder: FolderId) -> Result<()> {
+        self.conn
+            .execute("UPDATE messages SET uid = 0 WHERE folder_id = ?1", [folder])?;
+        Ok(())
+    }
+
+    /// Deletes rows of `folder` that a full re-fetch did not map again.
+    pub fn remove_unmapped(&mut self, acct: AccountId, folder: FolderId) -> Result<Vec<u64>> {
+        self.remove_uids(acct, folder, &[0])
+    }
+
+    /// Where a message currently lives on the server.
+    pub fn message_location(
+        &self,
+        acct: AccountId,
+        gm_msgid: u64,
+    ) -> Result<Option<(FolderId, u32)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT folder_id, uid FROM messages WHERE account_id = ?1 AND gm_msgid = ?2",
+                params![acct, gm_msgid as i64],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    pub fn body_state(&self, acct: AccountId, gm_msgid: u64) -> Result<BodyState> {
+        let s: String = self
+            .conn
+            .query_row(
+                "SELECT body_state FROM messages WHERE account_id = ?1 AND gm_msgid = ?2",
+                params![acct, gm_msgid as i64],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(CoreError::NotFound)?;
+        BodyState::parse(&s)
+    }
+
+    pub fn set_body_state(
+        &mut self,
+        acct: AccountId,
+        gm_msgid: u64,
+        state: BodyState,
+    ) -> Result<()> {
+        let n = self.conn.execute(
+            "UPDATE messages SET body_state = ?3 WHERE account_id = ?1 AND gm_msgid = ?2",
+            params![acct, gm_msgid as i64, state.as_str()],
+        )?;
+        if n == 0 {
+            return Err(CoreError::NotFound);
+        }
         Ok(())
     }
 
@@ -372,6 +562,14 @@ fn set_labels(tx: &Transaction, acct: AccountId, message_id: i64, labels: &[Stri
         )?;
     }
     Ok(())
+}
+
+fn labels_of(tx: &Transaction, message_id: i64) -> Result<Vec<String>> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT l.name FROM message_labels ml JOIN labels l ON l.id = ml.label_id WHERE ml.message_id = ?1",
+    )?;
+    let rows = stmt.query_map([message_id], |r| r.get(0))?;
+    Ok(rows.collect::<std::result::Result<_, _>>()?)
 }
 
 fn json_list(items: &[String]) -> String {

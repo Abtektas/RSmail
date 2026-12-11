@@ -30,7 +30,11 @@ pub struct FakeImap {
     raw: HashMap<u32, Vec<u8>>,
     /// Calls that still succeed before one injected failure.
     fail_after: Option<usize>,
+    /// Error returned by the next call.
+    fail_next: Option<CoreError>,
     fetch_meta_calls: Vec<(SpecialUse, RangeInclusive<u32>)>,
+    fetch_changed_calls: Vec<(SpecialUse, u64, RangeInclusive<u32>)>,
+    search_all_calls: usize,
     fetch_raw_calls: usize,
 }
 
@@ -52,7 +56,10 @@ impl FakeImap {
             categories: HashMap::new(),
             raw: HashMap::new(),
             fail_after: None,
+            fail_next: None,
             fetch_meta_calls: Vec::new(),
+            fetch_changed_calls: Vec::new(),
+            search_all_calls: 0,
             fetch_raw_calls: 0,
         }
     }
@@ -79,6 +86,37 @@ impl FakeImap {
         m.modseq = modseq;
     }
 
+    /// Changes labels without bumping MODSEQ, as a server bug would.
+    pub fn set_labels_silently(&mut self, uid: u32, labels: &[&str]) {
+        self.all_mut(uid).labels = labels.iter().map(|s| s.to_string()).collect();
+    }
+
+    /// Moves an All Mail message to `folder`, where it gets a new UID.
+    pub fn move_to(&mut self, uid: u32, folder: SpecialUse) {
+        let mut m = self
+            .folders
+            .get_mut(&SpecialUse::All)
+            .expect("all")
+            .msgs
+            .remove(&uid)
+            .expect("message exists");
+        m.uid = self.folders[&folder].uidnext;
+        self.add_to(folder, m);
+    }
+
+    /// Reassigns every All Mail UID (`uid + offset`) under a new
+    /// UIDVALIDITY.
+    pub fn renumber(&mut self, offset: u32, uidvalidity: u32) {
+        let f = self.folders.get_mut(&SpecialUse::All).expect("all");
+        let old = std::mem::take(&mut f.msgs);
+        for (uid, mut m) in old {
+            m.uid = uid + offset;
+            f.msgs.insert(m.uid, m);
+        }
+        f.uidnext += offset;
+        f.uidvalidity = uidvalidity;
+    }
+
     pub fn expunge(&mut self, uid: u32) {
         self.folders
             .get_mut(&SpecialUse::All)
@@ -90,6 +128,11 @@ impl FakeImap {
     /// The next `n` calls succeed, the one after fails once.
     pub fn fail_after(&mut self, n: usize) {
         self.fail_after = Some(n);
+    }
+
+    /// The next call fails with `e`.
+    pub fn fail_with(&mut self, e: CoreError) {
+        self.fail_next = Some(e);
     }
 
     pub fn set_uidvalidity(&mut self, v: u32) {
@@ -112,12 +155,22 @@ impl FakeImap {
         self.fetch_meta_calls.clone()
     }
 
+    pub fn fetch_changed_calls(&self) -> Vec<(SpecialUse, u64, RangeInclusive<u32>)> {
+        self.fetch_changed_calls.clone()
+    }
+
+    pub fn search_all_calls(&self) -> usize {
+        self.search_all_calls
+    }
+
     pub fn fetch_raw_calls(&self) -> usize {
         self.fetch_raw_calls
     }
 
     pub fn clear_calls(&mut self) {
         self.fetch_meta_calls.clear();
+        self.fetch_changed_calls.clear();
+        self.search_all_calls = 0;
         self.fetch_raw_calls = 0;
     }
 
@@ -131,6 +184,9 @@ impl FakeImap {
     }
 
     fn tick(&mut self) -> Result<()> {
+        if let Some(e) = self.fail_next.take() {
+            return Err(e);
+        }
         match self.fail_after {
             Some(0) => {
                 self.fail_after = None;
@@ -179,9 +235,10 @@ impl ImapOps for FakeImap {
         uids: RangeInclusive<u32>,
     ) -> Result<Vec<FlagUpdate>> {
         self.tick()?;
-        let (_, f) = self.current()?;
-        Ok(f.msgs
-            .range(uids)
+        let (name, f) = self.current()?;
+        let out = f
+            .msgs
+            .range(uids.clone())
             .filter(|(_, m)| m.modseq > since_modseq)
             .map(|(uid, m)| FlagUpdate {
                 uid: *uid,
@@ -189,11 +246,14 @@ impl ImapOps for FakeImap {
                 labels: m.labels.clone(),
                 modseq: m.modseq,
             })
-            .collect())
+            .collect();
+        self.fetch_changed_calls.push((name, since_modseq, uids));
+        Ok(out)
     }
 
     async fn search_all_uids(&mut self) -> Result<Vec<u32>> {
         self.tick()?;
+        self.search_all_calls += 1;
         let (_, f) = self.current()?;
         Ok(f.msgs.keys().copied().collect())
     }

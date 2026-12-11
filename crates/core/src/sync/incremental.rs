@@ -1,0 +1,166 @@
+//! Keeping a synced folder current.
+//!
+//! `shallow` is cheap and runs every few minutes: new UIDs above the stored
+//! `UIDNEXT`, flag and label changes via `CHANGEDSINCE`, and expunges, found
+//! by a UID diff only when the message count disagrees (Gmail has no
+//! QRESYNC). `deep` runs daily, at startup and on wake: it compares every
+//! UID and every flag, so it also catches what MODSEQ missed.
+
+use super::initial::{self, DEFAULT_WINDOW};
+use crate::gmail::{ImapOps, SpecialUse};
+use crate::store::Store;
+use crate::{AccountId, FolderId, Result};
+
+/// Largest UID range per `CHANGEDSINCE` fetch.
+const CHANGED_CHUNK: u32 = 10_000;
+
+/// What a sync pass changed, as `gm_msgid`s.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SyncReport {
+    pub new: Vec<u64>,
+    pub changed: Vec<u64>,
+    pub removed: Vec<u64>,
+}
+
+impl SyncReport {
+    pub fn is_empty(&self) -> bool {
+        self.new.is_empty() && self.changed.is_empty() && self.removed.is_empty()
+    }
+
+    fn merge(&mut self, other: SyncReport) {
+        self.new.extend(other.new);
+        self.changed.extend(other.changed);
+        self.removed.extend(other.removed);
+    }
+}
+
+pub async fn shallow(
+    imap: &mut impl ImapOps,
+    store: &mut Store,
+    acct: AccountId,
+) -> Result<SyncReport> {
+    let mut report = SyncReport::default();
+    // Expunges are resolved after every folder has picked up its new UIDs:
+    // a message moved from All Mail to Trash then already lives in Trash
+    // and is not deleted.
+    let mut recount = Vec::new();
+    for folder in SpecialUse::SYNCED {
+        let info = imap.select(folder).await?;
+        let id = store.ensure_special_folder(acct, folder.attr())?;
+        let mut st = store.folder_state(id)?;
+        if st.uidvalidity == 0 {
+            continue; // initial sync has not started for this folder
+        }
+        if st.uidvalidity != info.uidvalidity {
+            report
+                .removed
+                .extend(initial::sync_folder(imap, store, acct, folder, DEFAULT_WINDOW).await?);
+            continue;
+        }
+        let known_top = st.uidnext.saturating_sub(1);
+
+        if info.uidnext > st.uidnext {
+            let mut lo = st.uidnext.max(1);
+            while lo < info.uidnext {
+                let hi = lo.saturating_add(DEFAULT_WINDOW - 1).min(info.uidnext - 1);
+                let metas = imap.fetch_meta(lo..=hi).await?;
+                report.new.extend(store.upsert_messages(acct, id, &metas)?);
+                lo = hi + 1;
+            }
+            st.uidnext = info.uidnext;
+            store.save_folder_state(id, &st)?;
+        }
+
+        if info.highestmodseq > st.highestmodseq {
+            report
+                .changed
+                .extend(apply_changes(imap, store, acct, id, st.highestmodseq, known_top).await?);
+            st.highestmodseq = info.highestmodseq;
+            store.save_folder_state(id, &st)?;
+        }
+
+        if store.folder_count(id)? != info.exists {
+            recount.push((folder, id));
+        }
+    }
+    for (folder, id) in recount {
+        imap.select(folder).await?;
+        report
+            .removed
+            .extend(remove_missing(imap, store, acct, id).await?);
+    }
+    Ok(report)
+}
+
+pub async fn deep(
+    imap: &mut impl ImapOps,
+    store: &mut Store,
+    acct: AccountId,
+) -> Result<SyncReport> {
+    let mut report = shallow(imap, store, acct).await?;
+    for folder in SpecialUse::SYNCED {
+        imap.select(folder).await?;
+        let id = store.ensure_special_folder(acct, folder.attr())?;
+        let mut st = store.folder_state(id)?;
+        if st.uidvalidity == 0 {
+            continue;
+        }
+        let mut pass = SyncReport {
+            removed: remove_missing(imap, store, acct, id).await?,
+            ..Default::default()
+        };
+        pass.changed =
+            apply_changes(imap, store, acct, id, 0, st.uidnext.saturating_sub(1)).await?;
+        report.merge(pass);
+        st.last_full_reconcile_at = Some(unix_now());
+        store.save_folder_state(id, &st)?;
+    }
+    initial::backfill_categories(imap, store, acct).await?;
+    report.changed.sort_unstable();
+    report.changed.dedup();
+    Ok(report)
+}
+
+/// Fetches flags and labels changed since `since` for UIDs `1..=top`, in
+/// chunks, and stores the ones that differ.
+async fn apply_changes(
+    imap: &mut impl ImapOps,
+    store: &mut Store,
+    acct: AccountId,
+    id: FolderId,
+    since: u64,
+    top: u32,
+) -> Result<Vec<u64>> {
+    let mut changed = Vec::new();
+    let mut lo = 1;
+    while lo <= top {
+        let hi = lo.saturating_add(CHANGED_CHUNK - 1).min(top);
+        let updates = imap.fetch_changed(since, lo..=hi).await?;
+        changed.extend(store.apply_flag_updates(acct, id, &updates)?);
+        lo = hi + 1;
+    }
+    Ok(changed)
+}
+
+/// Deletes local rows whose UID the server no longer has.
+async fn remove_missing(
+    imap: &mut impl ImapOps,
+    store: &mut Store,
+    acct: AccountId,
+    id: FolderId,
+) -> Result<Vec<u64>> {
+    let remote = imap.search_all_uids().await?; // sorted
+    let gone: Vec<u32> = store
+        .folder_uids(id)?
+        .into_iter()
+        .filter(|uid| remote.binary_search(uid).is_err())
+        .collect();
+    store.remove_uids(acct, id, &gone)
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}

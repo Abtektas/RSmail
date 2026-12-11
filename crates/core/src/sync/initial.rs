@@ -27,20 +27,26 @@ pub async fn run(
     Ok(())
 }
 
-async fn sync_folder(
+/// Syncs one folder; returns the `gm_msgid`s removed after a UIDVALIDITY
+/// change (rows the re-fetch did not find again).
+pub(crate) async fn sync_folder(
     imap: &mut impl ImapOps,
     store: &mut Store,
     acct: AccountId,
     folder: SpecialUse,
     window: u32,
-) -> Result<()> {
+) -> Result<Vec<u64>> {
     let info = imap.select(folder).await?;
     let folder_id = store.ensure_special_folder(acct, folder.attr())?;
     let mut state = store.folder_state(folder_id)?;
 
     if state.uidvalidity != info.uidvalidity {
         // New folder, or UIDs were reassigned: start over. Rows are keyed by
-        // X-GM-MSGID, so re-fetching remaps their UIDs in place.
+        // X-GM-MSGID, so re-fetching remaps their UIDs in place and keeps
+        // bodies; rows left at UID 0 afterwards are gone from the server.
+        if state.uidvalidity != 0 {
+            store.reset_uids(folder_id)?;
+        }
         state.synced_min_uid = None;
     }
     if state.synced_min_uid.is_none() {
@@ -67,7 +73,7 @@ async fn sync_folder(
         state.synced_min_uid = Some(1);
         store.save_folder_state(folder_id, &state)?;
     }
-    Ok(())
+    store.remove_unmapped(acct, folder_id)
 }
 
 /// Fills `messages.category` from Gmail's category search.
