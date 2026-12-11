@@ -189,7 +189,7 @@
     min-height: 0;
   }
   .hidden {
-    display: none;
+    visibility: hidden; /* keeps the scroll position under an open thread */
   }
   .tabs {
     display: flex;

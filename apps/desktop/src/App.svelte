@@ -6,6 +6,7 @@
   import Sidebar from './lib/Sidebar.svelte';
   import SignIn from './lib/SignIn.svelte';
   import ThreadList from './lib/ThreadList.svelte';
+  import ThreadView from './lib/ThreadView.svelte';
   import TitleBar from './lib/TitleBar.svelte';
   import type { Thread } from './lib/api';
 
@@ -85,7 +86,12 @@
       {#if syncBusy}
         <Banner>{strings.syncBusy}</Banner>
       {/if}
-      <ThreadList {view} {counts} {changed} active={!open} onview={(v) => (view = v)} onopen={(t) => (open = t)} />
+      <div class="stage">
+        <ThreadList {view} {counts} {changed} active={!open} onview={(v) => (view = v)} onopen={(t) => (open = t)} />
+        {#if open}
+          <ThreadView thrid={open.thrid} onclose={() => (open = null)} />
+        {/if}
+      </div>
     </section>
   </div>
 {/if}
@@ -99,6 +105,13 @@
     grid-template-areas:
       'top top'
       'side main';
+  }
+  .stage {
+    position: relative;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
   }
   section {
     grid-area: main;

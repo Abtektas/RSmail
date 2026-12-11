@@ -36,6 +36,28 @@ export interface Cursor {
   thrid: Id;
 }
 
+export interface Message {
+  msgid: Id;
+  from: string;
+  to: string[];
+  cc: string[];
+  date: number;
+  snippet: string | null;
+  hasAttachments: boolean;
+}
+
+export interface ThreadDetail {
+  thrid: Id;
+  subject: string;
+  /** Oldest first. */
+  messages: Message[];
+}
+
+export interface BodyInfo {
+  remoteCount: number;
+  spam: boolean;
+}
+
 export type EventName = 'threads-changed' | 'new-mail' | 'sync-status' | 'auth-required' | 'sync-busy';
 
 export const api = {
@@ -45,6 +67,10 @@ export const api = {
   unreadCounts: () => invoke<Counts>('unread_counts'),
   listThreads: (view: View, cursor: Cursor | null, limit: number) =>
     invoke<Thread[]>('list_threads', { view, cursor, limit }),
+  getThread: (thrid: Id) => invoke<ThreadDetail>('get_thread', { thrid }),
+  loadBody: (msgid: Id) => invoke<BodyInfo>('load_body', { msgid }),
+  allowSender: (sender: string) => invoke<void>('allow_sender', { sender }),
+  openLink: (url: string) => invoke<void>('open_link', { url }),
 };
 
 export function onEvent<T>(name: EventName, cb: (payload: T) => void): Promise<UnlistenFn> {

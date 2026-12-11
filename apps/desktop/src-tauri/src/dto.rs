@@ -2,7 +2,8 @@
 //! decimal string here.
 
 use rsmail_core::events::SyncHealth;
-use rsmail_core::store::{Category, ThreadCursor, ThreadSummary, View};
+use rsmail_core::service::ThreadDetail;
+use rsmail_core::store::{Category, MessageSummary, ThreadCursor, ThreadSummary, View};
 use serde::{Deserialize, Serialize};
 
 /// The six views of the sidebar and the inbox tabs.
@@ -107,4 +108,61 @@ impl From<ThreadSummary> for Thread {
             has_attachments: t.has_attachments,
         }
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Message {
+    pub msgid: String,
+    pub from: String,
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub date: i64,
+    pub snippet: Option<String>,
+    pub has_attachments: bool,
+}
+
+impl From<MessageSummary> for Message {
+    fn from(m: MessageSummary) -> Self {
+        Message {
+            msgid: m.gm_msgid.to_string(),
+            from: m.from,
+            to: m.to,
+            cc: m.cc,
+            date: m.date,
+            snippet: m.snippet,
+            has_attachments: m.has_attachments,
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct ThreadDetailDto {
+    pub thrid: String,
+    pub subject: String,
+    /// Oldest first.
+    pub messages: Vec<Message>,
+}
+
+impl From<ThreadDetail> for ThreadDetailDto {
+    fn from(t: ThreadDetail) -> Self {
+        ThreadDetailDto {
+            thrid: t.thrid.to_string(),
+            subject: t.subject,
+            messages: t.messages.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// What the message toolbar needs once the body is local.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BodyInfo {
+    /// Remote references blocked under the current policy.
+    pub remote_count: u32,
+    pub spam: bool,
+}
+
+pub fn parse_id(s: &str) -> Result<u64, String> {
+    s.parse().map_err(|_| format!("bad id {s:?}"))
 }

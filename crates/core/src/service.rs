@@ -284,7 +284,8 @@ where
         }
     }
 
-    fn in_spam(&self, gm_msgid: u64) -> Result<bool> {
+    /// Whether the message sits in the Spam folder.
+    pub fn in_spam(&self, gm_msgid: u64) -> Result<bool> {
         let st = self.lock();
         let Some((folder, _)) = st.message_location(self.acct, gm_msgid)? else {
             return Ok(false);

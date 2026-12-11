@@ -47,3 +47,9 @@ export function senderNames(list: string): string {
   flush();
   return names.join(', ');
 }
+
+/** The bare address of `Name <a@b>`, lower-cased. */
+export function senderAddress(from: string): string {
+  const m = from.match(/<([^>]+)>/);
+  return (m ? m[1] : from).trim().toLowerCase();
+}
