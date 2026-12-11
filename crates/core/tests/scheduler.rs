@@ -1,0 +1,233 @@
+mod common;
+
+use common::{fixture, meta};
+use rsmail_core::blobs::BlobStore;
+use rsmail_core::events::{CoreEvent, EventBus};
+use rsmail_core::gmail::SpecialUse;
+use rsmail_core::store::Flags;
+use rsmail_core::sync::scheduler::{Scheduler, SchedulerConfig, SchedulerHandle};
+use rsmail_core::testing::FakeImap;
+use rsmail_core::{AuthError, CoreError};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+use tokio::sync::broadcast::Receiver;
+
+const MIN: Duration = Duration::from_secs(60);
+
+struct Run {
+    fake: FakeImap,
+    handle: SchedulerHandle,
+    rx: Receiver<CoreEvent>,
+    connects: Arc<AtomicUsize>,
+    _dir: tempfile::TempDir,
+}
+
+fn mailbox(n: u64) -> FakeImap {
+    let mut fake = FakeImap::new();
+    for i in 1..=n {
+        fake.add(meta(i, i, i as i64, Flags::empty(), &["\\Inbox"]));
+    }
+    fake
+}
+
+fn start(fake: FakeImap, fail: Option<fn() -> CoreError>) -> Run {
+    let f = fixture();
+    let blobs = BlobStore::new(f.dir.path().join("blobs"));
+    let bus = EventBus::new();
+    let rx = bus.subscribe();
+    let connects = Arc::new(AtomicUsize::new(0));
+    let (c, shared) = (connects.clone(), fake.clone());
+    let connect = move || {
+        c.fetch_add(1, Ordering::SeqCst);
+        let conn = shared.clone();
+        async move {
+            match fail {
+                Some(e) => Err(e()),
+                None => Ok::<_, CoreError>(conn),
+            }
+        }
+    };
+    let handle = Scheduler::spawn(
+        SchedulerConfig::default(),
+        f.acct,
+        connect,
+        f.store,
+        blobs,
+        bus,
+    );
+    Run {
+        fake,
+        handle,
+        rx,
+        connects,
+        _dir: f.dir,
+    }
+}
+
+fn drain(rx: &mut Receiver<CoreEvent>) -> Vec<CoreEvent> {
+    let mut out = Vec::new();
+    while let Ok(e) = rx.try_recv() {
+        out.push(e);
+    }
+    out
+}
+
+fn new_mail(events: &[CoreEvent]) -> Vec<u64> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            CoreEvent::NewMail(ids) => Some(ids.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_reissued_every_9_min() {
+    let r = start(mailbox(3), None);
+    tokio::time::sleep(30 * MIN).await;
+    let calls = r.fake.idle_calls();
+    assert!(calls.len() >= 4, "{calls:?}");
+    assert!(calls.iter().all(|d| *d == 9 * MIN));
+    r.handle.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn shallow_runs_on_idle_change_and_every_2_min() {
+    let mut r = start(mailbox(3), None);
+    tokio::time::sleep(MIN).await;
+    drain(&mut r.rx);
+    r.fake.add(meta(4, 4, 4, Flags::empty(), &["\\Inbox"]));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        new_mail(&drain(&mut r.rx)),
+        vec![4],
+        "IDLE change triggers a pass at once"
+    );
+
+    r.fake.clear_calls();
+    tokio::time::sleep(7 * MIN).await;
+    let all_selects = r
+        .fake
+        .select_calls()
+        .iter()
+        .filter(|f| **f == SpecialUse::All)
+        .count();
+    assert!(
+        all_selects >= 3,
+        "periodic shallow every 2 min: {all_selects}"
+    );
+    r.handle.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn health_warning_after_5_min_of_failures() {
+    let mut r = start(
+        FakeImap::new(),
+        Some(|| CoreError::Io(std::io::ErrorKind::ConnectionRefused.into())),
+    );
+    tokio::time::sleep(4 * MIN).await;
+    let early = drain(&mut r.rx);
+    assert!(
+        early
+            .iter()
+            .any(|e| matches!(e, CoreEvent::SyncStatus(h) if !h.connected))
+    );
+    assert!(
+        early
+            .iter()
+            .all(|e| !matches!(e, CoreEvent::SyncStatus(h) if h.warning.is_some()))
+    );
+    tokio::time::sleep(2 * MIN).await;
+    let late = drain(&mut r.rx);
+    assert!(
+        late.iter()
+            .any(|e| matches!(e, CoreEvent::SyncStatus(h) if h.warning.is_some()))
+    );
+    r.handle.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn deep_runs_at_start_and_daily() {
+    let r = start(mailbox(3), None);
+    tokio::time::sleep(MIN).await;
+    // A deep pass ends with the category backfill: 5 X-GM-RAW searches.
+    assert_eq!(r.fake.search_raw_calls(), 5);
+    tokio::time::sleep(12 * 60 * MIN).await;
+    assert_eq!(r.fake.search_raw_calls(), 5);
+    tokio::time::sleep(12 * 60 * MIN).await;
+    assert_eq!(r.fake.search_raw_calls(), 10);
+    r.handle.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn wake_now_triggers_immediate_shallow() {
+    let mut r = start(mailbox(3), None);
+    tokio::time::sleep(MIN).await;
+    r.fake.set_idle_blind(true);
+    tokio::time::sleep(MIN / 2).await;
+    drain(&mut r.rx);
+    r.fake.add(meta(4, 4, 4, Flags::empty(), &["\\Inbox"]));
+    r.handle.wake_now();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(new_mail(&drain(&mut r.rx)), vec![4]);
+    r.handle.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn new_mail_event_emitted_once() {
+    let mut r = start(mailbox(5), None);
+    tokio::time::sleep(MIN).await;
+    assert!(
+        new_mail(&drain(&mut r.rx)).is_empty(),
+        "initial sync is not new mail"
+    );
+    r.fake.add(meta(6, 6, 6, Flags::empty(), &["\\Inbox"]));
+    r.fake.add(meta(7, 7, 7, Flags::empty(), &[])); // archived: no notification
+    tokio::time::sleep(10 * MIN).await;
+    let events = drain(&mut r.rx);
+    assert_eq!(new_mail(&events), vec![6]);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, CoreEvent::ThreadsChanged(t) if t.contains(&6)))
+    );
+    r.handle.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn auth_required_emitted_on_invalid_grant_and_loop_pauses() {
+    let mut r = start(
+        FakeImap::new(),
+        Some(|| CoreError::Auth(AuthError::InvalidGrant)),
+    );
+    tokio::time::sleep(30 * MIN).await;
+    let events = drain(&mut r.rx);
+    assert!(events.iter().any(|e| matches!(e, CoreEvent::AuthRequired)));
+    let paused_at = r.connects.load(Ordering::SeqCst);
+    assert!(paused_at <= 2, "no retry loop: {paused_at} connects");
+    r.handle.wake_now();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(
+        r.connects.load(Ordering::SeqCst) > paused_at,
+        "wake retries"
+    );
+    r.handle.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn bodies_download_in_background() {
+    let mut fake = mailbox(3);
+    for uid in 1..=3 {
+        fake.set_raw(
+            uid,
+            format!("Subject: m{uid}\r\n\r\nbody {uid}\r\n").into_bytes(),
+        );
+    }
+    let r = start(fake, None);
+    tokio::time::sleep(MIN).await;
+    assert_eq!(r.fake.fetch_raw_uids(), vec![3, 2, 1]);
+    r.handle.shutdown().await;
+}

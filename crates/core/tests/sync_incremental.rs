@@ -213,3 +213,15 @@ async fn uidvalidity_change_drops_rows_gone_meanwhile() {
     assert_eq!(r.removed, vec![3]);
     assert_eq!(count(&f, View::All), 4);
 }
+
+#[tokio::test]
+async fn report_lists_touched_threads() {
+    let (mut f, mut imap) = synced(5).await;
+    imap.add(meta(6, 2, 6, Flags::empty(), &["\\Inbox"])); // reply in thread 2
+    imap.set_labels(4, &["Work"]);
+    imap.expunge(5);
+    let r = incremental::shallow(&mut imap, &mut f.store, f.acct)
+        .await
+        .unwrap();
+    assert_eq!(r.threads, vec![2, 4, 5]);
+}

@@ -3,6 +3,7 @@
 pub mod bodies;
 pub mod incremental;
 pub mod initial;
+pub mod scheduler;
 
 use crate::{AuthError, CoreError, Result};
 

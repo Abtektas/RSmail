@@ -27,15 +27,15 @@ pub async fn run(
     Ok(())
 }
 
-/// Syncs one folder; returns the `gm_msgid`s removed after a UIDVALIDITY
-/// change (rows the re-fetch did not find again).
+/// Syncs one folder; returns `(gm_msgid, gm_thrid)` of rows removed after
+/// a UIDVALIDITY change (rows the re-fetch did not find again).
 pub(crate) async fn sync_folder(
     imap: &mut impl ImapOps,
     store: &mut Store,
     acct: AccountId,
     folder: SpecialUse,
     window: u32,
-) -> Result<Vec<u64>> {
+) -> Result<Vec<(u64, u64)>> {
     let info = imap.select(folder).await?;
     let folder_id = store.ensure_special_folder(acct, folder.attr())?;
     let mut state = store.folder_state(folder_id)?;

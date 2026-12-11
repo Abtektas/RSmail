@@ -70,3 +70,22 @@ pub trait ImapOps {
     /// The whole RFC 822 message (`BODY.PEEK[]`).
     fn fetch_raw(&mut self, uid: u32) -> impl Future<Output = Result<Vec<u8>>> + Send;
 }
+
+/// Result of one IDLE round.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdleOutcome {
+    /// The server reported a change (new mail, expunge, flags).
+    Changed,
+    /// `max` passed without news; IDLE should be re-issued.
+    Timeout,
+}
+
+/// IMAP IDLE on the selected folder.
+pub trait Idle {
+    /// Waits for a change, at most `max` (Gmail drops IDLE after ~10 min,
+    /// so callers re-issue it every 9).
+    fn idle_wait(
+        &mut self,
+        max: std::time::Duration,
+    ) -> impl Future<Output = Result<IdleOutcome>> + Send;
+}

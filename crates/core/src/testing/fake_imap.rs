@@ -1,10 +1,16 @@
 //! An in-memory Gmail with call recording and failure injection.
+//!
+//! Clones share the server state, like two connections to one account;
+//! each clone has its own selected folder.
 
-use crate::gmail::{FlagUpdate, ImapOps, SelectInfo, SpecialUse};
+use crate::gmail::{FlagUpdate, Idle, IdleOutcome, ImapOps, SelectInfo, SpecialUse};
 use crate::store::MessageMeta;
 use crate::{CoreError, Result};
 use std::collections::{BTreeMap, HashMap};
 use std::ops::RangeInclusive;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use tokio::sync::Notify;
 
 struct Folder {
     uidvalidity: u32,
@@ -22,9 +28,9 @@ impl Folder {
     }
 }
 
-pub struct FakeImap {
+#[derive(Default)]
+struct Server {
     folders: HashMap<SpecialUse, Folder>,
-    selected: Option<SpecialUse>,
     modseq: u64,
     categories: HashMap<u32, String>,
     raw: HashMap<u32, Vec<u8>>,
@@ -32,153 +38,20 @@ pub struct FakeImap {
     fail_after: Option<usize>,
     /// Error returned by the next call.
     fail_next: Option<CoreError>,
+    /// A change happened that an IDLE has not reported yet.
+    pending_change: bool,
     fetch_meta_calls: Vec<(SpecialUse, RangeInclusive<u32>)>,
     fetch_changed_calls: Vec<(SpecialUse, u64, RangeInclusive<u32>)>,
     search_all_calls: usize,
     fetch_raw_calls: Vec<u32>,
+    idle_calls: Vec<Duration>,
+    select_calls: Vec<SpecialUse>,
+    search_raw_calls: usize,
+    /// IDLE does not report changes (to test the other triggers).
+    idle_blind: bool,
 }
 
-impl Default for FakeImap {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl FakeImap {
-    pub fn new() -> Self {
-        FakeImap {
-            folders: SpecialUse::SYNCED
-                .into_iter()
-                .map(|f| (f, Folder::new()))
-                .collect(),
-            selected: None,
-            modseq: 1,
-            categories: HashMap::new(),
-            raw: HashMap::new(),
-            fail_after: None,
-            fail_next: None,
-            fetch_meta_calls: Vec::new(),
-            fetch_changed_calls: Vec::new(),
-            search_all_calls: 0,
-            fetch_raw_calls: Vec::new(),
-        }
-    }
-
-    /// Adds a message to All Mail at `meta.uid`.
-    pub fn add(&mut self, meta: MessageMeta) {
-        self.add_to(SpecialUse::All, meta);
-    }
-
-    pub fn add_to(&mut self, folder: SpecialUse, mut meta: MessageMeta) {
-        self.modseq += 1;
-        meta.modseq = self.modseq;
-        let f = self.folders.get_mut(&folder).expect("known folder");
-        f.uidnext = f.uidnext.max(meta.uid + 1);
-        f.msgs.insert(meta.uid, meta);
-    }
-
-    /// Replaces the labels of an All Mail message and bumps its MODSEQ.
-    pub fn set_labels(&mut self, uid: u32, labels: &[&str]) {
-        self.modseq += 1;
-        let modseq = self.modseq;
-        let m = self.all_mut(uid);
-        m.labels = labels.iter().map(|s| s.to_string()).collect();
-        m.modseq = modseq;
-    }
-
-    /// Changes labels without bumping MODSEQ, as a server bug would.
-    pub fn set_labels_silently(&mut self, uid: u32, labels: &[&str]) {
-        self.all_mut(uid).labels = labels.iter().map(|s| s.to_string()).collect();
-    }
-
-    /// Moves an All Mail message to `folder`, where it gets a new UID.
-    pub fn move_to(&mut self, uid: u32, folder: SpecialUse) {
-        let mut m = self
-            .folders
-            .get_mut(&SpecialUse::All)
-            .expect("all")
-            .msgs
-            .remove(&uid)
-            .expect("message exists");
-        m.uid = self.folders[&folder].uidnext;
-        self.add_to(folder, m);
-    }
-
-    /// Reassigns every All Mail UID (`uid + offset`) under a new
-    /// UIDVALIDITY.
-    pub fn renumber(&mut self, offset: u32, uidvalidity: u32) {
-        let f = self.folders.get_mut(&SpecialUse::All).expect("all");
-        let old = std::mem::take(&mut f.msgs);
-        for (uid, mut m) in old {
-            m.uid = uid + offset;
-            f.msgs.insert(m.uid, m);
-        }
-        f.uidnext += offset;
-        f.uidvalidity = uidvalidity;
-    }
-
-    pub fn expunge(&mut self, uid: u32) {
-        self.folders
-            .get_mut(&SpecialUse::All)
-            .expect("all")
-            .msgs
-            .remove(&uid);
-    }
-
-    /// The next `n` calls succeed, the one after fails once.
-    pub fn fail_after(&mut self, n: usize) {
-        self.fail_after = Some(n);
-    }
-
-    /// The next call fails with `e`.
-    pub fn fail_with(&mut self, e: CoreError) {
-        self.fail_next = Some(e);
-    }
-
-    pub fn set_uidvalidity(&mut self, v: u32) {
-        self.folders
-            .get_mut(&SpecialUse::All)
-            .expect("all")
-            .uidvalidity = v;
-    }
-
-    /// Gmail category of an All Mail message, for `category:<c>` searches.
-    pub fn set_category(&mut self, uid: u32, category: &str) {
-        self.categories.insert(uid, category.into());
-    }
-
-    pub fn set_raw(&mut self, uid: u32, raw: Vec<u8>) {
-        self.raw.insert(uid, raw);
-    }
-
-    pub fn fetch_meta_calls(&self) -> Vec<(SpecialUse, RangeInclusive<u32>)> {
-        self.fetch_meta_calls.clone()
-    }
-
-    pub fn fetch_changed_calls(&self) -> Vec<(SpecialUse, u64, RangeInclusive<u32>)> {
-        self.fetch_changed_calls.clone()
-    }
-
-    pub fn search_all_calls(&self) -> usize {
-        self.search_all_calls
-    }
-
-    pub fn fetch_raw_calls(&self) -> usize {
-        self.fetch_raw_calls.len()
-    }
-
-    /// UIDs passed to `fetch_raw`, in call order.
-    pub fn fetch_raw_uids(&self) -> Vec<u32> {
-        self.fetch_raw_calls.clone()
-    }
-
-    pub fn clear_calls(&mut self) {
-        self.fetch_meta_calls.clear();
-        self.fetch_changed_calls.clear();
-        self.search_all_calls = 0;
-        self.fetch_raw_calls.clear();
-    }
-
+impl Server {
     fn all_mut(&mut self, uid: u32) -> &mut MessageMeta {
         self.folders
             .get_mut(&SpecialUse::All)
@@ -186,6 +59,15 @@ impl FakeImap {
             .msgs
             .get_mut(&uid)
             .expect("message exists")
+    }
+
+    fn add_to(&mut self, folder: SpecialUse, mut meta: MessageMeta) {
+        self.modseq += 1;
+        meta.modseq = self.modseq;
+        let f = self.folders.get_mut(&folder).expect("known folder");
+        f.uidnext = f.uidnext.max(meta.uid + 1);
+        f.msgs.insert(meta.uid, meta);
+        self.pending_change = true;
     }
 
     fn tick(&mut self) -> Result<()> {
@@ -204,33 +86,230 @@ impl FakeImap {
             None => Ok(()),
         }
     }
+}
 
-    fn current(&self) -> Result<(SpecialUse, &Folder)> {
-        let f = self
-            .selected
-            .ok_or_else(|| CoreError::Imap("no folder selected".into()))?;
-        Ok((f, &self.folders[&f]))
+#[derive(Clone)]
+pub struct FakeImap {
+    server: Arc<Mutex<Server>>,
+    changed: Arc<Notify>,
+    selected: Option<SpecialUse>,
+}
+
+impl Default for FakeImap {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FakeImap {
+    pub fn new() -> Self {
+        let server = Server {
+            folders: SpecialUse::SYNCED
+                .into_iter()
+                .map(|f| (f, Folder::new()))
+                .collect(),
+            modseq: 1,
+            ..Default::default()
+        };
+        FakeImap {
+            server: Arc::new(Mutex::new(server)),
+            changed: Arc::new(Notify::new()),
+            selected: None,
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Server> {
+        self.server.lock().expect("fake server lock")
+    }
+
+    /// Wakes an IDLE waiting on any clone.
+    fn changed(&self) {
+        self.changed.notify_waiters();
+    }
+
+    /// Adds a message to All Mail at `meta.uid`.
+    pub fn add(&mut self, meta: MessageMeta) {
+        self.add_to(SpecialUse::All, meta);
+    }
+
+    pub fn add_to(&mut self, folder: SpecialUse, meta: MessageMeta) {
+        self.lock().add_to(folder, meta);
+        self.changed();
+    }
+
+    /// Replaces the labels of an All Mail message and bumps its MODSEQ.
+    pub fn set_labels(&mut self, uid: u32, labels: &[&str]) {
+        {
+            let mut s = self.lock();
+            s.modseq += 1;
+            let modseq = s.modseq;
+            let m = s.all_mut(uid);
+            m.labels = labels.iter().map(|s| s.to_string()).collect();
+            m.modseq = modseq;
+            s.pending_change = true;
+        }
+        self.changed();
+    }
+
+    /// Changes labels without bumping MODSEQ, as a server bug would.
+    pub fn set_labels_silently(&mut self, uid: u32, labels: &[&str]) {
+        self.lock().all_mut(uid).labels = labels.iter().map(|s| s.to_string()).collect();
+    }
+
+    /// Moves an All Mail message to `folder`, where it gets a new UID.
+    pub fn move_to(&mut self, uid: u32, folder: SpecialUse) {
+        {
+            let mut s = self.lock();
+            let mut m = s
+                .folders
+                .get_mut(&SpecialUse::All)
+                .expect("all")
+                .msgs
+                .remove(&uid)
+                .expect("message exists");
+            m.uid = s.folders[&folder].uidnext;
+            s.add_to(folder, m);
+        }
+        self.changed();
+    }
+
+    /// Reassigns every All Mail UID (`uid + offset`) under a new
+    /// UIDVALIDITY.
+    pub fn renumber(&mut self, offset: u32, uidvalidity: u32) {
+        let mut s = self.lock();
+        let f = s.folders.get_mut(&SpecialUse::All).expect("all");
+        let old = std::mem::take(&mut f.msgs);
+        for (uid, mut m) in old {
+            m.uid = uid + offset;
+            f.msgs.insert(m.uid, m);
+        }
+        f.uidnext += offset;
+        f.uidvalidity = uidvalidity;
+    }
+
+    pub fn expunge(&mut self, uid: u32) {
+        {
+            let mut s = self.lock();
+            s.folders
+                .get_mut(&SpecialUse::All)
+                .expect("all")
+                .msgs
+                .remove(&uid);
+            s.pending_change = true;
+        }
+        self.changed();
+    }
+
+    /// The next `n` calls succeed, the one after fails once.
+    pub fn fail_after(&mut self, n: usize) {
+        self.lock().fail_after = Some(n);
+    }
+
+    /// The next call fails with `e`.
+    pub fn fail_with(&mut self, e: CoreError) {
+        self.lock().fail_next = Some(e);
+    }
+
+    pub fn set_uidvalidity(&mut self, v: u32) {
+        self.lock()
+            .folders
+            .get_mut(&SpecialUse::All)
+            .expect("all")
+            .uidvalidity = v;
+    }
+
+    /// Gmail category of an All Mail message, for `category:<c>` searches.
+    pub fn set_category(&mut self, uid: u32, category: &str) {
+        self.lock().categories.insert(uid, category.into());
+    }
+
+    pub fn set_raw(&mut self, uid: u32, raw: Vec<u8>) {
+        self.lock().raw.insert(uid, raw);
+    }
+
+    pub fn fetch_meta_calls(&self) -> Vec<(SpecialUse, RangeInclusive<u32>)> {
+        self.lock().fetch_meta_calls.clone()
+    }
+
+    pub fn fetch_changed_calls(&self) -> Vec<(SpecialUse, u64, RangeInclusive<u32>)> {
+        self.lock().fetch_changed_calls.clone()
+    }
+
+    pub fn search_all_calls(&self) -> usize {
+        self.lock().search_all_calls
+    }
+
+    pub fn fetch_raw_calls(&self) -> usize {
+        self.lock().fetch_raw_calls.len()
+    }
+
+    /// UIDs passed to `fetch_raw`, in call order.
+    pub fn fetch_raw_uids(&self) -> Vec<u32> {
+        self.lock().fetch_raw_calls.clone()
+    }
+
+    pub fn select_calls(&self) -> Vec<SpecialUse> {
+        self.lock().select_calls.clone()
+    }
+
+    pub fn search_raw_calls(&self) -> usize {
+        self.lock().search_raw_calls
+    }
+
+    pub fn set_idle_blind(&mut self, blind: bool) {
+        self.lock().idle_blind = blind;
+    }
+
+    /// The `max` of every `idle_wait` call.
+    pub fn idle_calls(&self) -> Vec<Duration> {
+        self.lock().idle_calls.clone()
+    }
+
+    pub fn clear_calls(&mut self) {
+        let mut s = self.lock();
+        s.fetch_meta_calls.clear();
+        s.fetch_changed_calls.clear();
+        s.search_all_calls = 0;
+        s.fetch_raw_calls.clear();
+        s.idle_calls.clear();
+        s.select_calls.clear();
+        s.search_raw_calls = 0;
+    }
+
+    fn selected(&self) -> Result<SpecialUse> {
+        self.selected
+            .ok_or_else(|| CoreError::Imap("no folder selected".into()))
     }
 }
 
 impl ImapOps for FakeImap {
     async fn select(&mut self, folder: SpecialUse) -> Result<SelectInfo> {
-        self.tick()?;
+        let info = {
+            let mut s = self.lock();
+            s.tick()?;
+            let f = &s.folders[&folder];
+            SelectInfo {
+                uidvalidity: f.uidvalidity,
+                uidnext: f.uidnext,
+                highestmodseq: s.modseq,
+                exists: f.msgs.len() as u32,
+            }
+        };
+        self.lock().select_calls.push(folder);
         self.selected = Some(folder);
-        let f = &self.folders[&folder];
-        Ok(SelectInfo {
-            uidvalidity: f.uidvalidity,
-            uidnext: f.uidnext,
-            highestmodseq: self.modseq,
-            exists: f.msgs.len() as u32,
-        })
+        Ok(info)
     }
 
     async fn fetch_meta(&mut self, uids: RangeInclusive<u32>) -> Result<Vec<MessageMeta>> {
-        self.tick()?;
-        let (name, f) = self.current()?;
-        let out = f.msgs.range(uids.clone()).map(|(_, m)| m.clone()).collect();
-        self.fetch_meta_calls.push((name, uids));
+        let name = self.selected()?;
+        let mut s = self.lock();
+        s.tick()?;
+        let out = s.folders[&name]
+            .msgs
+            .range(uids.clone())
+            .map(|(_, m)| m.clone())
+            .collect();
+        s.fetch_meta_calls.push((name, uids));
         Ok(out)
     }
 
@@ -239,9 +318,10 @@ impl ImapOps for FakeImap {
         since_modseq: u64,
         uids: RangeInclusive<u32>,
     ) -> Result<Vec<FlagUpdate>> {
-        self.tick()?;
-        let (name, f) = self.current()?;
-        let out = f
+        let name = self.selected()?;
+        let mut s = self.lock();
+        s.tick()?;
+        let out = s.folders[&name]
             .msgs
             .range(uids.clone())
             .filter(|(_, m)| m.modseq > since_modseq)
@@ -252,20 +332,23 @@ impl ImapOps for FakeImap {
                 modseq: m.modseq,
             })
             .collect();
-        self.fetch_changed_calls.push((name, since_modseq, uids));
+        s.fetch_changed_calls.push((name, since_modseq, uids));
         Ok(out)
     }
 
     async fn search_all_uids(&mut self) -> Result<Vec<u32>> {
-        self.tick()?;
-        self.search_all_calls += 1;
-        let (_, f) = self.current()?;
-        Ok(f.msgs.keys().copied().collect())
+        let name = self.selected()?;
+        let mut s = self.lock();
+        s.tick()?;
+        s.search_all_calls += 1;
+        Ok(s.folders[&name].msgs.keys().copied().collect())
     }
 
     async fn search_raw(&mut self, gmail_query: &str) -> Result<Vec<u32>> {
-        self.tick()?;
-        let (name, f) = self.current()?;
+        let name = self.selected()?;
+        let mut s = self.lock();
+        s.tick()?;
+        s.search_raw_calls += 1;
         let Some(cat) = gmail_query.strip_prefix("category:") else {
             return Err(CoreError::Imap(format!(
                 "fake does not support query {gmail_query:?}"
@@ -274,20 +357,52 @@ impl ImapOps for FakeImap {
         if name != SpecialUse::All {
             return Ok(Vec::new());
         }
-        Ok(f.msgs
+        Ok(s.folders[&name]
+            .msgs
             .keys()
-            .filter(|uid| self.categories.get(uid).is_some_and(|c| c == cat))
+            .filter(|uid| s.categories.get(uid).is_some_and(|c| c == cat))
             .copied()
             .collect())
     }
 
     async fn fetch_raw(&mut self, uid: u32) -> Result<Vec<u8>> {
-        self.tick()?;
-        self.fetch_raw_calls.push(uid);
-        let (_, f) = self.current()?;
-        if !f.msgs.contains_key(&uid) {
+        let name = self.selected()?;
+        let mut s = self.lock();
+        s.tick()?;
+        s.fetch_raw_calls.push(uid);
+        if !s.folders[&name].msgs.contains_key(&uid) {
             return Err(CoreError::NotFound);
         }
-        self.raw.get(&uid).cloned().ok_or(CoreError::NotFound)
+        s.raw.get(&uid).cloned().ok_or(CoreError::NotFound)
+    }
+}
+
+impl Idle for FakeImap {
+    async fn idle_wait(&mut self, max: Duration) -> Result<IdleOutcome> {
+        let notified = self.changed.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        {
+            let mut s = self.lock();
+            s.tick()?;
+            s.idle_calls.push(max);
+            if s.idle_blind {
+                s.pending_change = false;
+            } else if std::mem::take(&mut s.pending_change) {
+                return Ok(IdleOutcome::Changed);
+            }
+        }
+        let blind = self.lock().idle_blind;
+        if blind {
+            tokio::time::sleep(max).await;
+            return Ok(IdleOutcome::Timeout);
+        }
+        tokio::select! {
+            _ = notified => {
+                self.lock().pending_change = false;
+                Ok(IdleOutcome::Changed)
+            }
+            _ = tokio::time::sleep(max) => Ok(IdleOutcome::Timeout),
+        }
     }
 }

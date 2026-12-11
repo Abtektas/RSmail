@@ -4,6 +4,7 @@
 pub mod auth;
 pub mod blobs;
 pub mod error;
+pub mod events;
 pub mod gmail;
 pub mod mime;
 pub mod search;

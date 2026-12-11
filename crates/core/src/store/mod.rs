@@ -251,13 +251,13 @@ impl Store {
     }
 
     /// Deletes the messages at `uids` in `folder` (expunged on the server).
-    /// Returns their `gm_msgid`s.
+    /// Returns their `(gm_msgid, gm_thrid)`.
     pub fn remove_uids(
         &mut self,
         acct: AccountId,
         folder: FolderId,
         uids: &[u32],
-    ) -> Result<Vec<u64>> {
+    ) -> Result<Vec<(u64, u64)>> {
         let tx = self.conn.transaction()?;
         let mut touched = BTreeSet::new();
         let mut removed = Vec::new();
@@ -279,7 +279,7 @@ impl Store {
                 )?;
                 tx.execute("DELETE FROM messages_fts WHERE rowid = ?1", [id])?;
                 tx.execute("DELETE FROM messages WHERE id = ?1", [id])?;
-                removed.push(msgid as u64);
+                removed.push((msgid as u64, thrid as u64));
                 touched.insert(thrid);
             }
         }
@@ -299,7 +299,11 @@ impl Store {
     }
 
     /// Deletes rows of `folder` that a full re-fetch did not map again.
-    pub fn remove_unmapped(&mut self, acct: AccountId, folder: FolderId) -> Result<Vec<u64>> {
+    pub fn remove_unmapped(
+        &mut self,
+        acct: AccountId,
+        folder: FolderId,
+    ) -> Result<Vec<(u64, u64)>> {
         self.remove_uids(acct, folder, &[0])
     }
 
@@ -442,6 +446,63 @@ impl Store {
             params![key, value],
         )?;
         Ok(())
+    }
+
+    /// Thread ids of the given messages, deduplicated.
+    pub fn thread_ids(&self, acct: AccountId, gm_msgids: &[u64]) -> Result<Vec<u64>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT gm_thrid FROM messages WHERE account_id = ?1 AND gm_msgid = ?2",
+        )?;
+        let mut out = BTreeSet::new();
+        for id in gm_msgids {
+            if let Some(t) = stmt
+                .query_row(params![acct, *id as i64], |r| r.get::<_, i64>(0))
+                .optional()?
+            {
+                out.insert(t as u64);
+            }
+        }
+        Ok(out.into_iter().collect())
+    }
+
+    /// The subset of `gm_msgids` that carry `label`.
+    pub fn with_label(&self, acct: AccountId, gm_msgids: &[u64], label: &str) -> Result<Vec<u64>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT 1 FROM messages m JOIN message_labels ml ON ml.message_id = m.id
+             JOIN labels l ON l.id = ml.label_id
+             WHERE m.account_id = ?1 AND m.gm_msgid = ?2 AND l.name = ?3",
+        )?;
+        let mut out = Vec::new();
+        for id in gm_msgids {
+            if stmt.exists(params![acct, *id as i64, label])? {
+                out.push(*id);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Messages whose body is not downloaded yet.
+    pub fn pending_bodies(&self, acct: AccountId) -> Result<u32> {
+        Ok(self.conn.query_row(
+            "SELECT count(*) FROM messages WHERE account_id = ?1 AND body_state IN ('none', 'fetching')",
+            [acct],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Whether the initial header sync finished for every synced folder.
+    pub fn initial_sync_done(&self, acct: AccountId, special_uses: &[&str]) -> Result<bool> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT synced_min_uid FROM folders WHERE account_id = ?1 AND special_use = ?2",
+        )?;
+        for su in special_uses {
+            let min: Option<Option<u32>> =
+                stmt.query_row(params![acct, su], |r| r.get(0)).optional()?;
+            if min.flatten() != Some(1) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Where a message currently lives on the server.

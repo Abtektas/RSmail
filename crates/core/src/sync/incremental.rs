@@ -20,6 +20,8 @@ pub struct SyncReport {
     pub new: Vec<u64>,
     pub changed: Vec<u64>,
     pub removed: Vec<u64>,
+    /// `gm_thrid`s whose summary changed (for list refreshes).
+    pub threads: Vec<u64>,
 }
 
 impl SyncReport {
@@ -31,6 +33,25 @@ impl SyncReport {
         self.new.extend(other.new);
         self.changed.extend(other.changed);
         self.removed.extend(other.removed);
+        self.threads.extend(other.threads);
+    }
+
+    fn absorb_removed(&mut self, removed: Vec<(u64, u64)>) {
+        for (msgid, thrid) in removed {
+            self.removed.push(msgid);
+            self.threads.push(thrid);
+        }
+    }
+
+    /// Adds the threads of new and changed messages; sorts and dedups.
+    fn finish(mut self, store: &Store, acct: AccountId) -> Result<SyncReport> {
+        let touched: Vec<u64> = self.new.iter().chain(&self.changed).copied().collect();
+        self.threads.extend(store.thread_ids(acct, &touched)?);
+        self.threads.sort_unstable();
+        self.threads.dedup();
+        self.changed.sort_unstable();
+        self.changed.dedup();
+        Ok(self)
     }
 }
 
@@ -52,9 +73,9 @@ pub async fn shallow(
             continue; // initial sync has not started for this folder
         }
         if st.uidvalidity != info.uidvalidity {
-            report
-                .removed
-                .extend(initial::sync_folder(imap, store, acct, folder, DEFAULT_WINDOW).await?);
+            report.absorb_removed(
+                initial::sync_folder(imap, store, acct, folder, DEFAULT_WINDOW).await?,
+            );
             continue;
         }
         let known_top = st.uidnext.saturating_sub(1);
@@ -85,11 +106,9 @@ pub async fn shallow(
     }
     for (folder, id) in recount {
         imap.select(folder).await?;
-        report
-            .removed
-            .extend(remove_missing(imap, store, acct, id).await?);
+        report.absorb_removed(remove_missing(imap, store, acct, id).await?);
     }
-    Ok(report)
+    report.finish(store, acct)
 }
 
 pub async fn deep(
@@ -105,10 +124,8 @@ pub async fn deep(
         if st.uidvalidity == 0 {
             continue;
         }
-        let mut pass = SyncReport {
-            removed: remove_missing(imap, store, acct, id).await?,
-            ..Default::default()
-        };
+        let mut pass = SyncReport::default();
+        pass.absorb_removed(remove_missing(imap, store, acct, id).await?);
         pass.changed =
             apply_changes(imap, store, acct, id, 0, st.uidnext.saturating_sub(1)).await?;
         report.merge(pass);
@@ -116,9 +133,7 @@ pub async fn deep(
         store.save_folder_state(id, &st)?;
     }
     initial::backfill_categories(imap, store, acct).await?;
-    report.changed.sort_unstable();
-    report.changed.dedup();
-    Ok(report)
+    report.finish(store, acct)
 }
 
 /// Fetches flags and labels changed since `since` for UIDs `1..=top`, in
@@ -148,7 +163,7 @@ async fn remove_missing(
     store: &mut Store,
     acct: AccountId,
     id: FolderId,
-) -> Result<Vec<u64>> {
+) -> Result<Vec<(u64, u64)>> {
     let remote = imap.search_all_uids().await?; // sorted
     let gone: Vec<u32> = store
         .folder_uids(id)?

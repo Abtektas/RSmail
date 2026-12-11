@@ -68,6 +68,19 @@ pub async fn run(
     acct: AccountId,
     budget: &mut ByteBudget,
 ) -> Result<u32> {
+    run_slice(imap, store, blobs, acct, budget, u32::MAX).await
+}
+
+/// Like [`run`], but stops after `max` downloads, so a caller can check
+/// for new mail in between.
+pub async fn run_slice(
+    imap: &mut impl ImapOps,
+    store: &mut Store,
+    blobs: &BlobStore,
+    acct: AccountId,
+    budget: &mut ByteBudget,
+    max: u32,
+) -> Result<u32> {
     budget.load(store)?;
     let mut downloaded = 0;
     for folder in SpecialUse::SYNCED {
@@ -86,7 +99,7 @@ pub async fn run(
                 selected = true;
             }
             for (msgid, uid, size) in batch {
-                if !budget.allows(size.into()) {
+                if downloaded >= max || !budget.allows(size.into()) {
                     return Ok(downloaded);
                 }
                 let raw = match imap.fetch_raw(uid).await {

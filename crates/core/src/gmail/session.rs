@@ -6,9 +6,10 @@
 
 use super::parse;
 use crate::auth::{TokenManager, xoauth2_payload};
-use crate::gmail::{FlagUpdate, ImapOps, SelectInfo, SpecialUse};
+use crate::gmail::{FlagUpdate, Idle, IdleOutcome, ImapOps, SelectInfo, SpecialUse};
 use crate::store::MessageMeta;
 use crate::{CoreError, Result};
+use async_imap::extensions::idle::IdleResponse;
 use async_imap::imap_proto::{AttributeValue, MailboxDatum, NameAttribute, Response, Status};
 use futures_util::TryStreamExt;
 use std::collections::HashMap;
@@ -34,7 +35,8 @@ type Session = async_imap::Session<TlsStream<TcpStream>>;
 
 /// A logged-in IMAP connection to Gmail.
 pub struct GmailSession {
-    session: Session,
+    /// `None` after an IDLE that could not be ended cleanly.
+    session: Option<Session>,
     folders: HashMap<SpecialUse, String>,
 }
 
@@ -116,7 +118,16 @@ impl GmailSession {
         if !folders.contains_key(&SpecialUse::All) {
             return Err(CoreError::Imap("no \\All folder".into()));
         }
-        Ok(GmailSession { session, folders })
+        Ok(GmailSession {
+            session: Some(session),
+            folders,
+        })
+    }
+
+    fn conn(&mut self) -> Result<&mut Session> {
+        self.session
+            .as_mut()
+            .ok_or_else(|| CoreError::Imap("connection lost".into()))
     }
 
     /// Sends one command and hands every untagged response to `on` until
@@ -128,10 +139,10 @@ impl GmailSession {
         cmd: &str,
         mut on: impl FnMut(&Response<'_>),
     ) -> Result<()> {
-        let id = self.session.run_command(cmd).await.map_err(imap_err)?;
+        let id = self.conn()?.run_command(cmd).await.map_err(imap_err)?;
         loop {
             let resp = self
-                .session
+                .conn()?
                 .read_response()
                 .await?
                 .ok_or_else(|| CoreError::Imap("connection closed".into()))?;
@@ -177,7 +188,7 @@ impl ImapOps for GmailSession {
             .ok_or_else(|| CoreError::Imap(format!("no {} folder", folder.attr())))?
             .clone();
         let mb = self
-            .session
+            .conn()?
             .select_condstore(&path)
             .await
             .map_err(imap_err)?;
@@ -267,6 +278,44 @@ impl ImapOps for GmailSession {
         )
         .await?;
         raw.ok_or(CoreError::NotFound)
+    }
+}
+
+impl Idle for GmailSession {
+    async fn idle_wait(&mut self, max: Duration) -> Result<IdleOutcome> {
+        let session = self
+            .session
+            .take()
+            .ok_or_else(|| CoreError::Imap("connection lost".into()))?;
+        let mut handle = session.idle();
+        handle.init().await.map_err(imap_err)?;
+        let deadline = tokio::time::Instant::now() + max;
+        let outcome = loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() {
+                break IdleOutcome::Timeout;
+            }
+            let (wait, _stop) = handle.wait_with_timeout(left);
+            match wait.await.map_err(imap_err)? {
+                IdleResponse::NewData(data) => {
+                    // "* OK Still here" keep-alives are not changes.
+                    if !matches!(
+                        data.parsed(),
+                        Response::Data {
+                            status: Status::Ok,
+                            ..
+                        }
+                    ) {
+                        break IdleOutcome::Changed;
+                    }
+                }
+                IdleResponse::Timeout | IdleResponse::ManualInterrupt => {
+                    break IdleOutcome::Timeout;
+                }
+            }
+        };
+        self.session = Some(handle.done().await.map_err(imap_err)?);
+        Ok(outcome)
     }
 }
 
