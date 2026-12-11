@@ -8,7 +8,7 @@ pub use threads::{Category, ThreadCursor, ThreadSummary, View};
 use crate::blobs::BlobHash;
 use crate::gmail::FlagUpdate;
 use crate::mime::{Disposition, ParsedMessage, PartInfo};
-use crate::search::{fts_query, normalize};
+use crate::search::{normalize, parse_query};
 use crate::{AccountId, CoreError, FolderId, Result};
 use bitflags::bitflags;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
@@ -749,7 +749,7 @@ impl Store {
     /// Full-text search over subject, addresses and body. Returns
     /// `gm_msgid`s, best match first.
     pub fn search(&self, acct: AccountId, q: &str, limit: u32) -> Result<Vec<u64>> {
-        let Some(fts) = fts_query(q) else {
+        let Some(fts) = parse_query(q).fts() else {
             return Ok(Vec::new());
         };
         let mut stmt = self.conn.prepare_cached(
