@@ -5,7 +5,9 @@
   import Banner from './lib/Banner.svelte';
   import Sidebar from './lib/Sidebar.svelte';
   import SignIn from './lib/SignIn.svelte';
+  import ThreadList from './lib/ThreadList.svelte';
   import TitleBar from './lib/TitleBar.svelte';
+  import type { Thread } from './lib/api';
 
   let email = $state<string | null | undefined>(undefined);
   let view = $state<View>('primary');
@@ -14,6 +16,8 @@
   let signedOut = $state(false);
   let syncBusy = $state(false);
   let query = $state('');
+  let changed = $state(0);
+  let open = $state<Thread | null>(null);
 
   async function refresh() {
     if (!email) return;
@@ -26,7 +30,10 @@
       onEvent('auth-required', () => (signedOut = true)),
       onEvent('sync-busy', () => (syncBusy = true)),
       onEvent<Health>('sync-status', (h) => (health = h)),
-      onEvent('threads-changed', refresh),
+      onEvent('threads-changed', () => {
+        changed++;
+        refresh();
+      }),
       onEvent('new-mail', refresh),
     ];
     api.account().then((a) => {
@@ -61,7 +68,16 @@
 {:else if email}
   <div class="app">
     <TitleBar bind:value={query} />
-    <Sidebar {email} {view} {counts} {health} onselect={(v) => (view = v)} />
+    <Sidebar
+      {email}
+      {view}
+      {counts}
+      {health}
+      onselect={(v) => {
+        view = v;
+        open = null;
+      }}
+    />
     <section>
       {#if signedOut}
         <Banner>{strings.signedOut}<button onclick={signInAgain}>{strings.signInAgain}</button></Banner>
@@ -69,6 +85,7 @@
       {#if syncBusy}
         <Banner>{strings.syncBusy}</Banner>
       {/if}
+      <ThreadList {view} {counts} {changed} active={!open} onview={(v) => (view = v)} onopen={(t) => (open = t)} />
     </section>
   </div>
 {/if}

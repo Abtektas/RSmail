@@ -20,6 +20,22 @@ export interface Counts {
   spam: number;
 }
 
+export interface Thread {
+  thrid: Id;
+  lastDate: number;
+  subject: string;
+  participants: string;
+  unread: boolean;
+  messageCount: number;
+  snippet: string | null;
+  hasAttachments: boolean;
+}
+
+export interface Cursor {
+  lastDate: number;
+  thrid: Id;
+}
+
 export type EventName = 'threads-changed' | 'new-mail' | 'sync-status' | 'auth-required' | 'sync-busy';
 
 export const api = {
@@ -27,6 +43,8 @@ export const api = {
   signIn: () => invoke<string>('sign_in'),
   health: () => invoke<Health>('health'),
   unreadCounts: () => invoke<Counts>('unread_counts'),
+  listThreads: (view: View, cursor: Cursor | null, limit: number) =>
+    invoke<Thread[]>('list_threads', { view, cursor, limit }),
 };
 
 export function onEvent<T>(name: EventName, cb: (payload: T) => void): Promise<UnlistenFn> {

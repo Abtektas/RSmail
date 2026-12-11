@@ -2,7 +2,7 @@
 //! decimal string here.
 
 use rsmail_core::events::SyncHealth;
-use rsmail_core::store::{Category, View};
+use rsmail_core::store::{Category, ThreadCursor, ThreadSummary, View};
 use serde::{Deserialize, Serialize};
 
 /// The six views of the sidebar and the inbox tabs.
@@ -62,4 +62,49 @@ impl From<SyncHealth> for Health {
 
 pub fn ids(v: &[u64]) -> Vec<String> {
     v.iter().map(u64::to_string).collect()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Cursor {
+    pub last_date: i64,
+    pub thrid: String,
+}
+
+impl TryFrom<Cursor> for ThreadCursor {
+    type Error = String;
+    fn try_from(c: Cursor) -> Result<Self, String> {
+        Ok(ThreadCursor {
+            last_date: c.last_date,
+            thrid: c.thrid.parse().map_err(|_| "bad cursor".to_owned())?,
+        })
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Thread {
+    pub thrid: String,
+    pub last_date: i64,
+    pub subject: String,
+    pub participants: String,
+    pub unread: bool,
+    pub message_count: u32,
+    pub snippet: Option<String>,
+    pub has_attachments: bool,
+}
+
+impl From<ThreadSummary> for Thread {
+    fn from(t: ThreadSummary) -> Self {
+        Thread {
+            thrid: t.thrid.to_string(),
+            last_date: t.last_date,
+            subject: t.subject,
+            participants: t.participants,
+            unread: t.unread_count > 0,
+            message_count: t.message_count,
+            snippet: t.snippet,
+            has_attachments: t.has_attachments,
+        }
+    }
 }

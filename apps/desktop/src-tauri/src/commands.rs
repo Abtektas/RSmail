@@ -59,3 +59,18 @@ pub fn unread_counts(state: State<'_, AppState>) -> CmdResult<dto::Counts> {
         spam: n(dto::ViewName::Spam)?,
     })
 }
+
+/// One keyset page of the thread list, newest first. Local only.
+#[tauri::command]
+pub fn list_threads(
+    state: State<'_, AppState>,
+    view: dto::ViewName,
+    cursor: Option<dto::Cursor>,
+    limit: u32,
+) -> CmdResult<Vec<dto::Thread>> {
+    let after = cursor.map(TryInto::try_into).transpose()?;
+    let rows = svc(&state)?
+        .list_threads(view.into(), after, limit.min(1000))
+        .map_err(err)?;
+    Ok(rows.into_iter().map(Into::into).collect())
+}

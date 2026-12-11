@@ -27,5 +27,6 @@ export const strings = {
   },
   syncedAt: (when: string) => `Updated ${when}`,
   offline: 'Offline',
-  newCount: (n: number) => `${n} new`,
+  noSubject: '(no subject)',
+  emptyView: 'Nothing here.',
 } as const;

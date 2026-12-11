@@ -10,3 +10,14 @@ test('formats_list_dates', () => {
   expect(formatListDate(at('2026-01-01T00:00:00'), now)).toBe('1 Jan');
   expect(formatListDate(at('2025-12-09T08:00:00'), now)).toBe('9 Dec 2025');
 });
+
+import { senderNames } from './format';
+
+test('formats_participants', () => {
+  expect(senderNames('Ahmet Burak <a@x.com>')).toBe('Ahmet Burak');
+  expect(senderNames('"Mona, Hauge" <m@x.no>')).toBe('Mona, Hauge');
+  expect(senderNames('a@x.com')).toBe('a@x.com');
+  expect(senderNames('<a@x.com>')).toBe('a@x.com');
+  expect(senderNames('Ann <a@x.com>, Bob <b@y.com>')).toBe('Ann, Bob');
+  expect(senderNames('')).toBe('');
+});

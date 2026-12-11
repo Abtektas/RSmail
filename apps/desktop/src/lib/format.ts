@@ -22,3 +22,28 @@ export function formatFullDate(unix: number): string {
   const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}, ${hm}`;
 }
+
+/** Display names of a comma-separated address list; quoted commas are kept. */
+export function senderNames(list: string): string {
+  const names: string[] = [];
+  let cur = '';
+  let quoted = false;
+  let angle = false;
+  const flush = () => {
+    const a = cur.trim();
+    cur = '';
+    if (!a) return;
+    const m = a.match(/^(.*?)\s*<([^>]*)>\s*$/);
+    const name = (m ? m[1] : a).trim().replace(/^"(.*)"$/, '$1').trim();
+    names.push(name || (m ? m[2].trim() : a));
+  };
+  for (const ch of list) {
+    if (ch === '"' && !angle) quoted = !quoted;
+    else if (ch === '<' && !quoted) angle = true;
+    else if (ch === '>' && !quoted) angle = false;
+    if (ch === ',' && !quoted && !angle) flush();
+    else cur += ch;
+  }
+  flush();
+  return names.join(', ');
+}

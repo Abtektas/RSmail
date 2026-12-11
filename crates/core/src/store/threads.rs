@@ -47,6 +47,8 @@ pub struct ThreadSummary {
     /// Snippet of the newest message that has one; `None` until a body
     /// of the thread is downloaded.
     pub snippet: Option<String>,
+    /// Some downloaded message of the thread has an attachment.
+    pub has_attachments: bool,
 }
 
 /// Recomputes the summary row of one thread; removes it if no message
@@ -153,7 +155,10 @@ pub(super) fn list(
                 (SELECT s.snippet FROM messages s
                  WHERE s.account_id = t.account_id AND s.gm_thrid = t.id
                    AND s.snippet IS NOT NULL
-                 ORDER BY s.internal_date DESC LIMIT 1)
+                 ORDER BY s.internal_date DESC LIMIT 1),
+                EXISTS (SELECT 1 FROM messages a
+                        WHERE a.account_id = t.account_id AND a.gm_thrid = t.id
+                          AND a.has_attachments = 1)
          FROM threads t
          WHERE t.account_id = ?
            AND EXISTS (SELECT 1 FROM messages m
@@ -173,6 +178,7 @@ pub(super) fn list(
             message_count: r.get(5)?,
             label_mask: r.get(6)?,
             snippet: r.get(7)?,
+            has_attachments: r.get(8)?,
         })
     })?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)

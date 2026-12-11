@@ -193,3 +193,28 @@ fn unread_threads_counts_unseen_conversations_per_view() {
     assert_eq!(count(View::Inbox(Category::Promotions)), 1);
     assert_eq!(count(View::Spam), 0);
 }
+
+#[test]
+fn thread_row_flags_attachments() {
+    use rsmail_core::blobs::BlobHash;
+    let mut f = fixture();
+    let metas = [
+        meta(1, 7, 100, Flags::empty(), &["\\Inbox"]),
+        meta(2, 8, 200, Flags::empty(), &["\\Inbox"]),
+    ];
+    f.store.upsert_messages(f.acct, f.all_mail, &metas).unwrap();
+    let mut with_pdf = body("see file");
+    with_pdf.parts.push(rsmail_core::mime::PartInfo {
+        idx: 1,
+        mime: "application/pdf".into(),
+        filename: Some("a.pdf".into()),
+        size: 10,
+        content_id: None,
+        disposition: rsmail_core::mime::Disposition::Attachment,
+    });
+    let h = BlobHash("00".into());
+    f.store.store_body(f.acct, 1, &h, 1, &with_pdf).unwrap();
+    let t = f.store.list_threads(f.acct, View::All, None, 50).unwrap();
+    assert_eq!((t[0].thrid, t[0].has_attachments), (8, false));
+    assert_eq!((t[1].thrid, t[1].has_attachments), (7, true));
+}
