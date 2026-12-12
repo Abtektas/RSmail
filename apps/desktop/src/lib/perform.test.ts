@@ -1,6 +1,6 @@
 import { get } from 'svelte/store';
 import { api } from './api';
-import { perform } from './actions';
+import { actionError, perform, performReporting } from './actions';
 import { toastState, hideToast } from './toast';
 
 afterEach(() => {
@@ -23,5 +23,13 @@ test('perform_no_toast_for_mark_read', async () => {
 test('perform_rejection_propagates_without_toast', async () => {
   vi.spyOn(api, 'act').mockRejectedValue(new Error('x'));
   await expect(perform('th', 'mail', 'trash')).rejects.toThrow('x');
+  expect(get(toastState)).toBeNull();
+});
+
+test('row_rejection_sets_action_error', async () => {
+  actionError.set(null);
+  vi.spyOn(api, 'act').mockRejectedValue(new Error('x'));
+  expect(await performReporting('th', 'mail', 'mark_unread', 'Hello')).toBe(false);
+  expect(get(actionError)).toEqual({ text: 'Couldn\'t mark unread “Hello”. Restored.' });
   expect(get(toastState)).toBeNull();
 });

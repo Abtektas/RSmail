@@ -1,3 +1,4 @@
+import { writable } from 'svelte/store';
 import { api, type ActionName, type Id, type Scope } from './api';
 import { confirmDelete } from './ConfirmDialog.svelte';
 import { strings } from './strings';
@@ -29,4 +30,27 @@ export async function perform(thrid: Id, scope: Scope, action: ActionName): Prom
   if (action === 'delete_forever' && !(await confirmDelete())) return;
   const token = await api.act(thrid, scope, action);
   if (undoable(action)) showToast(strings.toasts[action as keyof typeof strings.toasts], token);
+}
+
+/** A failed action for the banner to show; `null` when there is none. */
+export const actionError = writable<{ text: string } | null>(null);
+
+export function reportActionError(action: ActionName, subject: string) {
+  actionError.set({ text: strings.actionFailed(action.replace('_', ' '), subject) });
+}
+
+/** `perform` for a list row: a rejection becomes `actionError`. True when the call did not fail. */
+export async function performReporting(
+  thrid: Id,
+  scope: Scope,
+  action: ActionName,
+  subject: string,
+): Promise<boolean> {
+  try {
+    await perform(thrid, scope, action);
+    return true;
+  } catch {
+    reportActionError(action, subject);
+    return false;
+  }
 }

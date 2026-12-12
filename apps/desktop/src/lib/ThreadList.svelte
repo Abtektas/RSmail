@@ -1,9 +1,11 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { createVirtualizer } from '@tanstack/svelte-virtual';
-  import { api, type Counts, type Thread, type View } from './api';
+  import { api, scopeOf, type ActionName, type Counts, type Thread, type View } from './api';
+  import { menuActions, performReporting, rowActions } from './actions';
+  import RowMenu from './RowMenu.svelte';
   import { formatListDate, senderNames } from './format';
-  import { isNavKey, nextIndex } from './listNav';
+  import { isNavKey, nextAfterRemoval, nextIndex } from './listNav';
   import { strings } from './strings';
 
   const PAGE = 100;
@@ -119,6 +121,43 @@
     }
   }
 
+  // Icon shapes (24x24, stroke) per action.
+  const ICONS: Record<ActionName, string[]> = {
+    archive: ['M3 5h18v4H3z', 'M5 9v10h14V9', 'M10 13h4'],
+    trash: ['M4 7h16', 'M9 7V4h6v3', 'M6 7l1 13h10l1-13'],
+    mark_read: ['M3 7l9 6 9-6', 'M3 7v11h18V7', 'M3 7l9-4 9 4'],
+    mark_unread: ['M3 6h18v12H3z', 'M3 6l9 7 9-7'],
+    spam: ['M8 3h8l5 5v8l-5 5H8l-5-5V8z', 'M12 8v5', 'M12 16.5v.5'],
+    not_spam: ['M5 12l5 5 9-10'],
+    restore: ['M4 12a8 8 0 1 0 3-6.2', 'M4 4v5h5'],
+    delete_forever: ['M5 5l14 14', 'M19 5L5 19'],
+  };
+
+  const scope = $derived(scopeOf(view));
+  const REMOVING: ActionName[] = ['archive', 'trash', 'spam', 'restore', 'not_spam'];
+
+  let menu = $state<{ x: number; y: number; thread: Thread } | null>(null);
+
+  async function act(t: Thread, action: ActionName) {
+    menu = null;
+    const ok = await performReporting(t.thrid, scope, action, t.subject || strings.noSubject);
+    if (!ok) return;
+    if (action === 'mark_read' || action === 'mark_unread') {
+      rows = rows.map((r) => (r.thrid === t.thrid ? { ...r, unread: action === 'mark_unread' } : r));
+    } else if (REMOVING.includes(action)) {
+      // delete_forever waits for `threads-changed`: the user may have cancelled the dialog.
+      const keep = rows[selected]?.thrid;
+      const next = nextAfterRemoval(rows, t.thrid, selected);
+      rows = rows.filter((r) => r.thrid !== t.thrid);
+      selected = keep === t.thrid ? next : keep ? rows.findIndex((r) => r.thrid === keep) : selected;
+    }
+  }
+
+  function oncontextmenu(e: MouseEvent, t: Thread) {
+    e.preventDefault();
+    menu = { x: e.clientX, y: e.clientY, thread: t };
+  }
+
   const inbox = $derived(view === 'primary' || view === 'promotions');
 </script>
 
@@ -161,6 +200,7 @@
               onopen(t);
             }}
             onkeydown={() => {}}
+            oncontextmenu={(e) => oncontextmenu(e, t)}
           >
             {#if t.unread}<span class="dot" aria-label="Unread"></span>{/if}
             <div class="f">
@@ -168,6 +208,21 @@
             </div>
             <div class="s">
               <b>{t.subject || strings.noSubject}</b>{#if t.snippet}<span class="snip">{' — '}{t.snippet}</span>{/if}
+            </div>
+            <div class="acts">
+              {#each rowActions(scope, t.unread) as a (a)}
+                <button
+                  class="ic"
+                  title={strings.actionTips[a]}
+                  aria-label={strings.actionTips[a]}
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    act(t, a);
+                  }}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">{#each ICONS[a] as d}<path {d} />{/each}</svg>
+                </button>
+              {/each}
             </div>
             <div class="d tabular">
               {#if t.hasAttachments}<svg class="clip" viewBox="0 0 24 24" aria-label="Attachment"
@@ -180,6 +235,17 @@
     </div>
   </div>
 </div>
+
+{#if menu}
+  {@const m = menu}
+  <RowMenu
+    x={m.x}
+    y={m.y}
+    actions={menuActions(scope, m.thread.unread)}
+    onpick={(a) => act(m.thread, a)}
+    onclose={() => (menu = null)}
+  />
+{/if}
 
 <style>
   .list {
@@ -274,6 +340,42 @@
     color: var(--mute);
     font-size: 13px;
     min-width: 64px;
+  }
+  .acts {
+    display: none;
+    justify-content: flex-end;
+    gap: 2px;
+    overflow: visible;
+  }
+  .row:hover .acts {
+    display: flex;
+  }
+  .row:hover .d {
+    display: none;
+  }
+  .ic {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--ink2);
+  }
+  .ic:hover {
+    background: var(--field);
+    color: var(--ink);
+  }
+  .ic svg {
+    width: 17px;
+    height: 17px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
   .u .f,
   .u .s b {
