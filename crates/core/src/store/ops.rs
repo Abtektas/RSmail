@@ -5,11 +5,11 @@
 //! finished op is deleted. The queue is fed by the local apply step and
 //! drained by the op runner.
 
-use super::{Flags, Store};
+use super::{Flags, Store, labels_of, set_labels, threads};
 use crate::{AccountId, CoreError, FolderId, Result};
-use rusqlite::{Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 pub type OpId = i64;
 
@@ -262,10 +262,418 @@ impl Store {
     }
 
     pub fn op_state(&self, id: OpId) -> Result<Option<String>> {
-        use rusqlite::OptionalExtension;
         Ok(self
             .conn
             .query_row("SELECT state FROM ops WHERE id = ?1", [id], |r| r.get(0))
             .optional()?)
     }
+}
+
+/// What the user asked for, before it is bound to a scope's messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Archive,
+    Trash,
+    Spam,
+    NotSpam,
+    Restore,
+    DeleteForever,
+    MarkRead,
+    MarkUnread,
+}
+
+impl Action {
+    fn kind(self) -> OpKind {
+        match self {
+            Action::Archive => OpKind::Archive,
+            Action::Trash => OpKind::Trash,
+            Action::Spam => OpKind::Spam,
+            Action::NotSpam => OpKind::NotSpam,
+            Action::Restore => OpKind::Restore,
+            Action::DeleteForever => OpKind::DeleteForever,
+            Action::MarkRead => OpKind::SetSeen(true),
+            Action::MarkUnread => OpKind::SetSeen(false),
+        }
+    }
+}
+
+/// Result of a local apply: the queued ops and the threads whose summary
+/// changed (the UI refreshes these).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Applied {
+    pub ops: Vec<OpId>,
+    pub threads: Vec<u64>,
+}
+
+/// What a recent action did: kept in memory so Undo works after the op
+/// finished and its row is gone.
+pub(super) struct UndoEntry {
+    op: OpId,
+    kind: OpKind,
+    thrid: u64,
+    messages: Vec<Prior>,
+}
+
+const UNDO_LOG_MAX: usize = 32;
+
+fn inverse(kind: OpKind) -> Option<OpKind> {
+    Some(match kind {
+        OpKind::Archive => OpKind::Unarchive,
+        OpKind::Unarchive => OpKind::Archive,
+        OpKind::Trash => OpKind::Restore,
+        OpKind::Restore => OpKind::Trash,
+        OpKind::Spam => OpKind::NotSpam,
+        OpKind::NotSpam => OpKind::Spam,
+        OpKind::SetSeen(b) => OpKind::SetSeen(!b),
+        OpKind::DeleteForever => return None,
+    })
+}
+
+/// A message row picked for an action.
+struct Picked {
+    row: i64,
+    prior: Prior,
+}
+
+fn picked_from_row(tx: &Transaction, r: &rusqlite::Row) -> Result<Picked> {
+    let row: i64 = r.get(0)?;
+    Ok(Picked {
+        row,
+        prior: Prior {
+            gm_msgid: r.get::<_, i64>(1)? as u64,
+            folder: r.get(2)?,
+            uid: r.get(3)?,
+            flags: Flags::from_bits_truncate(r.get(4)?),
+            labels: labels_of(tx, row)?,
+        },
+    })
+}
+
+const PICK: &str = "SELECT id, gm_msgid, folder_id, uid, flags FROM messages";
+
+fn pick_in_folder(
+    tx: &Transaction,
+    acct: AccountId,
+    thrid: u64,
+    folder: FolderId,
+) -> Result<Vec<Picked>> {
+    let mut stmt = tx.prepare_cached(&format!(
+        "{PICK} WHERE account_id = ?1 AND gm_thrid = ?2 AND folder_id = ?3 ORDER BY id"
+    ))?;
+    let mut rows = stmt.query(params![acct, thrid as i64, folder])?;
+    let mut out = Vec::new();
+    while let Some(r) = rows.next()? {
+        out.push(picked_from_row(tx, r)?);
+    }
+    Ok(out)
+}
+
+fn pick_by_msgids(tx: &Transaction, acct: AccountId, priors: &[Prior]) -> Result<Vec<Picked>> {
+    let mut out = Vec::new();
+    for p in priors {
+        let mut stmt =
+            tx.prepare_cached(&format!("{PICK} WHERE account_id = ?1 AND gm_msgid = ?2"))?;
+        let mut rows = stmt.query(params![acct, p.gm_msgid as i64])?;
+        if let Some(r) = rows.next()? {
+            out.push(picked_from_row(tx, r)?);
+        }
+    }
+    Ok(out)
+}
+
+fn pick_unread_in_thread(tx: &Transaction, acct: AccountId, thrid: u64) -> Result<Vec<Picked>> {
+    let mut stmt = tx.prepare_cached(&format!(
+        "{PICK} WHERE account_id = ?1 AND gm_thrid = ?2 AND (flags & 1) = 0 ORDER BY id"
+    ))?;
+    let mut rows = stmt.query(params![acct, thrid as i64])?;
+    let mut out = Vec::new();
+    while let Some(r) = rows.next()? {
+        out.push(picked_from_row(tx, r)?);
+    }
+    Ok(out)
+}
+
+fn thread_of(tx: &Transaction, row: i64) -> Result<i64> {
+    Ok(
+        tx.query_row("SELECT gm_thrid FROM messages WHERE id = ?1", [row], |r| {
+            r.get(0)
+        })?,
+    )
+}
+
+/// The folder with this special use; created if the account never synced it.
+fn special_folder(tx: &Transaction, acct: AccountId, special_use: &str) -> Result<FolderId> {
+    tx.execute(
+        "INSERT INTO folders (account_id, path, special_use) VALUES (?1, ?2, ?2)
+         ON CONFLICT (account_id, path) DO NOTHING",
+        params![acct, special_use],
+    )?;
+    Ok(tx.query_row(
+        "SELECT id FROM folders WHERE account_id = ?1 AND path = ?2",
+        params![acct, special_use],
+        |r| r.get(0),
+    )?)
+}
+
+fn add_label(tx: &Transaction, acct: AccountId, row: i64, name: &str) -> Result<()> {
+    let mut labels = labels_of(tx, row)?;
+    if !labels.iter().any(|l| l == name) {
+        labels.push(name.to_string());
+        set_labels(tx, acct, row, &labels)?;
+    }
+    Ok(())
+}
+
+/// Changes the picked rows the way `kind` will change them in Gmail.
+fn apply_local(tx: &Transaction, acct: AccountId, kind: OpKind, rows: &[Picked]) -> Result<()> {
+    for p in rows {
+        let row = p.row;
+        match kind {
+            OpKind::Archive => {
+                let labels: Vec<String> = labels_of(tx, row)?
+                    .into_iter()
+                    .filter(|l| l != "\\Inbox")
+                    .collect();
+                set_labels(tx, acct, row, &labels)?;
+            }
+            OpKind::Unarchive => add_label(tx, acct, row, "\\Inbox")?,
+            OpKind::Trash | OpKind::Spam => {
+                let su = if kind == OpKind::Trash {
+                    "\\Trash"
+                } else {
+                    "\\Junk"
+                };
+                let folder = special_folder(tx, acct, su)?;
+                tx.execute(
+                    "UPDATE messages SET folder_id = ?2, uid = 0 WHERE id = ?1",
+                    params![row, folder],
+                )?;
+            }
+            OpKind::Restore | OpKind::NotSpam => {
+                let folder = special_folder(tx, acct, "\\All")?;
+                tx.execute(
+                    "UPDATE messages SET folder_id = ?2, uid = 0 WHERE id = ?1",
+                    params![row, folder],
+                )?;
+                add_label(tx, acct, row, "\\Inbox")?;
+            }
+            OpKind::DeleteForever => {
+                tx.execute(
+                    "UPDATE blobs SET refcount = refcount - 1
+                     WHERE hash = (SELECT raw_blob FROM messages WHERE id = ?1)",
+                    [row],
+                )?;
+                tx.execute("DELETE FROM messages_fts WHERE rowid = ?1", [row])?;
+                tx.execute("DELETE FROM messages WHERE id = ?1", [row])?;
+            }
+            OpKind::SetSeen(seen) => {
+                let bit = Flags::SEEN.bits();
+                tx.execute(
+                    "UPDATE messages SET flags = CASE WHEN ?2 THEN flags | ?3 ELSE flags & ~?3 END
+                     WHERE id = ?1",
+                    params![row, seen, bit],
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn refresh_all(tx: &Transaction, acct: AccountId, thrids: &BTreeSet<i64>) -> Result<Vec<u64>> {
+    for t in thrids {
+        threads::refresh(tx, acct, *t)?;
+    }
+    Ok(thrids.iter().map(|t| *t as u64).collect())
+}
+
+impl Store {
+    /// Applies a user action to the thread's messages in `scope`'s folder
+    /// and queues the op, all in one transaction. For read and unread only
+    /// messages whose `\Seen` flag would change are picked. No messages
+    /// picked: nothing changes and no op is queued.
+    pub fn apply_action(
+        &mut self,
+        acct: AccountId,
+        thrid: u64,
+        scope: Scope,
+        action: Action,
+    ) -> Result<Applied> {
+        if action == Action::DeleteForever && scope == Scope::Mail {
+            return Err(CoreError::Refused(
+                "delete forever works only in Trash or Spam".into(),
+            ));
+        }
+        let kind = action.kind();
+        let tx = self.conn.transaction()?;
+        let folder: Option<FolderId> = tx
+            .query_row(
+                "SELECT id FROM folders WHERE account_id = ?1 AND special_use = ?2",
+                params![acct, scope.special_use()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(folder) = folder else {
+            return Ok(Applied::default());
+        };
+        let mut picked = pick_in_folder(&tx, acct, thrid, folder)?;
+        if let OpKind::SetSeen(seen) = kind {
+            picked.retain(|p| p.prior.flags.contains(Flags::SEEN) != seen);
+        }
+        let applied = queue_local(&tx, acct, kind, thrid, &picked)?;
+        tx.commit()?;
+        self.remember(applied.1);
+        Ok(applied.0)
+    }
+
+    /// Marks every unread message of the thread read, in all folders, as
+    /// one op. Used when a thread is opened.
+    pub fn apply_mark_read_all(&mut self, acct: AccountId, thrid: u64) -> Result<Applied> {
+        let tx = self.conn.transaction()?;
+        let picked = pick_unread_in_thread(&tx, acct, thrid)?;
+        let applied = queue_local(&tx, acct, OpKind::SetSeen(true), thrid, &picked)?;
+        tx.commit()?;
+        self.remember(applied.1);
+        Ok(applied.0)
+    }
+
+    fn remember(&mut self, entry: Option<UndoEntry>) {
+        if let Some(e) = entry {
+            self.undo_log.push(e);
+            if self.undo_log.len() > UNDO_LOG_MAX {
+                self.undo_log.remove(0);
+            }
+        }
+    }
+
+    /// Puts folder, uid, flags and labels of the messages back as in
+    /// `priors`. Rows that no longer exist (deleted forever) stay gone.
+    /// Returns the touched threads.
+    pub fn revert_messages(&mut self, acct: AccountId, priors: &[Prior]) -> Result<Vec<u64>> {
+        let tx = self.conn.transaction()?;
+        let out = revert_in(&tx, acct, priors)?;
+        tx.commit()?;
+        Ok(out)
+    }
+
+    /// Takes back actions. A queued op is dropped and its messages put
+    /// back; a running or finished op gets the inverse op queued after the
+    /// inverse local change; a failed op is left alone.
+    pub fn undo(&mut self, acct: AccountId, ops: &[OpId]) -> Result<Applied> {
+        let tx = self.conn.transaction()?;
+        let mut applied = Applied::default();
+        let mut threads_touched = BTreeSet::new();
+        let mut used = Vec::new();
+        for &id in ops {
+            let row: Option<(String, String, String)> = tx
+                .query_row(
+                    "SELECT state, kind, payload FROM ops WHERE id = ?1 AND account_id = ?2",
+                    params![id, acct],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            let (state, kind, thrid, messages) = match row {
+                Some((state, kind, payload)) => {
+                    let p: Payload = serde_json::from_str(&payload)
+                        .map_err(|e| CoreError::Parse(format!("op {id} payload: {e}")))?;
+                    (Some(state), OpKind::parse(&kind)?, p.thrid, p.messages)
+                }
+                None => match self.undo_log.iter().find(|e| e.op == id) {
+                    Some(e) => (None, e.kind, e.thrid, e.messages.clone()),
+                    None => continue,
+                },
+            };
+            used.push(id);
+            match state.as_deref() {
+                Some("failed") => {}
+                Some("queued") => {
+                    tx.execute("DELETE FROM ops WHERE id = ?1", [id])?;
+                    for t in revert_in(&tx, acct, &messages)? {
+                        threads_touched.insert(t as i64);
+                    }
+                }
+                _ => {
+                    let Some(inv) = inverse(kind) else { continue };
+                    let picked = pick_by_msgids(&tx, acct, &messages)?;
+                    if picked.is_empty() {
+                        continue;
+                    }
+                    let (a, _) = queue_local(&tx, acct, inv, thrid, &picked)?;
+                    applied.ops.extend(a.ops);
+                    threads_touched.extend(a.threads.iter().map(|t| *t as i64));
+                }
+            }
+        }
+        let mut thrids: Vec<u64> = refresh_all(&tx, acct, &threads_touched)?;
+        thrids.sort_unstable();
+        applied.threads = thrids;
+        tx.commit()?;
+        self.undo_log.retain(|e| !used.contains(&e.op));
+        Ok(applied)
+    }
+
+    /// Records the real UID once Gmail told it (after a move, UID was 0).
+    pub fn set_uid(
+        &mut self,
+        acct: AccountId,
+        gm_msgid: u64,
+        folder: FolderId,
+        uid: u32,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET folder_id = ?3, uid = ?4
+             WHERE account_id = ?1 AND gm_msgid = ?2",
+            params![acct, gm_msgid as i64, folder, uid],
+        )?;
+        Ok(())
+    }
+}
+
+/// Local change, op and thread refresh for already picked rows. Returns
+/// the applied summary and the journal entry for Undo (None: nothing picked).
+fn queue_local(
+    tx: &Transaction,
+    acct: AccountId,
+    kind: OpKind,
+    thrid: u64,
+    picked: &[Picked],
+) -> Result<(Applied, Option<UndoEntry>)> {
+    if picked.is_empty() {
+        return Ok((Applied::default(), None));
+    }
+    let priors: Vec<Prior> = picked.iter().map(|p| p.prior.clone()).collect();
+    let mut touched = BTreeSet::new();
+    for p in picked {
+        touched.insert(thread_of(tx, p.row)?);
+    }
+    apply_local(tx, acct, kind, picked)?;
+    let op = enqueue_op(tx, acct, kind, thrid, &priors)?;
+    let threads = refresh_all(tx, acct, &touched)?;
+    Ok((
+        Applied {
+            ops: vec![op],
+            threads,
+        },
+        Some(UndoEntry {
+            op,
+            kind,
+            thrid,
+            messages: priors,
+        }),
+    ))
+}
+
+fn revert_in(tx: &Transaction, acct: AccountId, priors: &[Prior]) -> Result<Vec<u64>> {
+    let mut touched = BTreeSet::new();
+    for p in pick_by_msgids(tx, acct, priors)? {
+        let Some(prior) = priors.iter().find(|x| x.gm_msgid == p.prior.gm_msgid) else {
+            continue;
+        };
+        tx.execute(
+            "UPDATE messages SET folder_id = ?2, uid = ?3, flags = ?4 WHERE id = ?1",
+            params![p.row, prior.folder, prior.uid, prior.flags.bits()],
+        )?;
+        set_labels(tx, acct, p.row, &prior.labels)?;
+        touched.insert(thread_of(tx, p.row)?);
+    }
+    refresh_all(tx, acct, &touched)
 }

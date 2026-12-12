@@ -1,7 +1,8 @@
 mod common;
 
-use common::fixture;
-use rsmail_core::store::{Flags, OpKind, Prior, Store};
+use common::{fixture, meta};
+use rsmail_core::CoreError;
+use rsmail_core::store::{Action, Flags, OpKind, Prior, Scope, Store};
 
 fn prior(msgid: u64, folder: i64) -> Prior {
     Prior {
@@ -172,4 +173,319 @@ fn prune_failed_keeps_recent() {
     assert_eq!(f.store.op_state(old).unwrap(), None);
     assert_eq!(f.store.op_state(recent).unwrap().as_deref(), Some("failed"));
     assert_eq!(f.store.op_state(live).unwrap().as_deref(), Some("queued"));
+}
+
+const INBOX: &str = "\\Inbox";
+
+fn flags_labels(f: &common::Fixture, msgid: u64, thrid: u64) -> (Flags, Vec<String>) {
+    let m = f
+        .store
+        .thread_messages(f.acct, thrid)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.gm_msgid == msgid)
+        .unwrap();
+    (m.flags, m.labels)
+}
+
+fn msgids(op: &rsmail_core::store::Op) -> Vec<u64> {
+    op.messages.iter().map(|p| p.gm_msgid).collect()
+}
+
+#[test]
+fn archive_removes_inbox_and_queues_op() {
+    let mut f = fixture();
+    f.store
+        .upsert_messages(
+            f.acct,
+            f.all_mail,
+            &[meta(1, 10, 100, Flags::SEEN, &[INBOX, "\\Sent"])],
+        )
+        .unwrap();
+    let a = f
+        .store
+        .apply_action(f.acct, 10, Scope::Mail, Action::Archive)
+        .unwrap();
+    assert_eq!(a.threads, [10]);
+    assert_eq!(a.ops.len(), 1);
+    assert_eq!(flags_labels(&f, 1, 10).1, ["\\Sent"]);
+    let due = f.store.due_ops(f.acct, 0).unwrap();
+    assert_eq!(due[0].kind, OpKind::Archive);
+    assert_eq!(due[0].messages.len(), 1);
+    assert_eq!(due[0].messages[0].labels.len(), 2);
+}
+
+#[test]
+fn trash_moves_row_with_unknown_uid() {
+    let mut f = fixture();
+    let trash = f.store.ensure_special_folder(f.acct, "\\Trash").unwrap();
+    f.store
+        .upsert_messages(
+            f.acct,
+            f.all_mail,
+            &[meta(1, 10, 100, Flags::SEEN, &[INBOX])],
+        )
+        .unwrap();
+    f.store
+        .apply_action(f.acct, 10, Scope::Mail, Action::Trash)
+        .unwrap();
+    assert_eq!(
+        f.store.message_location(f.acct, 1).unwrap(),
+        Some((trash, 0))
+    );
+}
+
+#[test]
+fn scope_limits_messages() {
+    let mut f = fixture();
+    let trash = f.store.ensure_special_folder(f.acct, "\\Trash").unwrap();
+    f.store
+        .upsert_messages(
+            f.acct,
+            f.all_mail,
+            &[meta(1, 10, 100, Flags::SEEN, &[INBOX])],
+        )
+        .unwrap();
+    f.store
+        .upsert_messages(f.acct, trash, &[meta(2, 10, 101, Flags::SEEN, &[])])
+        .unwrap();
+    f.store
+        .apply_action(f.acct, 10, Scope::Mail, Action::Archive)
+        .unwrap();
+    assert_eq!(msgids(&f.store.due_ops(f.acct, 0).unwrap()[0]), [1]);
+    f.store
+        .apply_action(f.acct, 10, Scope::Trash, Action::DeleteForever)
+        .unwrap();
+    assert_eq!(f.store.message_location(f.acct, 2).unwrap(), None);
+    assert!(f.store.message_location(f.acct, 1).unwrap().is_some());
+}
+
+#[test]
+fn delete_forever_refused_in_mail_scope() {
+    let mut f = fixture();
+    f.store
+        .upsert_messages(
+            f.acct,
+            f.all_mail,
+            &[meta(1, 10, 100, Flags::SEEN, &[INBOX])],
+        )
+        .unwrap();
+    let err = f
+        .store
+        .apply_action(f.acct, 10, Scope::Mail, Action::DeleteForever)
+        .unwrap_err();
+    assert!(matches!(err, CoreError::Refused(_)));
+    assert!(f.store.message_location(f.acct, 1).unwrap().is_some());
+    assert!(f.store.due_ops(f.acct, 0).unwrap().is_empty());
+}
+
+#[test]
+fn later_mail_not_touched() {
+    let mut f = fixture();
+    f.store
+        .upsert_messages(
+            f.acct,
+            f.all_mail,
+            &[meta(1, 10, 100, Flags::SEEN, &[INBOX])],
+        )
+        .unwrap();
+    f.store
+        .apply_action(f.acct, 10, Scope::Mail, Action::Archive)
+        .unwrap();
+    f.store
+        .upsert_messages(
+            f.acct,
+            f.all_mail,
+            &[meta(2, 10, 200, Flags::empty(), &[INBOX])],
+        )
+        .unwrap();
+    assert_eq!(flags_labels(&f, 2, 10).1, [INBOX]);
+    assert_eq!(msgids(&f.store.due_ops(f.acct, 0).unwrap()[0]), [1]);
+}
+
+#[test]
+fn mark_read_only_unread() {
+    let mut f = fixture();
+    f.store
+        .upsert_messages(
+            f.acct,
+            f.all_mail,
+            &[
+                meta(1, 10, 100, Flags::SEEN, &[INBOX]),
+                meta(2, 10, 101, Flags::empty(), &[INBOX]),
+            ],
+        )
+        .unwrap();
+    f.store
+        .apply_action(f.acct, 10, Scope::Mail, Action::MarkRead)
+        .unwrap();
+    assert!(flags_labels(&f, 2, 10).0.contains(Flags::SEEN));
+    let op = &f.store.due_ops(f.acct, 0).unwrap()[0];
+    assert_eq!(op.kind, OpKind::SetSeen(true));
+    assert_eq!(msgids(op), [2]);
+    let again = f
+        .store
+        .apply_action(f.acct, 10, Scope::Mail, Action::MarkRead)
+        .unwrap();
+    assert!(again.ops.is_empty() && again.threads.is_empty());
+    assert_eq!(f.store.due_ops(f.acct, 0).unwrap().len(), 1);
+}
+
+#[test]
+fn mark_read_all_spans_folders() {
+    let mut f = fixture();
+    let trash = f.store.ensure_special_folder(f.acct, "\\Trash").unwrap();
+    f.store
+        .upsert_messages(
+            f.acct,
+            f.all_mail,
+            &[meta(1, 10, 100, Flags::empty(), &[INBOX])],
+        )
+        .unwrap();
+    f.store
+        .upsert_messages(f.acct, trash, &[meta(2, 10, 101, Flags::empty(), &[])])
+        .unwrap();
+    let a = f.store.apply_mark_read_all(f.acct, 10).unwrap();
+    assert_eq!(a.ops.len(), 1);
+    assert!(flags_labels(&f, 1, 10).0.contains(Flags::SEEN));
+    assert!(flags_labels(&f, 2, 10).0.contains(Flags::SEEN));
+    assert_eq!(f.store.due_ops(f.acct, 0).unwrap()[0].messages.len(), 2);
+    let again = f.store.apply_mark_read_all(f.acct, 10).unwrap();
+    assert!(again.ops.is_empty());
+}
+
+#[test]
+fn undo_queued_drops_op_and_restores() {
+    let mut f = fixture();
+    f.store
+        .upsert_messages(
+            f.acct,
+            f.all_mail,
+            &[meta(1, 10, 100, Flags::SEEN, &[INBOX])],
+        )
+        .unwrap();
+    let a = f
+        .store
+        .apply_action(f.acct, 10, Scope::Mail, Action::Trash)
+        .unwrap();
+    let u = f.store.undo(f.acct, &a.ops).unwrap();
+    assert!(u.ops.is_empty());
+    assert_eq!(u.threads, [10]);
+    assert_eq!(f.store.op_state(a.ops[0]).unwrap(), None);
+    assert_eq!(
+        f.store.message_location(f.acct, 1).unwrap(),
+        Some((f.all_mail, 1))
+    );
+    assert_eq!(flags_labels(&f, 1, 10).1, [INBOX]);
+}
+
+#[test]
+fn undo_done_queues_inverse() {
+    let mut f = fixture();
+    f.store
+        .upsert_messages(
+            f.acct,
+            f.all_mail,
+            &[meta(1, 10, 100, Flags::SEEN, &[INBOX])],
+        )
+        .unwrap();
+    let a = f
+        .store
+        .apply_action(f.acct, 10, Scope::Mail, Action::Archive)
+        .unwrap();
+    f.store.start_op(a.ops[0]).unwrap();
+    f.store.finish_op(a.ops[0]).unwrap();
+    let u = f.store.undo(f.acct, &a.ops).unwrap();
+    assert_eq!(u.ops.len(), 1);
+    assert_eq!(flags_labels(&f, 1, 10).1, [INBOX]);
+    let op = &f.store.due_ops(f.acct, 0).unwrap()[0];
+    assert_eq!(op.kind, OpKind::Unarchive);
+    assert_eq!(msgids(op), [1]);
+}
+
+#[test]
+fn undo_running_trash_queues_restore() {
+    let mut f = fixture();
+    f.store
+        .upsert_messages(
+            f.acct,
+            f.all_mail,
+            &[meta(1, 10, 100, Flags::SEEN, &[INBOX])],
+        )
+        .unwrap();
+    let a = f
+        .store
+        .apply_action(f.acct, 10, Scope::Mail, Action::Trash)
+        .unwrap();
+    f.store.start_op(a.ops[0]).unwrap();
+    let u = f.store.undo(f.acct, &a.ops).unwrap();
+    assert_eq!(u.ops.len(), 1);
+    assert_ne!(u.ops[0], a.ops[0]);
+    assert_eq!(
+        f.store.message_location(f.acct, 1).unwrap(),
+        Some((f.all_mail, 0))
+    );
+    assert_eq!(f.store.due_ops(f.acct, 0).unwrap()[0].kind, OpKind::Restore);
+}
+
+#[test]
+fn undo_after_failure_is_noop() {
+    let mut f = fixture();
+    f.store
+        .upsert_messages(
+            f.acct,
+            f.all_mail,
+            &[meta(1, 10, 100, Flags::SEEN, &[INBOX])],
+        )
+        .unwrap();
+    let a = f
+        .store
+        .apply_action(f.acct, 10, Scope::Mail, Action::Archive)
+        .unwrap();
+    f.store.fail_op_row(a.ops[0], "gone").unwrap();
+    let u = f.store.undo(f.acct, &a.ops).unwrap();
+    assert!(u.ops.is_empty());
+    assert_eq!(
+        f.store.op_state(a.ops[0]).unwrap().as_deref(),
+        Some("failed")
+    );
+    assert!(flags_labels(&f, 1, 10).1.is_empty());
+}
+
+#[test]
+fn unknown_uid_never_fetched() {
+    let mut f = fixture();
+    let trash = f.store.ensure_special_folder(f.acct, "\\Trash").unwrap();
+    f.store
+        .upsert_messages(
+            f.acct,
+            f.all_mail,
+            &[meta(1, 10, 100, Flags::SEEN, &[INBOX])],
+        )
+        .unwrap();
+    f.store
+        .apply_action(f.acct, 10, Scope::Mail, Action::Trash)
+        .unwrap();
+    assert!(f.store.bodies_to_fetch(trash, 10).unwrap().is_empty());
+}
+
+#[test]
+fn set_uid_records_real_uid() {
+    let mut f = fixture();
+    let trash = f.store.ensure_special_folder(f.acct, "\\Trash").unwrap();
+    f.store
+        .upsert_messages(
+            f.acct,
+            f.all_mail,
+            &[meta(1, 10, 100, Flags::SEEN, &[INBOX])],
+        )
+        .unwrap();
+    f.store
+        .apply_action(f.acct, 10, Scope::Mail, Action::Trash)
+        .unwrap();
+    f.store.set_uid(f.acct, 1, trash, 42).unwrap();
+    assert_eq!(
+        f.store.message_location(f.acct, 1).unwrap(),
+        Some((trash, 42))
+    );
 }

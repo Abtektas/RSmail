@@ -113,6 +113,8 @@ pub struct FolderState {
 
 pub struct Store {
     conn: Connection,
+    /// Recent actions, so an Undo still knows what a finished op did.
+    undo_log: Vec<ops::UndoEntry>,
 }
 
 impl Store {
@@ -130,7 +132,10 @@ impl Store {
             "PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;",
         )?;
         migrations::migrate(&mut conn, path)?;
-        Ok(Store { conn })
+        Ok(Store {
+            conn,
+            undo_log: Vec::new(),
+        })
     }
 
     /// Opens an existing, migrated database for reading only.
@@ -144,7 +149,10 @@ impl Store {
                 migrations::LATEST
             )));
         }
-        Ok(Store { conn })
+        Ok(Store {
+            conn,
+            undo_log: Vec::new(),
+        })
     }
 
     pub fn ensure_account(&mut self, email: &str) -> Result<AccountId> {
