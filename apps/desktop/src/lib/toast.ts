@@ -1,0 +1,36 @@
+import { writable } from 'svelte/store';
+import { api, type Id } from './api';
+
+export const TOAST_MS = 5000;
+
+export type ToastState = { text: string; token: Id[] | null } | null;
+
+export const toastState = writable<ToastState>(null);
+
+let timer: ReturnType<typeof setTimeout> | undefined;
+let current: ToastState = null;
+
+function set(t: ToastState) {
+  current = t;
+  toastState.set(t);
+}
+
+/** Show a toast. A new toast replaces the old one and cancels its timer. */
+export function showToast(text: string, token: Id[] | null) {
+  clearTimeout(timer);
+  set({ text, token });
+  timer = setTimeout(hideToast, TOAST_MS);
+}
+
+export function hideToast() {
+  clearTimeout(timer);
+  set(null);
+}
+
+/** Undo the shown toast's action. A second call finds the toast gone and does nothing. */
+export async function undoLatest() {
+  const t = current;
+  if (!t?.token) return;
+  hideToast();
+  await api.undo(t.token);
+}

@@ -1,0 +1,27 @@
+import { get } from 'svelte/store';
+import { api } from './api';
+import { perform } from './actions';
+import { toastState, hideToast } from './toast';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  hideToast();
+});
+
+test('perform_shows_toast_for_undoable', async () => {
+  vi.spyOn(api, 'act').mockResolvedValue(['t']);
+  await perform('th', 'mail', 'archive');
+  expect(get(toastState)).toEqual({ text: 'Conversation archived.', token: ['t'] });
+});
+
+test('perform_no_toast_for_mark_read', async () => {
+  vi.spyOn(api, 'act').mockResolvedValue([]);
+  await perform('th', 'mail', 'mark_read');
+  expect(get(toastState)).toBeNull();
+});
+
+test('perform_rejection_propagates_without_toast', async () => {
+  vi.spyOn(api, 'act').mockRejectedValue(new Error('x'));
+  await expect(perform('th', 'mail', 'trash')).rejects.toThrow('x');
+  expect(get(toastState)).toBeNull();
+});

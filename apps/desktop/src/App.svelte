@@ -9,6 +9,8 @@
   import ThreadView from './lib/ThreadView.svelte';
   import SearchView from './lib/SearchView.svelte';
   import TitleBar from './lib/TitleBar.svelte';
+  import Toast from './lib/Toast.svelte';
+  import ConfirmDialog from './lib/ConfirmDialog.svelte';
 
   let email = $state<string | null | undefined>(undefined);
   let view = $state<View>('primary');
@@ -131,6 +133,9 @@
     </section>
   </div>
 {/if}
+
+<Toast />
+<ConfirmDialog />
 
 <style>
   .app {

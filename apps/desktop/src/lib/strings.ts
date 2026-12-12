@@ -52,4 +52,26 @@ export const strings = {
   executableTitle: 'This file can run programs',
   executableBody: (name: string) =>
     `${name} can change your Mac. Open it only if you expected it from this sender.`,
+  toasts: {
+    archive: 'Conversation archived.',
+    trash: 'Conversation moved to Trash.',
+    spam: 'Conversation marked as spam.',
+    restore: 'Conversation restored.',
+    not_spam: 'Conversation moved to Inbox.',
+  },
+  undo: 'Undo',
+  deleteForeverTitle: 'Delete forever?',
+  deleteForeverBody: 'This cannot be undone.',
+  delete: 'Delete',
+  actionFailed: (action: string, subject: string) => `Couldn't ${action} “${subject}”. Restored.`,
+  actionTips: {
+    archive: 'Archive',
+    trash: 'Delete',
+    mark_read: 'Mark as read',
+    mark_unread: 'Mark as unread',
+    spam: 'Report spam',
+    not_spam: 'Not spam',
+    restore: 'Restore',
+    delete_forever: 'Delete forever',
+  },
 } as const;

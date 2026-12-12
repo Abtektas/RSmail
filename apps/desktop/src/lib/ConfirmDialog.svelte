@@ -1,0 +1,99 @@
+<script lang="ts" module>
+  import { writable } from 'svelte/store';
+
+  const pending = writable<((ok: boolean) => void) | null>(null);
+
+  /** Ask before deleting forever. Resolves `true` only when the user picks Delete. */
+  export function confirmDelete(): Promise<boolean> {
+    return new Promise((resolve) => pending.set(resolve));
+  }
+</script>
+
+<script lang="ts">
+  import { strings } from './strings';
+
+  function answer(ok: boolean) {
+    $pending?.(ok);
+    pending.set(null);
+  }
+
+  function focusCancel(node: HTMLButtonElement) {
+    node.focus();
+  }
+
+  function onkeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      answer(false);
+    }
+  }
+</script>
+
+{#if $pending}
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <div class="scrim" {onkeydown} onclick={() => answer(false)}>
+    <div
+      class="dialog"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="confirm-title"
+      tabindex="-1"
+      onclick={(e) => e.stopPropagation()}
+    >
+      <h2 id="confirm-title">{strings.deleteForeverTitle}</h2>
+      <p>{strings.deleteForeverBody}</p>
+      <div class="row">
+        <button use:focusCancel onclick={() => answer(false)}>{strings.cancel}</button>
+        <button class="danger" onclick={() => answer(true)}>{strings.delete}</button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+<style>
+  .scrim {
+    position: fixed;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    background: rgba(0, 0, 0, 0.35);
+    z-index: 40;
+  }
+  .dialog {
+    width: 320px;
+    padding: 18px 20px;
+    background: var(--bg);
+    color: var(--ink);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+  }
+  h2 {
+    margin: 0 0 6px;
+    font-size: 16px;
+  }
+  p {
+    margin: 0 0 16px;
+    color: var(--ink2);
+    font-size: 14px;
+  }
+  .row {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  button {
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--ink);
+    padding: 4px 12px;
+    font: inherit;
+  }
+  button:focus-visible {
+    outline: 2px solid var(--acc);
+    outline-offset: 1px;
+  }
+  .danger {
+    color: var(--warn);
+  }
+</style>
