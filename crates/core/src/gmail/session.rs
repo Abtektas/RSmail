@@ -188,13 +188,14 @@ impl GmailSession {
 /// `UID EXPUNGE` without such a sign is [`CoreError::Rejected`].
 fn no_or_bad(verb: &str, is_no: bool, info: &str) -> CoreError {
     let up = info.to_ascii_uppercase();
+    // Response codes count only in brackets: "limit" in prose is not one.
     let temporary = [
-        "THROTTLED",
-        "OVERQUOTA",
-        "UNAVAILABLE",
-        "LIMIT",
-        "INUSE",
-        "SERVERBUG",
+        "[THROTTLED]",
+        "[OVERQUOTA]",
+        "[UNAVAILABLE]",
+        "[LIMIT]",
+        "[INUSE]",
+        "[SERVERBUG]",
     ]
     .iter()
     .any(|code| up.contains(code))
@@ -520,7 +521,7 @@ mod tests {
             "[INUSE] busy",
             "[SERVERBUG] x",
             "[OVERQUOTA] x",
-            "THROTTLED",
+            "[THROTTLED] slow down",
             "System Error",
         ] {
             assert!(
@@ -530,6 +531,11 @@ mod tests {
         }
         assert!(matches!(
             no_or_bad("UID STORE", true, "no such"),
+            CoreError::Rejected(_)
+        ));
+        // A code counts only as a bracketed response code, not in prose.
+        assert!(matches!(
+            no_or_bad("UID STORE", true, "Label name over the length limit"),
             CoreError::Rejected(_)
         ));
         assert!(matches!(
