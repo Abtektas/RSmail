@@ -7,7 +7,7 @@ use reqwest::{StatusCode, Url};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -39,12 +39,16 @@ fn random_token(bytes: usize) -> String {
 #[derive(Clone)]
 pub struct AccessToken {
     pub token: String,
-    pub expires_at: Instant,
+    /// Wall-clock time, not `Instant`: on macOS `Instant` stops while the
+    /// Mac sleeps, so a token would still look fresh after a night asleep.
+    pub expires_at: SystemTime,
 }
 
 impl AccessToken {
     pub fn remaining(&self) -> Duration {
-        self.expires_at.saturating_duration_since(Instant::now())
+        self.expires_at
+            .duration_since(SystemTime::now())
+            .unwrap_or(Duration::ZERO)
     }
 }
 
@@ -242,7 +246,7 @@ fn access_from(resp: TokenResponse) -> Result<AccessToken> {
     let expires_in = resp.expires_in.unwrap_or(3600);
     Ok(AccessToken {
         token,
-        expires_at: Instant::now() + Duration::from_secs(expires_in),
+        expires_at: SystemTime::now() + Duration::from_secs(expires_in),
     })
 }
 

@@ -88,6 +88,24 @@ async fn token_manager_refreshes_near_expiry() {
     assert_eq!(tm.access_token().await.unwrap(), "t2"); // cached
 }
 
+/// On macOS `Instant` stops while the Mac sleeps, so a token judged by it
+/// still looks fresh after a night asleep and Gmail refuses it. Expiry must
+/// follow the wall clock.
+#[tokio::test]
+async fn token_expiry_follows_the_wall_clock() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(token_response("t1", 3600))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let before = std::time::SystemTime::now();
+    let t = client_for(&server, &dir).refresh("r1").await.unwrap();
+    let left = t.expires_at.duration_since(before).unwrap();
+    assert!((3590..=3601).contains(&left.as_secs()), "{left:?}");
+}
+
 #[tokio::test]
 async fn invalid_grant_maps_to_error() {
     let server = MockServer::start().await;
