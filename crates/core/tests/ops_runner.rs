@@ -6,6 +6,7 @@ use rsmail_core::events::{CoreEvent, EventBus};
 use rsmail_core::gmail::{ImapOps, SpecialUse};
 use rsmail_core::ops::drain;
 use rsmail_core::store::{Action, Flags, FolderState, MessageMeta, OpKind, Prior, Scope};
+use rsmail_core::sync::incremental;
 use rsmail_core::testing::FakeImap;
 
 const INBOX: &str = "\\Inbox";
@@ -180,6 +181,7 @@ async fn expunge_never_runs_in_all_mail() {
         gm_msgid: 5,
         folder: f.all_mail,
         uid: 5,
+        uidvalidity: 1,
         flags: Flags::empty(),
         labels: vec![INBOX.into()],
     };
@@ -467,6 +469,110 @@ async fn undo_archive_keeps_non_inbox_out() {
     );
     assert!(
         !server_labels(&mut imap, SpecialUse::All, 2)
+            .await
+            .contains(&inbox)
+    );
+}
+
+/// Puts `msgs` (msgid, thrid) in Trash, locally and on the server, at
+/// UIDs 1, 2, ... in order.
+fn in_trash(f: &mut Fixture, imap: &mut FakeImap, msgs: &[(u64, u64)]) {
+    let trash = trash_id(f);
+    for (i, (id, t)) in msgs.iter().enumerate() {
+        let mut m = meta(*id, *t, *id as i64, Flags::SEEN, &[]);
+        m.uid = i as u32 + 1;
+        f.store
+            .upsert_messages(f.acct, trash, std::slice::from_ref(&m))
+            .unwrap();
+        imap.add_to(SpecialUse::Trash, m);
+    }
+}
+
+#[tokio::test]
+async fn uidvalidity_reset_between_enqueue_and_drain_resolves_by_msgid() {
+    // Archive is queued for msg 1 at UID 1. Gmail then renumbers All Mail
+    // (msg 2 now has UID 1) and a sync takes the new UIDVALIDITY before
+    // the op runs: the queued UID 1 must not be used.
+    let (mut f, mut imap, bus) = setup(&[(1, 7), (2, 8)]).await;
+    f.store
+        .apply_action(f.acct, 7, Scope::Mail, Action::Archive)
+        .unwrap();
+    imap.renumber_in(SpecialUse::All, 9, |uid| 3 - uid);
+    incremental::shallow(&mut imap, &mut f.store, f.acct)
+        .await
+        .unwrap();
+    let r = drain(&mut imap, &mut f.store, f.acct, &bus, 0)
+        .await
+        .unwrap();
+    assert_eq!((r.done, r.failed), (1, 0));
+    let inbox = INBOX.to_string();
+    assert!(
+        !server_labels(&mut imap, SpecialUse::All, 1)
+            .await
+            .contains(&inbox)
+    );
+    assert!(
+        server_labels(&mut imap, SpecialUse::All, 2)
+            .await
+            .contains(&inbox)
+    );
+    // The UID found by message id is recorded.
+    assert_eq!(
+        f.store.message_location(f.acct, 1).unwrap(),
+        Some((f.all_mail, 2))
+    );
+}
+
+#[tokio::test]
+async fn uidvalidity_reset_between_enqueue_and_drain_delete_forever() {
+    let (mut f, mut imap, bus) = setup(&[]).await;
+    in_trash(&mut f, &mut imap, &[(5, 7), (6, 8)]);
+    f.store
+        .apply_action(f.acct, 7, Scope::Trash, Action::DeleteForever)
+        .unwrap();
+    imap.renumber_in(SpecialUse::Trash, 9, |uid| 3 - uid);
+    incremental::shallow(&mut imap, &mut f.store, f.acct)
+        .await
+        .unwrap();
+    let r = drain(&mut imap, &mut f.store, f.acct, &bus, 0)
+        .await
+        .unwrap();
+    assert_eq!((r.done, r.failed), (1, 0));
+    let left: Vec<u64> = server_msgs(&mut imap, SpecialUse::Trash)
+        .await
+        .iter()
+        .map(|m| m.gm_msgid)
+        .collect();
+    assert_eq!(left, vec![6]);
+}
+
+#[tokio::test]
+async fn prior_without_uidvalidity_is_never_trusted() {
+    // A payload queued before priors carried UIDVALIDITY reads as 0.
+    let (mut f, mut imap, bus) = setup(&[(1, 7), (2, 8)]).await;
+    let prior = Prior {
+        gm_msgid: 1,
+        folder: f.all_mail,
+        uid: 2,
+        uidvalidity: 0,
+        flags: Flags::empty(),
+        labels: vec![INBOX.into()],
+    };
+    f.store
+        .enqueue_op_for_test(f.acct, OpKind::Archive, 7, &[prior])
+        .unwrap();
+    let r = drain(&mut imap, &mut f.store, f.acct, &bus, 0)
+        .await
+        .unwrap();
+    assert_eq!(r.done, 1);
+    let inbox = INBOX.to_string();
+    assert!(
+        !server_labels(&mut imap, SpecialUse::All, 1)
+            .await
+            .contains(&inbox)
+    );
+    assert!(
+        server_labels(&mut imap, SpecialUse::All, 2)
             .await
             .contains(&inbox)
     );

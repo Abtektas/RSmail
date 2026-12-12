@@ -1,9 +1,10 @@
 //! Op runner: sends queued user actions to Gmail.
 //!
 //! Safety rule: an action only ever touches the messages the op names.
-//! A UID from the queue is trusted only while the folder's UIDVALIDITY is
-//! the one we synced; otherwise (and for UID 0, or a UID the server does
-//! not answer for) the message is found again by `X-GM-MSGID`.
+//! A UID from the queue is trusted only if the server's UIDVALIDITY is the
+//! one recorded with that UID when the op was queued; otherwise (and for
+//! UID 0, an unknown UIDVALIDITY, or a UID the server does not answer for)
+//! the message is found again by `X-GM-MSGID`.
 
 use crate::events::{CoreEvent, EventBus};
 use crate::gmail::{ImapOps, SpecialUse};
@@ -227,11 +228,13 @@ async fn run_op(
             "delete forever only in Trash or Spam".into(),
         ));
     }
-    for (src, folder, msgs) in groups {
+    for (src, _, msgs) in groups {
         let info = imap.select(src).await?;
-        let st = store.folder_state(folder)?;
-        let trusted = st.uidvalidity != 0 && st.uidvalidity == info.uidvalidity;
-        let group = Group { src, msgs, trusted };
+        let group = Group {
+            src,
+            msgs,
+            uidvalidity: info.uidvalidity,
+        };
         match op.kind {
             OpKind::Archive | OpKind::Unarchive | OpKind::SetSeen(_) => {
                 run_store(imap, op, &group, &mut out).await?
@@ -246,13 +249,14 @@ async fn run_op(
 struct Group<'a> {
     src: SpecialUse,
     msgs: Vec<&'a Prior>,
-    trusted: bool,
+    /// The server's UIDVALIDITY of `src` now.
+    uidvalidity: u32,
 }
 
 impl Group<'_> {
-    /// The queue's UID, if it can be trusted.
+    /// The queue's UID, if it was read under the server's UIDVALIDITY.
     fn known_uid(&self, p: &Prior) -> Option<u32> {
-        (self.trusted && p.uid > 0).then_some(p.uid)
+        (p.uid > 0 && p.uidvalidity != 0 && p.uidvalidity == self.uidvalidity).then_some(p.uid)
     }
 }
 
@@ -305,7 +309,9 @@ async fn run_store(
         let uids: Vec<u32> = found.iter().map(|f| f.1).collect();
         let answered = store_step(imap, op.kind, &uids).await?;
         for (p, uid) in found {
-            if !answered.contains(&uid) {
+            if answered.contains(&uid) {
+                out.uids.push((p.gm_msgid, p.folder, uid));
+            } else {
                 out.missing.push(p.clone());
             }
         }

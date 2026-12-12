@@ -83,6 +83,10 @@ pub struct Prior {
     pub folder: FolderId,
     /// 0 = UID not known yet.
     pub uid: u32,
+    /// UIDVALIDITY of `folder` when `uid` was read; 0 = unknown (queued
+    /// before this was recorded). `uid` counts only under this value.
+    #[serde(default)]
+    pub uidvalidity: u32,
     #[serde(with = "flag_bits")]
     pub flags: Flags,
     pub labels: Vec<String>,
@@ -394,13 +398,16 @@ fn picked_from_row(tx: &Transaction, r: &rusqlite::Row) -> Result<Picked> {
             gm_msgid: r.get::<_, i64>(1)? as u64,
             folder: r.get(2)?,
             uid: r.get(3)?,
+            uidvalidity: r.get(5)?,
             flags: Flags::from_bits_truncate(r.get(4)?),
             labels: labels_of(tx, row)?,
         },
     })
 }
 
-const PICK: &str = "SELECT id, gm_msgid, folder_id, uid, flags FROM messages";
+/// Message rows with their folder's UIDVALIDITY (alias `m`).
+const PICK: &str = "SELECT m.id, m.gm_msgid, m.folder_id, m.uid, m.flags, f.uidvalidity
+                    FROM messages m JOIN folders f ON f.id = m.folder_id";
 
 fn pick_in_folder(
     tx: &Transaction,
@@ -409,7 +416,7 @@ fn pick_in_folder(
     folder: FolderId,
 ) -> Result<Vec<Picked>> {
     let mut stmt = tx.prepare_cached(&format!(
-        "{PICK} WHERE account_id = ?1 AND gm_thrid = ?2 AND folder_id = ?3 ORDER BY id"
+        "{PICK} WHERE m.account_id = ?1 AND m.gm_thrid = ?2 AND m.folder_id = ?3 ORDER BY m.id"
     ))?;
     let mut rows = stmt.query(params![acct, thrid as i64, folder])?;
     let mut out = Vec::new();
@@ -422,8 +429,9 @@ fn pick_in_folder(
 fn pick_by_msgids(tx: &Transaction, acct: AccountId, priors: &[Prior]) -> Result<Vec<Picked>> {
     let mut out = Vec::new();
     for p in priors {
-        let mut stmt =
-            tx.prepare_cached(&format!("{PICK} WHERE account_id = ?1 AND gm_msgid = ?2"))?;
+        let mut stmt = tx.prepare_cached(&format!(
+            "{PICK} WHERE m.account_id = ?1 AND m.gm_msgid = ?2"
+        ))?;
         let mut rows = stmt.query(params![acct, p.gm_msgid as i64])?;
         if let Some(r) = rows.next()? {
             out.push(picked_from_row(tx, r)?);
@@ -434,7 +442,7 @@ fn pick_by_msgids(tx: &Transaction, acct: AccountId, priors: &[Prior]) -> Result
 
 fn pick_unread_in_thread(tx: &Transaction, acct: AccountId, thrid: u64) -> Result<Vec<Picked>> {
     let mut stmt = tx.prepare_cached(&format!(
-        "{PICK} WHERE account_id = ?1 AND gm_thrid = ?2 AND (flags & 1) = 0 ORDER BY id"
+        "{PICK} WHERE m.account_id = ?1 AND m.gm_thrid = ?2 AND (m.flags & 1) = 0 ORDER BY m.id"
     ))?;
     let mut rows = stmt.query(params![acct, thrid as i64])?;
     let mut out = Vec::new();
@@ -625,7 +633,9 @@ impl Store {
     }
 
     /// Puts folder, uid, flags and labels of the messages back as in
-    /// `priors`. Rows that no longer exist (deleted forever) stay gone.
+    /// `priors`. A UID read under another UIDVALIDITY than the folder's
+    /// now comes back as 0. Rows that no longer exist (deleted forever)
+    /// stay gone.
     /// Returns the touched threads.
     pub fn revert_messages(&mut self, acct: AccountId, priors: &[Prior]) -> Result<Vec<u64>> {
         let tx = self.conn.transaction()?;
@@ -755,9 +765,20 @@ fn revert_in(tx: &Transaction, acct: AccountId, priors: &[Prior]) -> Result<Vec<
         let Some(prior) = priors.iter().find(|x| x.gm_msgid == p.prior.gm_msgid) else {
             continue;
         };
+        // The prior UID counts only under the UIDVALIDITY it was read with.
+        let now: u32 = tx.query_row(
+            "SELECT uidvalidity FROM folders WHERE id = ?1",
+            [prior.folder],
+            |r| r.get(0),
+        )?;
+        let uid = if prior.uidvalidity == now {
+            prior.uid
+        } else {
+            0
+        };
         tx.execute(
             "UPDATE messages SET folder_id = ?2, uid = ?3, flags = ?4 WHERE id = ?1",
-            params![p.row, prior.folder, prior.uid, prior.flags.bits()],
+            params![p.row, prior.folder, uid, prior.flags.bits()],
         )?;
         set_labels(tx, acct, p.row, &prior.labels)?;
         touched.insert(thread_of(tx, p.row)?);

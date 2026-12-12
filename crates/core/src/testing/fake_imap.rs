@@ -195,14 +195,25 @@ impl FakeImap {
     /// Reassigns every All Mail UID (`uid + offset`) under a new
     /// UIDVALIDITY.
     pub fn renumber(&mut self, offset: u32, uidvalidity: u32) {
+        self.renumber_in(SpecialUse::All, uidvalidity, |uid| uid + offset);
+    }
+
+    /// Reassigns every UID of `folder` (`new_uid(old)`) under a new
+    /// UIDVALIDITY. `new_uid` may hand an old UID to another message.
+    pub fn renumber_in(
+        &mut self,
+        folder: SpecialUse,
+        uidvalidity: u32,
+        new_uid: impl Fn(u32) -> u32,
+    ) {
         let mut s = self.lock();
-        let f = s.folders.get_mut(&SpecialUse::All).expect("all");
+        let f = s.folders.get_mut(&folder).expect("known folder");
         let old = std::mem::take(&mut f.msgs);
         for (uid, mut m) in old {
-            m.uid = uid + offset;
+            m.uid = new_uid(uid);
+            f.uidnext = f.uidnext.max(m.uid + 1);
             f.msgs.insert(m.uid, m);
         }
-        f.uidnext += offset;
         f.uidvalidity = uidvalidity;
     }
 

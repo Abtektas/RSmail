@@ -2,13 +2,14 @@ mod common;
 
 use common::{fixture, meta};
 use rsmail_core::CoreError;
-use rsmail_core::store::{Action, Flags, OpKind, Prior, Scope, Store};
+use rsmail_core::store::{Action, Flags, FolderState, OpKind, Prior, Scope, Store};
 
 fn prior(msgid: u64, folder: i64) -> Prior {
     Prior {
         gm_msgid: msgid,
         folder,
         uid: msgid as u32,
+        uidvalidity: 0,
         flags: Flags::SEEN | Flags::FLAGGED,
         labels: vec!["\\Inbox".into()],
     }
@@ -649,4 +650,35 @@ fn exact_op_payload_carries_targets() {
     assert!(!plain.ops.is_empty());
     let last = f.store.due_ops(f.acct, 0).unwrap().pop().unwrap();
     assert!(last.targets.is_empty());
+}
+
+#[test]
+fn undo_queued_after_uidvalidity_change_clears_uid() {
+    // A sync took a new UIDVALIDITY while the op waited: the queued UID
+    // belongs to the old numbering and must not come back.
+    let mut f = fixture();
+    let mut st = FolderState {
+        uidvalidity: 1,
+        ..Default::default()
+    };
+    f.store.save_folder_state(f.all_mail, &st).unwrap();
+    f.store
+        .upsert_messages(
+            f.acct,
+            f.all_mail,
+            &[meta(1, 10, 100, Flags::SEEN, &[INBOX])],
+        )
+        .unwrap();
+    let a = f
+        .store
+        .apply_action(f.acct, 10, Scope::Mail, Action::Archive)
+        .unwrap();
+    st.uidvalidity = 9;
+    f.store.save_folder_state(f.all_mail, &st).unwrap();
+    f.store.undo(f.acct, &a.ops).unwrap();
+    assert_eq!(
+        f.store.message_location(f.acct, 1).unwrap(),
+        Some((f.all_mail, 0))
+    );
+    assert_eq!(flags_labels(&f, 1, 10).1, [INBOX]);
 }
