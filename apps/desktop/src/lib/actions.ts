@@ -27,12 +27,15 @@ export function undoable(a: ActionName): boolean {
 
 /**
  * Run an action. A rejected `api.act` propagates to the caller and shows no toast.
+ * An empty token (nothing to act on) shows no toast either: its Undo would do nothing.
  * Resolves `false` when the user cancelled the delete-forever dialog and nothing was sent.
  */
 export async function perform(thrid: Id, scope: Scope, action: ActionName): Promise<boolean> {
   if (action === 'delete_forever' && !(await confirmDelete())) return false;
   const token = await api.act(thrid, scope, action);
-  if (undoable(action)) showToast(strings.toasts[action as keyof typeof strings.toasts], token);
+  if (undoable(action) && token.length > 0) {
+    showToast(strings.toasts[action as keyof typeof strings.toasts], token);
+  }
   return true;
 }
 

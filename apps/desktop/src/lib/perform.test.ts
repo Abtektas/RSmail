@@ -33,3 +33,9 @@ test('row_rejection_sets_action_error', async () => {
   expect(get(actionError)).toEqual({ text: 'Couldn\'t mark unread “Hello”. Restored.' });
   expect(get(toastState)).toBeNull();
 });
+
+test('perform_no_toast_when_nothing_picked', async () => {
+  vi.spyOn(api, 'act').mockResolvedValue([]);
+  expect(await perform('th', 'mail', 'archive')).toBe(true);
+  expect(get(toastState)).toBeNull();
+});

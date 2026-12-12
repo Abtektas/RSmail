@@ -1,4 +1,4 @@
-import type { Id, Thread } from './api';
+import type { ActionName, Id, Thread, View } from './api';
 
 export type NavKey = 'j' | 'k' | 'ArrowDown' | 'ArrowUp';
 
@@ -29,4 +29,19 @@ export function reselect(fresh: Thread[], keepThrid: Id | undefined, selected: n
   const at = keepThrid ? fresh.findIndex((t) => t.thrid === keepThrid) : -1;
   if (at >= 0) return at;
   return Math.min(selected, fresh.length - 1);
+}
+
+/** Views defined by `\Inbox` membership: archiving takes a thread out of them. */
+export function isInboxView(view: View): boolean {
+  return view === 'primary' || view === 'promotions';
+}
+
+/**
+ * Whether `action` takes the thread out of `view` at once, so the list drops
+ * the row without waiting for a refetch. Delete forever waits for
+ * `threads-changed`: the user may cancel its dialog.
+ */
+export function removesRow(view: View, action: ActionName): boolean {
+  if (action === 'archive') return isInboxView(view);
+  return action === 'trash' || action === 'spam' || action === 'restore' || action === 'not_spam';
 }

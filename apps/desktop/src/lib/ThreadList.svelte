@@ -6,7 +6,7 @@
   import { ACTION_ICONS } from './actionIcons';
   import RowMenu from './RowMenu.svelte';
   import { formatListDate, senderNames } from './format';
-  import { isNavKey, nextAfterRemoval, nextIndex, reselect } from './listNav';
+  import { isInboxView, isNavKey, nextAfterRemoval, nextIndex, removesRow, reselect } from './listNav';
   import { strings } from './strings';
 
   const PAGE = 100;
@@ -123,7 +123,6 @@
   }
 
   const scope = $derived(scopeOf(view));
-  const REMOVING: ActionName[] = ['archive', 'trash', 'spam', 'restore', 'not_spam'];
 
   let menu = $state<{ x: number; y: number; thread: Thread } | null>(null);
 
@@ -133,8 +132,7 @@
     if (!ok) return;
     if (action === 'mark_read' || action === 'mark_unread') {
       rows = rows.map((r) => (r.thrid === t.thrid ? { ...r, unread: action === 'mark_unread' } : r));
-    } else if (REMOVING.includes(action)) {
-      // delete_forever waits for `threads-changed`: the user may have cancelled the dialog.
+    } else if (removesRow(view, action)) {
       const keep = rows[selected]?.thrid;
       const next = nextAfterRemoval(rows, t.thrid, selected);
       rows = rows.filter((r) => r.thrid !== t.thrid);
@@ -147,7 +145,7 @@
     menu = { x: e.clientX, y: e.clientY, thread: t };
   }
 
-  const inbox = $derived(view === 'primary' || view === 'promotions');
+  const inbox = $derived(isInboxView(view));
 </script>
 
 <svelte:window {onkeydown} />
