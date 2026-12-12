@@ -111,6 +111,10 @@ pub struct Op {
     /// Queued by an Undo: Restore, NotSpam and Unarchive put each message
     /// back as its prior state says (add `\Inbox` only where it was).
     pub exact: bool,
+    /// For an exact op: the state each message must end in (folder, and
+    /// `\Inbox` in the labels only where it belongs). `messages` stays the
+    /// state to revert to on failure. Empty for other ops.
+    pub targets: Vec<Prior>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -119,6 +123,8 @@ struct Payload {
     messages: Vec<Prior>,
     #[serde(default)]
     exact: bool,
+    #[serde(default)]
+    targets: Vec<Prior>,
 }
 
 /// Queues an op inside the caller's transaction, so the local change and
@@ -129,12 +135,13 @@ pub(crate) fn enqueue_op(
     kind: OpKind,
     thrid: u64,
     messages: &[Prior],
-    exact: bool,
+    targets: Option<&[Prior]>,
 ) -> Result<OpId> {
     let payload = serde_json::to_string(&Payload {
         thrid,
         messages: messages.to_vec(),
-        exact,
+        exact: targets.is_some(),
+        targets: targets.unwrap_or_default().to_vec(),
     })
     .map_err(|e| CoreError::Parse(format!("op payload: {e}")))?;
     tx.execute(
@@ -155,7 +162,7 @@ impl Store {
         messages: &[Prior],
     ) -> Result<OpId> {
         let tx = self.conn.transaction()?;
-        let id = enqueue_op(&tx, acct, kind, thrid, messages, false)?;
+        let id = enqueue_op(&tx, acct, kind, thrid, messages, None)?;
         tx.commit()?;
         Ok(id)
     }
@@ -190,6 +197,7 @@ impl Store {
                 messages: p.messages,
                 attempts,
                 exact: p.exact,
+                targets: p.targets,
             });
         }
         Ok(ops)
@@ -672,7 +680,13 @@ fn queue_local(
         touched.insert(thread_of(tx, p.row)?);
     }
     apply_local(tx, acct, kind, picked, exact)?;
-    let op = enqueue_op(tx, acct, kind, thrid, &priors, exact.is_some())?;
+    let targets: Option<Vec<Prior>> = exact.map(|e| {
+        e.iter()
+            .filter(|o| priors.iter().any(|p| p.gm_msgid == o.gm_msgid))
+            .cloned()
+            .collect()
+    });
+    let op = enqueue_op(tx, acct, kind, thrid, &priors, targets.as_deref())?;
     let threads = refresh_all(tx, acct, &touched)?;
     Ok((
         Applied {

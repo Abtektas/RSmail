@@ -606,3 +606,47 @@ fn undo_after_finish_on_other_store() {
         OpKind::Unarchive
     );
 }
+
+#[test]
+fn exact_op_payload_carries_targets() {
+    let mut f = fixture();
+    f.store
+        .upsert_messages(
+            f.acct,
+            f.all_mail,
+            &[
+                meta(1, 10, 100, Flags::SEEN, &[INBOX]),
+                meta(2, 10, 101, Flags::SEEN, &["\\Sent"]),
+            ],
+        )
+        .unwrap();
+    let a = f
+        .store
+        .apply_action(f.acct, 10, Scope::Mail, Action::Archive)
+        .unwrap();
+    f.store.start_op(a.ops[0]).unwrap();
+    f.store.finish_op(a.ops[0]).unwrap();
+    f.store.undo(f.acct, &a.ops).unwrap();
+    let op = &f.store.due_ops(f.acct, 0).unwrap()[0];
+    assert_eq!(op.kind, OpKind::Unarchive);
+    assert!(op.exact);
+    assert_eq!(msgids(op), [1, 2]);
+    assert!(
+        op.messages
+            .iter()
+            .all(|p| !p.labels.contains(&INBOX.to_string()))
+    );
+    let t: Vec<_> = op
+        .targets
+        .iter()
+        .map(|p| (p.gm_msgid, p.labels.contains(&INBOX.to_string())))
+        .collect();
+    assert_eq!(t, [(1, true), (2, false)]);
+    let plain = f
+        .store
+        .apply_action(f.acct, 10, Scope::Mail, Action::MarkUnread)
+        .unwrap();
+    assert!(!plain.ops.is_empty());
+    let last = f.store.due_ops(f.acct, 0).unwrap().pop().unwrap();
+    assert!(last.targets.is_empty());
+}
