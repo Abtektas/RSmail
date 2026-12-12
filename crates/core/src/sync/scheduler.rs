@@ -18,7 +18,7 @@ use crate::gmail::{Idle, IdleOutcome, ImapOps, SpecialUse};
 use crate::ops;
 use crate::store::Store;
 use crate::sync::bodies::{self, ByteBudget, DEFAULT_DAILY_BYTES};
-use crate::sync::incremental::{self, SyncReport};
+use crate::sync::incremental::{self, ReconcileCursor, SyncReport};
 use crate::sync::{initial, unix_now};
 use crate::{AccountId, AuthError, CoreError, Result};
 use std::future::Future;
@@ -145,6 +145,7 @@ impl Scheduler {
             connected: false,
             warned: false,
             next_deep: now,
+            deep: None,
         };
         // A queued action wakes the worker and cuts a body slice short,
         // like an IDLE change does.
@@ -222,6 +223,8 @@ struct Worker<C> {
     connected: bool,
     warned: bool,
     next_deep: Instant,
+    /// Where an unfinished deep reconcile goes on.
+    deep: Option<ReconcileCursor>,
     budget: ByteBudget,
 }
 
@@ -305,12 +308,23 @@ where
         let initial_done = self.store.initial_sync_done(self.acct, &synced)?;
         let report = incremental::shallow(conn, &mut self.store, self.acct).await?;
         self.publish(&report)?;
-        if initial_done && Instant::now() >= self.next_deep {
+        if initial_done && (self.deep.is_some() || Instant::now() >= self.next_deep) {
             // After the new mail is out: on a large mailbox this takes a
-            // minute or more.
-            let report = incremental::reconcile(conn, &mut self.store, self.acct).await?;
-            self.next_deep = Instant::now() + self.cfg.deep_every;
+            // minute or more, so a queued action or an IDLE change stops it
+            // between steps; the next pass sends the action and goes on.
+            let cur = self.deep.get_or_insert_with(ReconcileCursor::default);
+            let dirty = self.dirty.clone();
+            let (report, done) =
+                incremental::reconcile_until(conn, &mut self.store, self.acct, cur, || {
+                    dirty.load(Ordering::SeqCst)
+                })
+                .await?;
             self.publish(&report)?;
+            if !done {
+                return Ok(true);
+            }
+            self.deep = None;
+            self.next_deep = Instant::now() + self.cfg.deep_every;
         }
         if !initial_done {
             if initial::step(conn, &mut self.store, self.acct, self.cfg.initial_window).await? {

@@ -129,24 +129,79 @@ pub async fn reconcile(
     store: &mut Store,
     acct: AccountId,
 ) -> Result<SyncReport> {
+    let mut cur = ReconcileCursor::default();
+    let (report, _) = reconcile_until(imap, store, acct, &mut cur, || false).await?;
+    Ok(report)
+}
+
+/// Where an unfinished deep reconcile goes on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReconcileCursor {
+    /// Index into [`SpecialUse::SYNCED`].
+    folder: usize,
+    /// The UID diff of `folder` is done.
+    removed: bool,
+    /// Next UID whose flags and labels are compared.
+    lo: u32,
+}
+
+/// Deep reconcile from `cur`. Between steps (a folder's UID diff, a chunk
+/// of flags) it stops when `stop` says so, after at least one step, and
+/// returns `false`: `cur` then says where to go on. Returns `true` when
+/// every folder is done.
+pub async fn reconcile_until(
+    imap: &mut impl ImapOps,
+    store: &mut Store,
+    acct: AccountId,
+    cur: &mut ReconcileCursor,
+    stop: impl Fn() -> bool,
+) -> Result<(SyncReport, bool)> {
     let mut report = SyncReport::default();
-    for folder in SpecialUse::SYNCED {
-        imap.select(folder).await?;
+    let mut progressed = false;
+    let folders = SpecialUse::SYNCED;
+    while let Some(&folder) = folders.get(cur.folder) {
         let id = store.ensure_special_folder(acct, folder.attr())?;
         let mut st = store.folder_state(id)?;
         if st.uidvalidity == 0 {
+            *cur = ReconcileCursor {
+                folder: cur.folder + 1,
+                ..Default::default()
+            };
             continue;
         }
-        let mut pass = SyncReport::default();
-        pass.absorb_removed(remove_missing(imap, store, acct, id).await?);
-        pass.changed =
-            apply_changes(imap, store, acct, id, 0, st.uidnext.saturating_sub(1)).await?;
-        report.merge(pass);
+        if progressed && stop() {
+            return Ok((report.finish(store, acct)?, false));
+        }
+        imap.select(folder).await?;
+        if !cur.removed {
+            report.absorb_removed(remove_missing(imap, store, acct, id).await?);
+            cur.removed = true;
+            cur.lo = 1;
+            progressed = true;
+        }
+        let top = st.uidnext.saturating_sub(1);
+        while cur.lo <= top {
+            if progressed && stop() {
+                return Ok((report.finish(store, acct)?, false));
+            }
+            let hi = cur.lo.saturating_add(CHANGED_CHUNK - 1).min(top);
+            let updates = imap.fetch_changed(0, cur.lo..=hi).await?;
+            report
+                .changed
+                .extend(store.apply_flag_updates(acct, id, &updates)?);
+            cur.lo = hi + 1;
+            progressed = true;
+        }
         st.last_full_reconcile_at = Some(super::unix_now());
         store.save_folder_state(id, &st)?;
+        *cur = ReconcileCursor {
+            folder: cur.folder + 1,
+            ..Default::default()
+        };
     }
     initial::backfill_categories(imap, store, acct).await?;
-    report.finish(store, acct)
+    *cur = ReconcileCursor::default();
+    Ok((report.finish(store, acct)?, true))
 }
 
 /// Fetches flags and labels changed since `since` for UIDs `1..=top`, in

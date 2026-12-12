@@ -388,3 +388,28 @@ async fn trash_then_unread_in_trash_then_undo_ends_in_all_mail() {
         Some((f.all_mail, 2))
     );
 }
+
+#[tokio::test]
+async fn deep_reconcile_stops_between_steps_and_resumes() {
+    // A queued action must not wait for a whole deep reconcile, which takes
+    // minutes on a large mailbox: it stops between steps and goes on later.
+    let (mut f, mut imap) = synced(3).await;
+    imap.set_labels(3, &[]);
+    let mut cur = incremental::ReconcileCursor::default();
+    let (mut calls, mut changed) = (0, Vec::new());
+    loop {
+        calls += 1;
+        let (r, done) =
+            incremental::reconcile_until(&mut imap, &mut f.store, f.acct, &mut cur, || true)
+                .await
+                .unwrap();
+        changed.extend(r.changed);
+        if done {
+            break;
+        }
+        assert!(calls < 10, "no progress: {cur:?}");
+    }
+    assert!(calls > 1, "never stopped");
+    assert!(changed.contains(&3));
+    assert!(!local_labels(&f, 3).contains(&"\\Inbox".to_string()));
+}
