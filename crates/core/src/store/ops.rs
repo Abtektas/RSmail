@@ -523,6 +523,13 @@ fn apply_local(
                     "UPDATE messages SET folder_id = ?2, uid = 0 WHERE id = ?1",
                     params![row, folder],
                 )?;
+                // Gmail drops \Inbox on the move; the Inbox view lists by
+                // label, so drop it here too. Undo restores it from the prior.
+                let labels: Vec<String> = labels_of(tx, row)?
+                    .into_iter()
+                    .filter(|l| l != "\\Inbox")
+                    .collect();
+                set_labels(tx, acct, row, &labels)?;
             }
             OpKind::Restore | OpKind::NotSpam => {
                 let folder = match original {

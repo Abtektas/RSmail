@@ -2,7 +2,7 @@ mod common;
 
 use common::{fixture, meta};
 use rsmail_core::CoreError;
-use rsmail_core::store::{Action, Flags, FolderState, OpKind, Prior, Scope, Store};
+use rsmail_core::store::{Action, Category, Flags, FolderState, OpKind, Prior, Scope, Store, View};
 
 fn prior(msgid: u64, folder: i64) -> Prior {
     Prior {
@@ -234,6 +234,37 @@ fn trash_moves_row_with_unknown_uid() {
         f.store.message_location(f.acct, 1).unwrap(),
         Some((trash, 0))
     );
+}
+
+#[test]
+fn trash_and_spam_leave_the_inbox_view_and_undo_brings_back() {
+    // Gmail drops \Inbox on a move to Trash or Spam (live, 2026-12-12), and
+    // the Inbox view lists by label: the thread must leave it at once.
+    for action in [Action::Trash, Action::Spam] {
+        let mut f = fixture();
+        f.store.ensure_special_folder(f.acct, "\\Trash").unwrap();
+        f.store.ensure_special_folder(f.acct, "\\Junk").unwrap();
+        f.store
+            .upsert_messages(
+                f.acct,
+                f.all_mail,
+                &[meta(1, 10, 100, Flags::SEEN, &[INBOX])],
+            )
+            .unwrap();
+        let inbox = |s: &Store| {
+            s.list_threads(f.acct, View::Inbox(Category::Primary), None, 50)
+                .unwrap()
+                .len()
+        };
+        assert_eq!(inbox(&f.store), 1);
+        let applied = f
+            .store
+            .apply_action(f.acct, 10, Scope::Mail, action)
+            .unwrap();
+        assert_eq!(inbox(&f.store), 0, "{action:?} leaves the Inbox view");
+        f.store.undo(f.acct, &applied.ops).unwrap();
+        assert_eq!(inbox(&f.store), 1, "undo of {action:?} brings it back");
+    }
 }
 
 #[test]
