@@ -197,6 +197,8 @@ async fn run(args: &[String]) -> std::result::Result<(), Failure> {
                 None => println!("last sync:      never"),
             }
             println!("pending bodies: {}", h.pending_bodies);
+            println!("pending ops:    {}", h.pending_ops);
+            println!("failed ops:     {}", h.failed_ops);
             println!("warning:        {}", h.warning.as_deref().unwrap_or("none"));
         }
         _ => return Err(Failure::Usage),

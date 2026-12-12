@@ -189,7 +189,8 @@ impl Store {
 
     /// Inserts or updates messages in one transaction, together with their
     /// labels, their FTS header row and the summaries of affected threads.
-    /// Returns the `gm_msgid`s that were not stored before.
+    /// Returns the `gm_msgid`s that were not stored before. Messages with
+    /// a pending op are skipped: the op decides where they live.
     pub fn upsert_messages(
         &mut self,
         acct: AccountId,
@@ -197,9 +198,13 @@ impl Store {
         metas: &[MessageMeta],
     ) -> Result<Vec<u64>> {
         let tx = self.conn.transaction()?;
+        let pending = ops::pending_in(&tx, acct)?;
         let mut touched = BTreeSet::new();
         let mut new = Vec::new();
         for m in metas {
+            if pending.contains(&m.gm_msgid) {
+                continue;
+            }
             let (id, old_thrid) = upsert_one(&tx, acct, folder, m)?;
             touched.insert(m.gm_thrid as i64);
             match old_thrid {
@@ -218,7 +223,8 @@ impl Store {
     }
 
     /// Applies flag and label changes to messages of `folder`. Returns the
-    /// `gm_msgid`s whose flags or labels differed; unknown UIDs are skipped.
+    /// `gm_msgid`s whose flags or labels differed; unknown UIDs and messages
+    /// with a pending op are skipped.
     pub fn apply_flag_updates(
         &mut self,
         acct: AccountId,
@@ -226,6 +232,7 @@ impl Store {
         updates: &[FlagUpdate],
     ) -> Result<Vec<u64>> {
         let tx = self.conn.transaction()?;
+        let pending = ops::pending_in(&tx, acct)?;
         let mut touched = BTreeSet::new();
         let mut changed = Vec::new();
         for u in updates {
@@ -239,6 +246,9 @@ impl Store {
             let Some((id, msgid, thrid, flags)) = row else {
                 continue;
             };
+            if pending.contains(&(msgid as u64)) {
+                continue;
+            }
             let mut old_labels = labels_of(&tx, id)?;
             let mut new_labels = u.labels.clone();
             old_labels.sort();
@@ -279,7 +289,7 @@ impl Store {
     }
 
     /// Deletes the messages at `uids` in `folder` (expunged on the server).
-    /// Returns their `(gm_msgid, gm_thrid)`.
+    /// Returns their `(gm_msgid, gm_thrid)`. Messages with a pending op stay.
     pub fn remove_uids(
         &mut self,
         acct: AccountId,
@@ -287,6 +297,7 @@ impl Store {
         uids: &[u32],
     ) -> Result<Vec<(u64, u64)>> {
         let tx = self.conn.transaction()?;
+        let pending = ops::pending_in(&tx, acct)?;
         let mut touched = BTreeSet::new();
         let mut removed = Vec::new();
         for uid in uids {
@@ -300,6 +311,9 @@ impl Store {
                 it.collect::<std::result::Result<_, _>>()?
             };
             for (id, msgid, thrid) in rows {
+                if pending.contains(&(msgid as u64)) {
+                    continue;
+                }
                 delete_message_row(&tx, id)?;
                 removed.push((msgid as u64, thrid as u64));
                 touched.insert(thrid);

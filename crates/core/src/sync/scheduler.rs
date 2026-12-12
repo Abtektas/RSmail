@@ -7,12 +7,15 @@
 //! and bodies download in slices that stop at an IDLE change, so new mail
 //! is never stuck behind a backlog. Once the initial sync is done, every
 //! `deep_every` (and every wake) is a deep reconcile.
+//! Queued user actions (the op queue) are sent first in every pass, and an
+//! `ops_queued` notice starts a pass at once.
 //! Errors back off from 1 s to 5 min; a revoked sign-in pauses everything
 //! until `wake_now`.
 
 use crate::blobs::BlobStore;
 use crate::events::{CoreEvent, EventBus, SyncHealth};
 use crate::gmail::{Idle, IdleOutcome, ImapOps, SpecialUse};
+use crate::ops;
 use crate::store::Store;
 use crate::sync::bodies::{self, ByteBudget, DEFAULT_DAILY_BYTES};
 use crate::sync::incremental::{self, SyncReport};
@@ -29,6 +32,8 @@ use tokio::time::{Instant, sleep, sleep_until};
 /// `kv` key holding the Unix time of the last successful pass.
 pub const LAST_SYNC_KEY: &str = "last_sync_ok";
 
+/// How long a failed action stays in the queue table.
+const FAILED_OP_KEEP_SECS: i64 = 30 * 24 * 3600;
 const BACKOFF_MIN: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(300);
 /// "Until woken": long enough to never fire.
@@ -110,6 +115,7 @@ impl Scheduler {
         store: Store,
         blobs: BlobStore,
         bus: EventBus,
+        ops_queued: Arc<Notify>,
     ) -> SchedulerHandle
     where
         S: ImapOps + Idle + Send + 'static,
@@ -140,6 +146,23 @@ impl Scheduler {
             warned: false,
             next_deep: now,
         };
+        // A queued action wakes the worker and cuts a body slice short,
+        // like an IDLE change does.
+        let forward = {
+            let (changed, dirty) = (changed.clone(), dirty.clone());
+            let mut stop = stop_rx.clone();
+            async move {
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = stop.changed() => return,
+                        _ = ops_queued.notified() => {}
+                    }
+                    dirty.store(true, Ordering::SeqCst);
+                    changed.notify_one();
+                }
+            }
+        };
         let idle = IdleLoop {
             cfg,
             connect,
@@ -151,7 +174,11 @@ impl Scheduler {
         SchedulerHandle {
             wake: wake_tx,
             shutdown: stop_tx,
-            tasks: vec![tokio::spawn(worker.run()), tokio::spawn(idle.run())],
+            tasks: vec![
+                tokio::spawn(worker.run()),
+                tokio::spawn(idle.run()),
+                tokio::spawn(forward),
+            ],
             lock: None,
         }
     }
@@ -216,6 +243,14 @@ where
                     continue;
                 }
             };
+            // Actions left `running` by a crash or quit go out again;
+            // failed ones are forgotten after 30 days.
+            if let Err(e) = self.start_ops() {
+                if !self.after_error(&e, &mut backoff).await {
+                    return;
+                }
+                continue;
+            }
             self.connected = true;
             loop {
                 match self.pass(&mut conn).await {
@@ -249,11 +284,23 @@ where
         }
     }
 
+    fn start_ops(&mut self) -> Result<()> {
+        self.store.requeue_running(self.acct)?;
+        self.store
+            .prune_failed(self.acct, unix_now() - FAILED_OP_KEEP_SECS)
+    }
+
     /// One sync pass. Returns whether work (headers or bodies) is still
     /// waiting.
     async fn pass(&mut self, conn: &mut S) -> Result<bool> {
         // This pass sees every change made until now.
         self.dirty.store(false, Ordering::SeqCst);
+        // User actions first: the pass below must not look at stale server
+        // state for messages the user already moved.
+        let sent = ops::drain(conn, &mut self.store, self.acct, &self.bus, unix_now()).await?;
+        if !sent.threads.is_empty() {
+            self.bus.emit(CoreEvent::ThreadsChanged(sent.threads));
+        }
         let synced = SpecialUse::SYNCED.map(SpecialUse::attr);
         let initial_done = self.store.initial_sync_done(self.acct, &synced)?;
         let report = incremental::shallow(conn, &mut self.store, self.acct).await?;
@@ -355,11 +402,14 @@ where
         let quiet = Instant::now().saturating_duration_since(self.since());
         let warning = (quiet >= self.cfg.health_warn_after)
             .then(|| format!("No successful sync for {} min", quiet.as_secs() / 60));
+        let (pending_ops, failed_ops) = self.store.op_counts(self.acct).unwrap_or((0, 0));
         self.bus.emit(CoreEvent::SyncStatus(SyncHealth {
             last_success_at: self.last_success.map(|(_, t)| t),
             connected: self.connected,
             warning,
             pending_bodies: self.store.pending_bodies(self.acct).unwrap_or(0),
+            pending_ops,
+            failed_ops,
         }));
     }
 }

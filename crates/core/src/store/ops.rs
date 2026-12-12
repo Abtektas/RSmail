@@ -289,16 +289,7 @@ impl Store {
 
     /// Messages touched by `queued` or `running` ops.
     pub fn pending_msgids(&self, acct: AccountId) -> Result<HashSet<u64>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT DISTINCT json_extract(m.value, '$.gm_msgid')
-             FROM ops, json_each(json_extract(ops.payload, '$.messages')) AS m
-             WHERE ops.account_id = ?1 AND ops.state IN ('queued', 'running')",
-        )?;
-        let ids = stmt
-            .query_map([acct], |r| r.get::<_, i64>(0))?
-            .map(|r| r.map(|v| v as u64))
-            .collect::<std::result::Result<HashSet<_>, _>>()?;
-        Ok(ids)
+        pending_in(&self.conn, acct)
     }
 
     /// `(pending, failed)` op counts.
@@ -550,6 +541,21 @@ fn apply_local(
         }
     }
     Ok(())
+}
+
+/// [`Store::pending_msgids`] on any connection or open transaction, so sync
+/// can read it inside its own transaction.
+pub(super) fn pending_in(conn: &rusqlite::Connection, acct: AccountId) -> Result<HashSet<u64>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT DISTINCT json_extract(m.value, '$.gm_msgid')
+         FROM ops, json_each(json_extract(ops.payload, '$.messages')) AS m
+         WHERE ops.account_id = ?1 AND ops.state IN ('queued', 'running')",
+    )?;
+    let ids = stmt
+        .query_map([acct], |r| r.get::<_, i64>(0))?
+        .map(|r| r.map(|v| v as u64))
+        .collect::<std::result::Result<HashSet<_>, _>>()?;
+    Ok(ids)
 }
 
 fn refresh_all(tx: &Transaction, acct: AccountId, thrids: &BTreeSet<i64>) -> Result<Vec<u64>> {

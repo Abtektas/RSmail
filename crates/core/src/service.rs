@@ -8,10 +8,14 @@ use crate::events::{CoreEvent, EventBus, SyncHealth};
 use crate::gmail::{GmailSession, Idle, ImapOps, SpecialUse};
 use crate::lock::SyncLock;
 use crate::mime::{self, ParsedMessage, PartInfo};
+use crate::ops;
 use crate::remote::RemoteFetcher;
 use crate::render::{self, RemotePolicy, RenderOpts, Rendered};
 use crate::search::{SearchHit, parse_query};
-use crate::store::{BodyState, MessageSummary, Store, ThreadCursor, ThreadSummary, View};
+use crate::store::{
+    Action, Applied, BodyState, MessageSummary, OpId, Scope, Store, ThreadCursor, ThreadSummary,
+    View,
+};
 use crate::sync::incremental::{self, SyncReport};
 use crate::sync::scheduler::{LAST_SYNC_KEY, Scheduler, SchedulerConfig, SchedulerHandle};
 use crate::sync::{initial, unix_now};
@@ -21,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-use tokio::sync::broadcast;
+use tokio::sync::{Notify, broadcast};
 
 const CLIENT_SECRET_KEY: &str = "client_secret_path";
 /// Longest wait for one on-demand IMAP step (connect, or select + fetch).
@@ -50,6 +54,22 @@ pub struct ThreadDetail {
     pub subject: String,
     /// Oldest first.
     pub messages: Vec<MessageSummary>,
+    /// The view the newest message sits in; actions on the thread work
+    /// there.
+    pub scope: Scope,
+}
+
+/// What `undo` needs to take an action back. Kept by the caller, in
+/// memory only.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct UndoToken(pub Vec<OpId>);
+
+fn scope_of(special_use: Option<&str>) -> Scope {
+    match special_use {
+        Some("\\Trash") => Scope::Trash,
+        Some("\\Junk") => Scope::Spam,
+        _ => Scope::Mail,
+    }
 }
 
 pub struct MailService<S> {
@@ -68,6 +88,8 @@ pub struct MailService<S> {
     /// Messages last rendered with remote images allowed; only these may
     /// load `mail://localhost/remote/…`.
     remote_ok: std::sync::Mutex<std::collections::HashSet<u64>>,
+    /// Tells the sync worker that an action is waiting.
+    ops_queued: Arc<Notify>,
 }
 
 /// `~/Library/Application Support/mailclient`.
@@ -150,6 +172,7 @@ where
             cfg: SchedulerConfig::default(),
             remote: RemoteFetcher::new(),
             remote_ok: Default::default(),
+            ops_queued: Arc::new(Notify::new()),
         })
     }
 
@@ -182,16 +205,19 @@ where
             store,
             self.blobs.clone(),
             self.bus.clone(),
+            self.ops_queued.clone(),
         )
         .hold(lock))
     }
 
-    /// One header sync pass in the foreground (no bodies).
+    /// One header sync pass in the foreground (no bodies). Queued actions
+    /// are sent first.
     pub async fn sync_once(&self) -> Result<SyncReport> {
         let _lock = SyncLock::acquire(&self.data_dir)?;
         let mut store = Store::open(&self.db_path())?;
         let report = self
             .with_conn(async |conn| {
+                ops::drain(conn, &mut store, self.acct, &self.bus, unix_now()).await?;
                 let synced = SpecialUse::SYNCED.map(SpecialUse::attr);
                 if !store.initial_sync_done(self.acct, &synced)? {
                     initial::run(conn, &mut store, self.acct, self.cfg.initial_window).await?;
@@ -223,11 +249,54 @@ where
     pub fn get_thread(&self, thrid: u64) -> Result<ThreadDetail> {
         let messages = self.lock().thread_messages(self.acct, thrid)?;
         let first = messages.first().ok_or(CoreError::NotFound)?;
+        let newest = messages.last().ok_or(CoreError::NotFound)?;
+        let st = self.lock();
+        let folder = st.message_location(self.acct, newest.gm_msgid)?;
+        let special = folder
+            .map(|(f, _)| st.folder_special_use(f))
+            .transpose()?
+            .flatten();
+        drop(st);
         Ok(ThreadDetail {
             thrid,
             subject: first.subject.clone(),
+            scope: scope_of(special.as_deref()),
             messages,
         })
+    }
+
+    /// Applies `action` to the thread's messages in `scope` at once, and
+    /// queues it for Gmail. The token undoes it.
+    pub fn act(&self, thrid: u64, scope: Scope, action: Action) -> Result<UndoToken> {
+        let applied = self.lock().apply_action(self.acct, thrid, scope, action)?;
+        Ok(UndoToken(self.announce(applied)))
+    }
+
+    /// Takes an action back. Goes through this service's store: it
+    /// remembers what finished actions did.
+    pub fn undo(&self, token: UndoToken) -> Result<()> {
+        let applied = self.lock().undo(self.acct, &token.0)?;
+        self.announce(applied);
+        Ok(())
+    }
+
+    /// Marks every unread message of the thread read, in all folders.
+    pub fn mark_read(&self, thrid: u64) -> Result<()> {
+        let applied = self.lock().apply_mark_read_all(self.acct, thrid)?;
+        self.announce(applied);
+        Ok(())
+    }
+
+    /// Tells the UI which threads changed and the worker that work is
+    /// waiting. Returns the queued ops.
+    fn announce(&self, applied: Applied) -> Vec<OpId> {
+        if !applied.threads.is_empty() {
+            self.bus.emit(CoreEvent::ThreadsChanged(applied.threads));
+        }
+        if !applied.ops.is_empty() {
+            self.ops_queued.notify_one();
+        }
+        applied.ops
     }
 
     pub fn get_message(&self, gm_msgid: u64) -> Result<MessageSummary> {
@@ -447,6 +516,7 @@ where
         let warn_after = self.cfg.health_warn_after.as_secs() as i64;
         let quiet = last.map(|t| unix_now() - t);
         let fresh = quiet.is_some_and(|q| q < warn_after);
+        let (pending_ops, failed_ops) = st.op_counts(self.acct)?;
         Ok(SyncHealth {
             last_success_at: last,
             connected: fresh,
@@ -455,6 +525,8 @@ where
                 None => "Never synced".to_owned(),
             }),
             pending_bodies: st.pending_bodies(self.acct)?,
+            pending_ops,
+            failed_ops,
         })
     }
 

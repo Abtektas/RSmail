@@ -437,3 +437,37 @@ async fn transient_no_codes_retry() {
     assert!(!local_labels(&f, 7, 1).contains(&INBOX.to_string()));
     assert!(rx.try_recv().is_err());
 }
+
+#[tokio::test]
+async fn undo_archive_keeps_non_inbox_out() {
+    // Msg 1 sits in the Inbox; msg 2 is a sent reply without \Inbox.
+    let (mut f, mut imap, bus) = setup(&[(1, 7)]).await;
+    let sent = meta(2, 7, 2, Flags::SEEN, &[]);
+    f.store
+        .upsert_messages(f.acct, f.all_mail, std::slice::from_ref(&sent))
+        .unwrap();
+    imap.add(sent);
+    let a = f
+        .store
+        .apply_action(f.acct, 7, Scope::Mail, Action::Archive)
+        .unwrap();
+    drain(&mut imap, &mut f.store, f.acct, &bus, 0)
+        .await
+        .unwrap();
+    let u = f.store.undo(f.acct, &a.ops).unwrap();
+    assert_eq!(u.ops.len(), 1);
+    drain(&mut imap, &mut f.store, f.acct, &bus, 0)
+        .await
+        .unwrap();
+    let inbox = INBOX.to_string();
+    assert!(
+        server_labels(&mut imap, SpecialUse::All, 1)
+            .await
+            .contains(&inbox)
+    );
+    assert!(
+        !server_labels(&mut imap, SpecialUse::All, 2)
+            .await
+            .contains(&inbox)
+    );
+}

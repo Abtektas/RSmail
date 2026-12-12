@@ -194,9 +194,11 @@ fn wants_inbox(op: &Op, p: &Prior) -> bool {
     }
 }
 
+/// `store` is `&mut` only so the future stays `Send` (a `Store` is not
+/// `Sync`); it is read, not changed.
 async fn run_op(
     imap: &mut impl ImapOps,
-    store: &Store,
+    store: &mut Store,
     acct: AccountId,
     op: &Op,
 ) -> Result<Outcome> {
@@ -235,7 +237,7 @@ async fn run_op(
                 run_store(imap, op, &group, &mut out).await?
             }
             OpKind::DeleteForever => run_delete(imap, &group).await?,
-            _ => run_move(imap, store, acct, op, &group, &mut out).await?,
+            _ => run_move(imap, &mut *store, acct, op, &group, &mut out).await?,
         }
     }
     Ok(out)
@@ -333,7 +335,7 @@ async fn run_delete(imap: &mut impl ImapOps, g: &Group<'_>) -> Result<()> {
 
 async fn run_move(
     imap: &mut impl ImapOps,
-    store: &Store,
+    store: &mut Store,
     acct: AccountId,
     op: &Op,
     g: &Group<'_>,

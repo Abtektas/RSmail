@@ -1,8 +1,10 @@
 mod common;
 
 use common::{Fixture, fixture, meta};
+use rsmail_core::events::EventBus;
 use rsmail_core::gmail::SpecialUse;
-use rsmail_core::store::{BodyState, Flags, View};
+use rsmail_core::ops;
+use rsmail_core::store::{Action, BodyState, Flags, Scope, View};
 use rsmail_core::sync::{incremental, initial, with_reconnect};
 use rsmail_core::testing::FakeImap;
 use rsmail_core::{AuthError, CoreError};
@@ -224,4 +226,67 @@ async fn report_lists_touched_threads() {
         .await
         .unwrap();
     assert_eq!(r.threads, vec![2, 4, 5]);
+}
+
+fn local_labels(f: &Fixture, thrid: u64) -> Vec<String> {
+    f.store.thread_messages(f.acct, thrid).unwrap()[0]
+        .labels
+        .clone()
+}
+
+#[tokio::test]
+async fn pending_op_shields_labels_from_sync() {
+    let (mut f, mut imap) = synced(5).await;
+    f.store
+        .apply_action(f.acct, 3, Scope::Mail, Action::Archive)
+        .unwrap();
+    // The server still has \Inbox, and a newer modseq.
+    imap.set_labels(3, &["\\Inbox", "Work"]);
+    let r = incremental::shallow(&mut imap, &mut f.store, f.acct)
+        .await
+        .unwrap();
+    assert!(!r.changed.contains(&3), "{:?}", r.changed);
+    assert!(!r.threads.contains(&3));
+    assert!(!local_labels(&f, 3).contains(&"\\Inbox".to_string()));
+}
+
+#[tokio::test]
+async fn pending_trash_row_survives_sync() {
+    let (mut f, mut imap) = synced(3).await;
+    f.store
+        .apply_action(f.acct, 2, Scope::Mail, Action::Trash)
+        .unwrap();
+    let trash = f.store.folder_id(f.acct, "\\Trash").unwrap().unwrap();
+    assert_eq!(
+        f.store.message_location(f.acct, 2).unwrap(),
+        Some((trash, 0))
+    );
+    incremental::deep(&mut imap, &mut f.store, f.acct)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.store.message_location(f.acct, 2).unwrap(),
+        Some((trash, 0)),
+        "row with an unknown Trash UID is kept"
+    );
+}
+
+#[tokio::test]
+async fn after_done_server_state_wins() {
+    let (mut f, mut imap) = synced(5).await;
+    let bus = EventBus::new();
+    f.store
+        .apply_action(f.acct, 3, Scope::Mail, Action::Archive)
+        .unwrap();
+    // Every uid of the fake equals its msgid; trust the folder as synced.
+    ops::drain(&mut imap, &mut f.store, f.acct, &bus, 0)
+        .await
+        .unwrap();
+    // Someone adds the label back in Gmail web.
+    imap.set_labels(3, &["\\Inbox"]);
+    let r = incremental::shallow(&mut imap, &mut f.store, f.acct)
+        .await
+        .unwrap();
+    assert!(r.changed.contains(&3));
+    assert!(local_labels(&f, 3).contains(&"\\Inbox".to_string()));
 }

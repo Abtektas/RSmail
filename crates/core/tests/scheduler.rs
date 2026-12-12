@@ -4,13 +4,14 @@ use common::{fixture, meta};
 use rsmail_core::blobs::BlobStore;
 use rsmail_core::events::{CoreEvent, EventBus};
 use rsmail_core::gmail::SpecialUse;
-use rsmail_core::store::Flags;
+use rsmail_core::store::{Action, Flags, Scope, Store};
 use rsmail_core::sync::scheduler::{Scheduler, SchedulerConfig, SchedulerHandle};
 use rsmail_core::testing::FakeImap;
 use rsmail_core::{AuthError, CoreError};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
+use tokio::sync::Notify;
 use tokio::sync::broadcast::Receiver;
 
 const MIN: Duration = Duration::from_secs(60);
@@ -20,6 +21,8 @@ struct Run {
     handle: SchedulerHandle,
     rx: Receiver<CoreEvent>,
     connects: Arc<AtomicUsize>,
+    ops_queued: Arc<Notify>,
+    db: std::path::PathBuf,
     _dir: tempfile::TempDir,
 }
 
@@ -48,6 +51,8 @@ fn start(fake: FakeImap, fail: Option<fn() -> CoreError>) -> Run {
             }
         }
     };
+    let ops_queued = Arc::new(Notify::new());
+    let db = f.dir.path().join("mail.db");
     let handle = Scheduler::spawn(
         SchedulerConfig::default(),
         f.acct,
@@ -55,12 +60,15 @@ fn start(fake: FakeImap, fail: Option<fn() -> CoreError>) -> Run {
         f.store,
         blobs,
         bus,
+        ops_queued.clone(),
     );
     Run {
         fake,
         handle,
         rx,
         connects,
+        ops_queued,
+        db,
         _dir: f.dir,
     }
 }
@@ -295,5 +303,52 @@ async fn bodies_download_in_background() {
     let r = start(fake, None);
     tokio::time::sleep(MIN).await;
     assert_eq!(r.fake.fetch_raw_uids(), vec![3, 2, 1]);
+    r.handle.shutdown().await;
+}
+
+impl Run {
+    /// Archives a thread from the UI side (own connection) and tells the
+    /// worker.
+    fn archive(&self, thrid: u64) {
+        let mut ui = Store::open(&self.db).unwrap();
+        let acct = ui.first_account().unwrap().unwrap().0;
+        let a = ui
+            .apply_action(acct, thrid, Scope::Mail, Action::Archive)
+            .unwrap();
+        assert_eq!(a.ops.len(), 1);
+        self.ops_queued.notify_one();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn queued_op_reaches_server_within_one_pass() {
+    let mut r = start(mailbox(3), None);
+    tokio::time::sleep(MIN).await;
+    r.fake.clear_calls();
+    r.archive(2);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let writes = r.fake.write_calls();
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    assert!(writes[0].starts_with("STORE_LABELS All"), "{writes:?}");
+    r.handle.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn op_notify_stops_body_slice() {
+    let mut fake = mailbox(100);
+    for uid in 1..=100 {
+        fake.set_raw(uid, format!("Subject: m{uid}\r\n\r\nbody\r\n").into_bytes());
+    }
+    fake.set_fetch_delay(Duration::from_secs(1));
+    let r = start(fake, None);
+    // Headers done; a slice of 25 bodies at 1 s each is running.
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    r.archive(50);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(
+        r.fake.write_calls().len(),
+        1,
+        "the slice would take ~20 s more"
+    );
     r.handle.shutdown().await;
 }

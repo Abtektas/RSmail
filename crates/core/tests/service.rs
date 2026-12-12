@@ -2,8 +2,9 @@ mod common;
 
 use common::meta;
 use rsmail_core::CoreError;
+use rsmail_core::events::CoreEvent;
 use rsmail_core::service::MailService;
-use rsmail_core::store::{Category, Flags, Store, View};
+use rsmail_core::store::{Action, Category, Flags, Scope, Store, View};
 use rsmail_core::testing::FakeImap;
 use std::time::Duration;
 
@@ -306,4 +307,70 @@ mod reader {
         );
         assert!(matches!(svc.attachment(21, 999), Err(CoreError::NotFound)));
     }
+}
+
+#[tokio::test]
+async fn act_emits_threads_changed_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = mailbox();
+    let svc = service(&dir, &fake);
+    svc.sync_once().await.unwrap();
+    let mut rx = svc.subscribe();
+    let token = svc.act(2, Scope::Mail, Action::Archive).unwrap();
+    assert_eq!(token.0.len(), 1);
+    assert_eq!(rx.try_recv().unwrap(), CoreEvent::ThreadsChanged(vec![2]));
+    let inbox = svc
+        .list_threads(View::Inbox(Category::Primary), None, 50)
+        .unwrap();
+    assert!(inbox.iter().all(|t| t.thrid != 2));
+    assert_eq!(svc.health().unwrap().pending_ops, 1);
+    // Nothing reached the server yet; the next sync does it.
+    assert!(fake.write_calls().is_empty());
+    svc.sync_once().await.unwrap();
+    assert_eq!(fake.write_calls().len(), 1);
+    assert_eq!(svc.health().unwrap().pending_ops, 0);
+    assert_eq!(svc.get_thread(2).unwrap().scope, Scope::Mail);
+}
+
+#[tokio::test]
+async fn undo_after_the_op_finished() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = mailbox();
+    let svc = service(&dir, &fake);
+    svc.sync_once().await.unwrap();
+    let token = svc.act(2, Scope::Mail, Action::Archive).unwrap();
+    svc.sync_once().await.unwrap();
+    svc.undo(token).unwrap();
+    assert_eq!(svc.health().unwrap().pending_ops, 1);
+    svc.sync_once().await.unwrap();
+    assert_eq!(fake.write_calls().len(), 2);
+    let inbox = svc
+        .list_threads(View::Inbox(Category::Primary), None, 50)
+        .unwrap();
+    assert!(inbox.iter().any(|t| t.thrid == 2));
+}
+
+#[tokio::test]
+async fn mark_read_queues_seen() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = mailbox();
+    let svc = service(&dir, &fake);
+    svc.sync_once().await.unwrap();
+    svc.mark_read(3).unwrap();
+    assert!(
+        svc.get_thread(3).unwrap().messages[0]
+            .flags
+            .contains(Flags::SEEN)
+    );
+    assert_eq!(svc.health().unwrap().pending_ops, 1);
+    svc.sync_once().await.unwrap();
+    assert_eq!(fake.write_calls().len(), 1);
+    assert!(
+        fake.write_calls()[0].starts_with("STORE_FLAGS"),
+        "{:?}",
+        fake.write_calls()
+    );
+    // Nothing unread left: no second op.
+    svc.mark_read(3).unwrap();
+    assert_eq!(svc.health().unwrap().pending_ops, 0);
 }

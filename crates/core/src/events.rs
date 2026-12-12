@@ -12,6 +12,10 @@ pub struct SyncHealth {
     /// Set when no sync has succeeded for a while.
     pub warning: Option<String>,
     pub pending_bodies: u32,
+    /// Queued or running actions not yet sent to Gmail.
+    pub pending_ops: u32,
+    /// Actions Gmail refused; their messages were put back.
+    pub failed_ops: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
