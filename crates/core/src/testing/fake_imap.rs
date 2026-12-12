@@ -4,7 +4,7 @@
 //! each clone has its own selected folder.
 
 use crate::gmail::{FlagUpdate, Idle, IdleOutcome, ImapOps, SelectInfo, SpecialUse};
-use crate::store::MessageMeta;
+use crate::store::{Flags, MessageMeta};
 use crate::{CoreError, Result};
 use std::collections::{BTreeMap, HashMap};
 use std::ops::RangeInclusive;
@@ -53,6 +53,11 @@ struct Server {
     search_results: HashMap<String, Vec<u32>>,
     /// Time each fetch takes, like a real server.
     fetch_delay: Duration,
+    /// Write commands received, e.g. `MOVE All 7->Trash`.
+    write_calls: Vec<String>,
+    /// One injected failure per write command name (`MOVE`, `STORE_LABELS`,
+    /// `STORE_FLAGS`, `EXPUNGE`, `SEARCH_MSGID`).
+    command_failures: HashMap<String, CoreError>,
 }
 
 impl Server {
@@ -72,6 +77,16 @@ impl Server {
         f.uidnext = f.uidnext.max(meta.uid + 1);
         f.msgs.insert(meta.uid, meta);
         self.pending_change = true;
+    }
+
+    /// Records a write command, then applies the per-command and global
+    /// failure injection.
+    fn write_tick(&mut self, cmd: &str, call: String) -> Result<()> {
+        self.write_calls.push(call);
+        if let Some(e) = self.command_failures.remove(cmd) {
+            return Err(e);
+        }
+        self.tick()
     }
 
     fn tick(&mut self) -> Result<()> {
@@ -214,6 +229,19 @@ impl FakeImap {
         self.lock().fail_next = Some(e);
     }
 
+    /// The next `cmd` write command fails once with `e`. Names: `MOVE`,
+    /// `STORE_LABELS`, `STORE_FLAGS`, `EXPUNGE`, `SEARCH_MSGID`.
+    pub fn fail_command(&mut self, cmd: &str, e: CoreError) {
+        self.lock().command_failures.insert(cmd.into(), e);
+    }
+
+    /// Write commands received, in order: `MOVE All 7->Trash`,
+    /// `STORE_LABELS All +3 [\Inbox]`, `STORE_FLAGS All -3 SEEN`,
+    /// `EXPUNGE Trash 1`, `SEARCH_MSGID All 42`.
+    pub fn write_calls(&self) -> Vec<String> {
+        self.lock().write_calls.clone()
+    }
+
     pub fn set_uidvalidity(&mut self, v: u32) {
         self.lock()
             .folders
@@ -297,6 +325,7 @@ impl FakeImap {
         s.idle_calls.clear();
         s.select_calls.clear();
         s.search_raw_calls = 0;
+        s.write_calls.clear();
     }
 
     fn selected(&self) -> Result<SpecialUse> {
@@ -408,6 +437,130 @@ impl ImapOps for FakeImap {
         }
         s.raw.get(&uid).cloned().ok_or(CoreError::NotFound)
     }
+
+    async fn store_labels(&mut self, uids: &[u32], add: bool, labels: &[&str]) -> Result<Vec<u32>> {
+        let name = self.selected()?;
+        let mut s = self.lock();
+        let sign = if add { '+' } else { '-' };
+        s.write_tick(
+            "STORE_LABELS",
+            format!("STORE_LABELS {name:?} {sign}{} {labels:?}", uid_list(uids)),
+        )?;
+        let modseq = s.modseq + 1;
+        let f = s.folders.get_mut(&name).expect("known folder");
+        let mut answered = Vec::new();
+        for uid in uids {
+            if let Some(m) = f.msgs.get_mut(uid) {
+                for l in labels {
+                    m.labels.retain(|x| x != l);
+                    if add {
+                        m.labels.push((*l).to_owned());
+                    }
+                }
+                m.modseq = modseq;
+                answered.push(*uid);
+            }
+        }
+        answered.sort_unstable();
+        answered.dedup();
+        if !answered.is_empty() {
+            s.modseq = modseq;
+            s.pending_change = true;
+        }
+        Ok(answered)
+    }
+
+    async fn store_flags(&mut self, uids: &[u32], add: bool, flags: Flags) -> Result<Vec<u32>> {
+        let name = self.selected()?;
+        let mut s = self.lock();
+        let sign = if add { '+' } else { '-' };
+        s.write_tick(
+            "STORE_FLAGS",
+            format!("STORE_FLAGS {name:?} {sign}{} {flags:?}", uid_list(uids)),
+        )?;
+        let modseq = s.modseq + 1;
+        let f = s.folders.get_mut(&name).expect("known folder");
+        let mut answered = Vec::new();
+        for uid in uids {
+            if let Some(m) = f.msgs.get_mut(uid) {
+                m.flags.set(flags, add);
+                m.modseq = modseq;
+                answered.push(*uid);
+            }
+        }
+        answered.sort_unstable();
+        answered.dedup();
+        if !answered.is_empty() {
+            s.modseq = modseq;
+            s.pending_change = true;
+        }
+        Ok(answered)
+    }
+
+    async fn move_uids(&mut self, uids: &[u32], to: SpecialUse) -> Result<Vec<(u32, u32)>> {
+        let name = self.selected()?;
+        let mut s = self.lock();
+        s.write_tick("MOVE", format!("MOVE {name:?} {}->{to:?}", uid_list(uids)))?;
+        if name == to {
+            return Err(CoreError::Imap("cannot move into the same folder".into()));
+        }
+        let mut pairs = Vec::new();
+        for uid in uids {
+            let Some(mut m) = s
+                .folders
+                .get_mut(&name)
+                .expect("known folder")
+                .msgs
+                .remove(uid)
+            else {
+                continue;
+            };
+            m.uid = s.folders[&to].uidnext;
+            pairs.push((*uid, m.uid));
+            s.add_to(to, m);
+        }
+        drop(s);
+        self.changed();
+        Ok(pairs)
+    }
+
+    async fn expunge_uids(&mut self, uids: &[u32]) -> Result<()> {
+        let name = self.selected()?;
+        let mut s = self.lock();
+        s.write_tick("EXPUNGE", format!("EXPUNGE {name:?} {}", uid_list(uids)))?;
+        if !matches!(name, SpecialUse::Trash | SpecialUse::Junk) {
+            return Err(CoreError::Imap(format!(
+                "fake refuses to expunge in {name:?}"
+            )));
+        }
+        let f = s.folders.get_mut(&name).expect("known folder");
+        for uid in uids {
+            f.msgs.remove(uid);
+        }
+        s.modseq += 1;
+        s.pending_change = true;
+        drop(s);
+        self.changed();
+        Ok(())
+    }
+
+    async fn search_msgid(&mut self, gm_msgid: u64) -> Result<Option<u32>> {
+        let name = self.selected()?;
+        let mut s = self.lock();
+        s.write_tick("SEARCH_MSGID", format!("SEARCH_MSGID {name:?} {gm_msgid}"))?;
+        Ok(s.folders[&name]
+            .msgs
+            .values()
+            .find(|m| m.gm_msgid == gm_msgid)
+            .map(|m| m.uid))
+    }
+}
+
+fn uid_list(uids: &[u32]) -> String {
+    uids.iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 impl Idle for FakeImap {

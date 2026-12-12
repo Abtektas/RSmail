@@ -7,10 +7,13 @@
 use super::parse;
 use crate::auth::{TokenManager, xoauth2_payload};
 use crate::gmail::{FlagUpdate, Idle, IdleOutcome, ImapOps, SelectInfo, SpecialUse};
-use crate::store::MessageMeta;
+use crate::store::{Flags, MessageMeta};
 use crate::{CoreError, Result};
 use async_imap::extensions::idle::IdleResponse;
-use async_imap::imap_proto::{AttributeValue, MailboxDatum, NameAttribute, Response, Status};
+use async_imap::imap_proto::rfc4315::UidSetMember;
+use async_imap::imap_proto::{
+    AttributeValue, MailboxDatum, NameAttribute, Response, ResponseCode, Status,
+};
 use futures_util::TryStreamExt;
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
@@ -152,6 +155,8 @@ impl GmailSession {
                     status,
                     outcome,
                 } if *tag == id => {
+                    // The tagged OK can carry a response code (COPYUID).
+                    on(resp.parsed());
                     if matches!(status, Status::Ok) {
                         return Ok(());
                     }
@@ -177,6 +182,79 @@ impl GmailSession {
         uids.sort_unstable();
         uids.dedup();
         Ok(uids)
+    }
+}
+
+/// `3,4,5` for a UID set.
+fn uid_set(uids: &[u32]) -> String {
+    uids.iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// One label as an IMAP argument: system labels (`\Inbox`) as they are,
+/// everything else as a quoted string.
+fn label_arg(label: &str) -> Result<String> {
+    if label.is_empty() || !label.is_ascii() || label.contains(['\r', '\n']) {
+        return Err(CoreError::Imap("label must be non-empty ASCII".into()));
+    }
+    let system = label
+        .strip_prefix('\\')
+        .is_some_and(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_alphanumeric()));
+    if system {
+        Ok(label.to_owned())
+    } else {
+        Ok(format!(
+            "\"{}\"",
+            label.replace('\\', "\\\\").replace('"', "\\\"")
+        ))
+    }
+}
+
+fn flag_names(flags: Flags) -> Vec<&'static str> {
+    [
+        (Flags::SEEN, "\\Seen"),
+        (Flags::FLAGGED, "\\Flagged"),
+        (Flags::ANSWERED, "\\Answered"),
+        (Flags::DRAFT, "\\Draft"),
+    ]
+    .into_iter()
+    .filter(|(f, _)| flags.contains(*f))
+    .map(|(_, n)| n)
+    .collect()
+}
+
+fn expand(set: &[UidSetMember]) -> Vec<u32> {
+    set.iter()
+        .flat_map(|m| match m {
+            UidSetMember::Uid(u) => *u..=*u,
+            UidSetMember::UidRange(r) => r.clone(),
+        })
+        .collect()
+}
+
+impl GmailSession {
+    /// `UID STORE <uids> <op> <items>`; returns the UIDs of the FETCH answers.
+    async fn uid_store(&mut self, uids: &[u32], op: &str, items: &str) -> Result<Vec<u32>> {
+        if uids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let cmd = format!("UID STORE {} {op} ({items})", uid_set(uids));
+        let mut answered = Vec::new();
+        self.command("UID STORE", &cmd, |r| {
+            if let Response::Fetch(_, attrs) = r {
+                for a in attrs {
+                    if let AttributeValue::Uid(u) = a {
+                        answered.push(*u);
+                    }
+                }
+            }
+        })
+        .await?;
+        answered.sort_unstable();
+        answered.dedup();
+        Ok(answered)
     }
 }
 
@@ -278,6 +356,80 @@ impl ImapOps for GmailSession {
         )
         .await?;
         raw.ok_or(CoreError::NotFound)
+    }
+
+    async fn store_labels(&mut self, uids: &[u32], add: bool, labels: &[&str]) -> Result<Vec<u32>> {
+        let args = labels
+            .iter()
+            .map(|l| label_arg(l))
+            .collect::<Result<Vec<_>>>()?
+            .join(" ");
+        let op = if add { "+X-GM-LABELS" } else { "-X-GM-LABELS" };
+        self.uid_store(uids, op, &args).await
+    }
+
+    async fn store_flags(&mut self, uids: &[u32], add: bool, flags: Flags) -> Result<Vec<u32>> {
+        let op = if add { "+FLAGS" } else { "-FLAGS" };
+        self.uid_store(uids, op, &flag_names(flags).join(" ")).await
+    }
+
+    async fn move_uids(&mut self, uids: &[u32], to: SpecialUse) -> Result<Vec<(u32, u32)>> {
+        self.move_impl(uids, to).await
+    }
+
+    async fn expunge_uids(&mut self, uids: &[u32]) -> Result<()> {
+        if uids.is_empty() {
+            return Ok(());
+        }
+        self.uid_store(uids, "+FLAGS", "\\Deleted").await?;
+        self.command(
+            "UID EXPUNGE",
+            &format!("UID EXPUNGE {}", uid_set(uids)),
+            |_| {},
+        )
+        .await
+    }
+
+    async fn search_msgid(&mut self, gm_msgid: u64) -> Result<Option<u32>> {
+        let found = self
+            .uid_search(
+                "UID SEARCH X-GM-MSGID",
+                &format!("UID SEARCH X-GM-MSGID {gm_msgid}"),
+            )
+            .await?;
+        Ok(found.first().copied())
+    }
+}
+
+impl GmailSession {
+    async fn move_impl(&mut self, uids: &[u32], to: SpecialUse) -> Result<Vec<(u32, u32)>> {
+        if uids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let path = self
+            .folders
+            .get(&to)
+            .ok_or_else(|| CoreError::Imap(format!("no {} folder", to.attr())))?
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        let cmd = format!("UID MOVE {} \"{path}\"", uid_set(uids));
+        let mut pairs = Vec::new();
+        self.command("UID MOVE", &cmd, |r| {
+            let code = match r {
+                Response::Data { outcome, .. } | Response::Done { outcome, .. } => {
+                    outcome.code.as_ref()
+                }
+                _ => None,
+            };
+            if let Some(ResponseCode::CopyUid(_, from, to)) = code {
+                let (from, to) = (expand(from), expand(to));
+                if from.len() == to.len() {
+                    pairs.extend(from.into_iter().zip(to));
+                }
+            }
+        })
+        .await?;
+        Ok(pairs)
     }
 }
 

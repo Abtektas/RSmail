@@ -73,6 +73,34 @@ pub trait ImapOps {
     fn search_raw(&mut self, gmail_query: &str) -> impl Future<Output = Result<Vec<u32>>> + Send;
     /// The whole RFC 822 message (`BODY.PEEK[]`).
     fn fetch_raw(&mut self, uid: u32) -> impl Future<Output = Result<Vec<u8>>> + Send;
+    /// `UID STORE ±X-GM-LABELS`, without `.SILENT`. Returns the UIDs the
+    /// server answered for; a UID that is gone is simply absent.
+    fn store_labels(
+        &mut self,
+        uids: &[u32],
+        add: bool,
+        labels: &[&str],
+    ) -> impl Future<Output = Result<Vec<u32>>> + Send;
+    /// `UID STORE ±FLAGS`, without `.SILENT`. Returns the UIDs answered for.
+    fn store_flags(
+        &mut self,
+        uids: &[u32],
+        add: bool,
+        flags: Flags,
+    ) -> impl Future<Output = Result<Vec<u32>>> + Send;
+    /// `UID MOVE` to another folder. Returns `(old_uid, new_uid)` pairs from
+    /// `COPYUID`; empty if the server sent none.
+    fn move_uids(
+        &mut self,
+        uids: &[u32],
+        to: SpecialUse,
+    ) -> impl Future<Output = Result<Vec<(u32, u32)>>> + Send;
+    /// `UID STORE +FLAGS (\Deleted)` then `UID EXPUNGE`. Callers make sure
+    /// the selected folder is Trash or Junk: in All Mail this would be
+    /// irreversible.
+    fn expunge_uids(&mut self, uids: &[u32]) -> impl Future<Output = Result<()>> + Send;
+    /// `UID SEARCH X-GM-MSGID <id>` in the selected folder.
+    fn search_msgid(&mut self, gm_msgid: u64) -> impl Future<Output = Result<Option<u32>>> + Send;
 }
 
 /// Result of one IDLE round.
