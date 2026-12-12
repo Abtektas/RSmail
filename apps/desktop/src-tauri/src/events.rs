@@ -48,6 +48,8 @@ pub async fn forward(mut rx: broadcast::Receiver<CoreEvent>, mut emit: impl FnMu
             Ok(CoreEvent::NewMail(ids)) => emit(Outgoing::NewMail(ids)),
             Ok(CoreEvent::SyncStatus(h)) => emit(Outgoing::SyncStatus(h)),
             Ok(CoreEvent::AuthRequired) => emit(Outgoing::AuthRequired),
+            // The failed-action toast arrives with the desktop actions task.
+            Ok(CoreEvent::OpFailed { .. }) => {}
             Err(RecvError::Lagged(_)) => {
                 pending
                     .get_or_insert_with(|| (Instant::now() + WINDOW, Vec::new()))

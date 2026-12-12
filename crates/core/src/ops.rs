@@ -1,0 +1,423 @@
+//! Op runner: sends queued user actions to Gmail.
+//!
+//! Safety rule: an action only ever touches the messages the op names.
+//! A UID from the queue is trusted only while the folder's UIDVALIDITY is
+//! the one we synced; otherwise (and for UID 0, or a UID the server does
+//! not answer for) the message is found again by `X-GM-MSGID`.
+
+use crate::events::{CoreEvent, EventBus};
+use crate::gmail::{ImapOps, SpecialUse};
+use crate::store::{Flags, Op, OpKind, Prior, Store};
+use crate::{AccountId, AuthError, CoreError, FolderId, Result};
+use std::collections::HashMap;
+
+const INBOX: &str = "\\Inbox";
+const BACKOFF_MAX_SECS: i64 = 300;
+
+/// What one `drain` call did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DrainReport {
+    /// Ops that reached Gmail completely.
+    pub done: u32,
+    /// Ops that failed for good, in whole or in part.
+    pub failed: u32,
+    /// Threads whose rows the runner changed (reverts).
+    pub threads: Vec<u64>,
+}
+
+/// What a run of one op found out.
+#[derive(Default)]
+struct Outcome {
+    /// `(gm_msgid, folder, uid)` Gmail told us after a move.
+    uids: Vec<(u64, FolderId, u32)>,
+    /// Messages Gmail does not have (or we cannot place).
+    missing: Vec<Prior>,
+}
+
+/// Runs every due op in id order. `Err` only when the connection needs to
+/// be rebuilt or the sign-in is gone; the op stays queued then.
+pub async fn drain(
+    imap: &mut impl ImapOps,
+    store: &mut Store,
+    acct: AccountId,
+    bus: &EventBus,
+    now: i64,
+) -> Result<DrainReport> {
+    let mut report = DrainReport::default();
+    for due in store.due_ops_lenient(acct, now)? {
+        let op = match due {
+            Ok(op) => op,
+            Err((id, reason)) => {
+                if store.start_op(id)? {
+                    store.fail_op_row(id, &reason)?;
+                    report.failed += 1;
+                }
+                continue;
+            }
+        };
+        if !store.start_op(op.id)? {
+            continue;
+        }
+        match run_op(imap, store, acct, &op).await {
+            Ok(out) => settle(store, acct, bus, &op, out, &mut report)?,
+            Err(e) => match classify(&e) {
+                Class::Permanent => {
+                    let threads = store.revert_messages(acct, &op.messages)?;
+                    store.fail_op_row(op.id, &e.to_string())?;
+                    report.failed += 1;
+                    report.threads.extend(&threads);
+                    announce_failure(store, acct, bus, &op, &threads);
+                }
+                Class::Transient => {
+                    requeue(store, &op, &e, now)?;
+                    break;
+                }
+                Class::Reconnect => {
+                    requeue(store, &op, &e, now)?;
+                    return Err(e);
+                }
+                Class::Fatal => {
+                    // Not the op's fault: let it run again after restart.
+                    store.requeue_running(acct)?;
+                    return Err(e);
+                }
+            },
+        }
+    }
+    report.threads.sort_unstable();
+    report.threads.dedup();
+    Ok(report)
+}
+
+enum Class {
+    /// Gmail will never do this: revert and give up.
+    Permanent,
+    /// Try again later, stop for now.
+    Transient,
+    /// Try again later and tell the caller to reconnect.
+    Reconnect,
+    /// Local or auth failure: the caller deals with it.
+    Fatal,
+}
+
+fn classify(e: &CoreError) -> Class {
+    match e {
+        CoreError::Rejected(_) | CoreError::NotFound | CoreError::Refused(_) => Class::Permanent,
+        CoreError::Io(_) | CoreError::Imap(_) | CoreError::Auth(AuthError::Network(_)) => {
+            Class::Reconnect
+        }
+        CoreError::Auth(_) | CoreError::Db(_) => Class::Fatal,
+        _ => Class::Transient,
+    }
+}
+
+fn requeue(store: &mut Store, op: &Op, e: &CoreError, now: i64) -> Result<()> {
+    let delay = 1i64 << (op.attempts + 1).min(9);
+    store.retry_op(op.id, &e.to_string(), now + delay.min(BACKOFF_MAX_SECS))
+}
+
+/// Records what a finished run did to the queue and the store.
+fn settle(
+    store: &mut Store,
+    acct: AccountId,
+    bus: &EventBus,
+    op: &Op,
+    out: Outcome,
+    report: &mut DrainReport,
+) -> Result<()> {
+    if out.missing.is_empty() {
+        store.finish_op_with_uids(acct, op.id, &out.uids)?;
+        report.done += 1;
+        return Ok(());
+    }
+    for (msgid, folder, uid) in &out.uids {
+        store.set_uid(acct, *msgid, *folder, *uid)?;
+    }
+    let threads = store.revert_messages(acct, &out.missing)?;
+    store.fail_op_row(op.id, "message not found in Gmail")?;
+    report.failed += 1;
+    report.threads.extend(&threads);
+    announce_failure(store, acct, bus, op, &threads);
+    Ok(())
+}
+
+fn announce_failure(store: &Store, acct: AccountId, bus: &EventBus, op: &Op, threads: &[u64]) {
+    let subject = store
+        .thread_messages(acct, op.thrid)
+        .ok()
+        .and_then(|m| m.into_iter().next())
+        .map(|m| m.subject)
+        .unwrap_or_default();
+    if !threads.is_empty() {
+        bus.emit(CoreEvent::ThreadsChanged(threads.to_vec()));
+    }
+    bus.emit(CoreEvent::OpFailed {
+        thrid: op.thrid,
+        kind: kind_name(op.kind).to_string(),
+        subject,
+    });
+}
+
+fn kind_name(kind: OpKind) -> &'static str {
+    match kind {
+        OpKind::Archive => "archive",
+        OpKind::Unarchive => "unarchive",
+        OpKind::Trash => "trash",
+        OpKind::Restore => "restore",
+        OpKind::Spam => "spam",
+        OpKind::NotSpam => "not_spam",
+        OpKind::DeleteForever => "delete_forever",
+        OpKind::SetSeen(true) => "seen",
+        OpKind::SetSeen(false) => "unseen",
+    }
+}
+
+/// Where a moving kind sends its messages.
+fn destination(kind: OpKind) -> Option<SpecialUse> {
+    match kind {
+        OpKind::Trash => Some(SpecialUse::Trash),
+        OpKind::Spam => Some(SpecialUse::Junk),
+        OpKind::Restore | OpKind::NotSpam => Some(SpecialUse::All),
+        _ => None,
+    }
+}
+
+/// Whether the message must carry `\Inbox` after this op. Exact ops (from
+/// Undo) follow the message's own target; others add it to all.
+fn wants_inbox(op: &Op, p: &Prior) -> bool {
+    if !op.exact {
+        return true;
+    }
+    match op.targets.iter().find(|t| t.gm_msgid == p.gm_msgid) {
+        Some(t) => t.labels.iter().any(|l| l == INBOX),
+        None => true,
+    }
+}
+
+async fn run_op(
+    imap: &mut impl ImapOps,
+    store: &Store,
+    acct: AccountId,
+    op: &Op,
+) -> Result<Outcome> {
+    let mut out = Outcome::default();
+    // Group by the folder the message is in on the server (its prior).
+    let mut groups: Vec<(SpecialUse, FolderId, Vec<&Prior>)> = Vec::new();
+    for p in &op.messages {
+        let su = store
+            .folder_special_use(p.folder)?
+            .and_then(|a| SpecialUse::from_attr(&a));
+        let Some(su) = su else {
+            out.missing.push(p.clone());
+            continue;
+        };
+        match groups.iter_mut().find(|g| g.1 == p.folder) {
+            Some(g) => g.2.push(p),
+            None => groups.push((su, p.folder, vec![p])),
+        }
+    }
+    if op.kind == OpKind::DeleteForever
+        && groups
+            .iter()
+            .any(|g| !matches!(g.0, SpecialUse::Trash | SpecialUse::Junk))
+    {
+        return Err(CoreError::Refused(
+            "delete forever only in Trash or Spam".into(),
+        ));
+    }
+    for (src, folder, msgs) in groups {
+        let info = imap.select(src).await?;
+        let st = store.folder_state(folder)?;
+        let trusted = st.uidvalidity != 0 && st.uidvalidity == info.uidvalidity;
+        let group = Group { src, msgs, trusted };
+        match op.kind {
+            OpKind::Archive | OpKind::Unarchive | OpKind::SetSeen(_) => {
+                run_store(imap, op, &group, &mut out).await?
+            }
+            OpKind::DeleteForever => run_delete(imap, &group).await?,
+            _ => run_move(imap, store, acct, op, &group, &mut out).await?,
+        }
+    }
+    Ok(out)
+}
+
+struct Group<'a> {
+    src: SpecialUse,
+    msgs: Vec<&'a Prior>,
+    trusted: bool,
+}
+
+impl Group<'_> {
+    /// The queue's UID, if it can be trusted.
+    fn known_uid(&self, p: &Prior) -> Option<u32> {
+        (self.trusted && p.uid > 0).then_some(p.uid)
+    }
+}
+
+/// Label or flag change in the selected folder.
+async fn store_step(imap: &mut impl ImapOps, kind: OpKind, uids: &[u32]) -> Result<Vec<u32>> {
+    match kind {
+        OpKind::Archive => imap.store_labels(uids, false, &[INBOX]).await,
+        OpKind::Unarchive => imap.store_labels(uids, true, &[INBOX]).await,
+        OpKind::SetSeen(seen) => imap.store_flags(uids, seen, Flags::SEEN).await,
+        _ => Ok(Vec::new()),
+    }
+}
+
+async fn run_store(
+    imap: &mut impl ImapOps,
+    op: &Op,
+    g: &Group<'_>,
+    out: &mut Outcome,
+) -> Result<()> {
+    let msgs: Vec<&Prior> = g
+        .msgs
+        .iter()
+        .copied()
+        .filter(|p| op.kind != OpKind::Unarchive || wants_inbox(op, p))
+        .collect();
+    let known: Vec<(&Prior, u32)> = msgs
+        .iter()
+        .filter_map(|p| g.known_uid(p).map(|u| (*p, u)))
+        .collect();
+    let mut answered = Vec::new();
+    if !known.is_empty() {
+        let uids: Vec<u32> = known.iter().map(|k| k.1).collect();
+        answered = store_step(imap, op.kind, &uids).await?;
+    }
+    // The rest: find them by message id, then act on what was found.
+    let mut found: Vec<(&Prior, u32)> = Vec::new();
+    for p in msgs {
+        if known
+            .iter()
+            .any(|k| k.0.gm_msgid == p.gm_msgid && answered.contains(&k.1))
+        {
+            continue;
+        }
+        match imap.search_msgid(p.gm_msgid).await? {
+            Some(uid) => found.push((p, uid)),
+            None => out.missing.push(p.clone()),
+        }
+    }
+    if !found.is_empty() {
+        let uids: Vec<u32> = found.iter().map(|f| f.1).collect();
+        let answered = store_step(imap, op.kind, &uids).await?;
+        for (p, uid) in found {
+            if !answered.contains(&uid) {
+                out.missing.push(p.clone());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Delete forever: a message Gmail no longer has is already gone.
+async fn run_delete(imap: &mut impl ImapOps, g: &Group<'_>) -> Result<()> {
+    if !matches!(g.src, SpecialUse::Trash | SpecialUse::Junk) {
+        return Err(CoreError::Refused(
+            "delete forever only in Trash or Spam".into(),
+        ));
+    }
+    let mut uids = Vec::new();
+    for p in &g.msgs {
+        match g.known_uid(p) {
+            Some(u) => uids.push(u),
+            None => uids.extend(imap.search_msgid(p.gm_msgid).await?),
+        }
+    }
+    if !uids.is_empty() {
+        imap.expunge_uids(&uids).await?;
+    }
+    Ok(())
+}
+
+async fn run_move(
+    imap: &mut impl ImapOps,
+    store: &Store,
+    acct: AccountId,
+    op: &Op,
+    g: &Group<'_>,
+    out: &mut Outcome,
+) -> Result<()> {
+    let Some(dest) = destination(op.kind) else {
+        return Ok(());
+    };
+    if dest == g.src {
+        return Ok(());
+    }
+    // New UID in the destination per message, if known; `None` = look up.
+    let mut arrived: Vec<(&Prior, Option<u32>)> = Vec::new();
+    let mut to_move: Vec<(&Prior, u32)> = Vec::new();
+    let mut gone_from_src: Vec<&Prior> = Vec::new();
+
+    let known: Vec<(&Prior, u32)> = g
+        .msgs
+        .iter()
+        .filter_map(|p| g.known_uid(p).map(|u| (*p, u)))
+        .collect();
+    let mut pairs: HashMap<u32, u32> = HashMap::new();
+    if !known.is_empty() {
+        let uids: Vec<u32> = known.iter().map(|k| k.1).collect();
+        pairs.extend(imap.move_uids(&uids, dest).await?);
+    }
+    for p in &g.msgs {
+        if let Some(new) = g.known_uid(p).and_then(|u| pairs.get(&u)) {
+            arrived.push((p, Some(*new)));
+            continue;
+        }
+        match imap.search_msgid(p.gm_msgid).await? {
+            Some(uid) => to_move.push((p, uid)),
+            None => gone_from_src.push(p),
+        }
+    }
+    if !to_move.is_empty() {
+        let uids: Vec<u32> = to_move.iter().map(|m| m.1).collect();
+        let pairs: HashMap<u32, u32> = imap.move_uids(&uids, dest).await?.into_iter().collect();
+        for (p, uid) in to_move {
+            arrived.push((p, pairs.get(&uid).copied()));
+        }
+    }
+    // Not in the source: maybe already in the destination.
+    arrived.extend(gone_from_src.into_iter().map(|p| (p, None)));
+
+    let needs_label = matches!(op.kind, OpKind::Restore | OpKind::NotSpam);
+    if arrived.iter().any(|a| a.1.is_none()) || (needs_label && !arrived.is_empty()) {
+        imap.select(dest).await?;
+        for a in &mut arrived {
+            if a.1.is_none() {
+                a.1 = imap.search_msgid(a.0.gm_msgid).await?;
+            }
+        }
+    }
+    let (arrived, lost): (Vec<_>, Vec<_>) = arrived.into_iter().partition(|a| a.1.is_some());
+    out.missing.extend(lost.into_iter().map(|a| a.0.clone()));
+    let arrived: Vec<(&Prior, u32)> = arrived
+        .into_iter()
+        .filter_map(|a| Some((a.0, a.1?)))
+        .collect();
+
+    if needs_label {
+        let want: Vec<(&Prior, u32)> = arrived
+            .iter()
+            .copied()
+            .filter(|(p, _)| wants_inbox(op, p))
+            .collect();
+        if !want.is_empty() {
+            let uids: Vec<u32> = want.iter().map(|w| w.1).collect();
+            let answered = imap.store_labels(&uids, true, &[INBOX]).await?;
+            for (p, uid) in want {
+                if !answered.contains(&uid) {
+                    out.missing.push(p.clone());
+                }
+            }
+        }
+    }
+    if let Some(dest_folder) = store.folder_id(acct, dest.attr())? {
+        out.uids.extend(
+            arrived
+                .iter()
+                .map(|(p, uid)| (p.gm_msgid, dest_folder, *uid)),
+        );
+    }
+    Ok(())
+}

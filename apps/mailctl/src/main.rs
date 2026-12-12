@@ -235,6 +235,9 @@ async fn sync(svc: &MailService<rsmail_core::gmail::GmailSession>, once: bool) -
                     }
                 }
                 Ok(CoreEvent::AuthRequired) => println!("Sign-in expired. Run: mailctl login ..."),
+                Ok(CoreEvent::OpFailed { kind, subject, .. }) => {
+                    println!("Action failed ({kind}): {subject}")
+                }
                 Ok(CoreEvent::ThreadsChanged(_)) | Err(_) => {}
             },
         }

@@ -33,6 +33,9 @@ pub enum CoreError {
     /// The server asked us to slow down (bandwidth or rate limit).
     #[error("throttled by server")]
     Throttled,
+    /// The server answered a command with a tagged `NO`: it will not do it.
+    #[error("rejected by server: {0}")]
+    Rejected(String),
     #[error("not found")]
     NotFound,
     /// A request the reader will not make: a private address, a non-image,

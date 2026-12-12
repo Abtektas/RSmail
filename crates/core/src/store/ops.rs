@@ -169,8 +169,23 @@ impl Store {
 }
 
 impl Store {
-    /// Queued ops whose retry time has come, oldest first.
+    /// Queued ops whose retry time has come, oldest first. Fails as a
+    /// whole if one payload cannot be read; the runner uses
+    /// [`Store::due_ops_lenient`] instead.
     pub fn due_ops(&self, acct: AccountId, now: i64) -> Result<Vec<Op>> {
+        self.due_ops_lenient(acct, now)?
+            .into_iter()
+            .map(|r| r.map_err(|(_, e)| CoreError::Parse(e)))
+            .collect()
+    }
+
+    /// Like [`Store::due_ops`], but a row whose kind or payload cannot be
+    /// read comes back as `Err((id, reason))` and the others still load.
+    pub fn due_ops_lenient(
+        &self,
+        acct: AccountId,
+        now: i64,
+    ) -> Result<Vec<std::result::Result<Op, (OpId, String)>>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT id, kind, payload, attempts FROM ops
              WHERE account_id = ?1 AND state = 'queued'
@@ -188,17 +203,21 @@ impl Store {
         let mut ops = Vec::new();
         for row in rows {
             let (id, kind, payload, attempts) = row?;
-            let p: Payload = serde_json::from_str(&payload)
-                .map_err(|e| CoreError::Parse(format!("op {id} payload: {e}")))?;
-            ops.push(Op {
-                id,
-                kind: OpKind::parse(&kind)?,
-                thrid: p.thrid,
-                messages: p.messages,
-                attempts,
-                exact: p.exact,
-                targets: p.targets,
-            });
+            let parsed = serde_json::from_str::<Payload>(&payload)
+                .map_err(|e| format!("op {id} payload: {e}"))
+                .and_then(|p| {
+                    let kind = OpKind::parse(&kind).map_err(|e| format!("op {id}: {e}"))?;
+                    Ok(Op {
+                        id,
+                        kind,
+                        thrid: p.thrid,
+                        messages: p.messages,
+                        attempts,
+                        exact: p.exact,
+                        targets: p.targets,
+                    })
+                });
+            ops.push(parsed.map_err(|e| (id, e)));
         }
         Ok(ops)
     }
@@ -215,6 +234,28 @@ impl Store {
     /// The op reached Gmail: forget it.
     pub fn finish_op(&mut self, id: OpId) -> Result<()> {
         self.conn.execute("DELETE FROM ops WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// The op reached Gmail: record the UIDs it learned and forget the op,
+    /// in one transaction. `uids` are `(gm_msgid, folder, uid)`; a row that
+    /// is no longer in that folder is left alone, like [`Store::set_uid`].
+    pub fn finish_op_with_uids(
+        &mut self,
+        acct: AccountId,
+        id: OpId,
+        uids: &[(u64, FolderId, u32)],
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for (msgid, folder, uid) in uids {
+            tx.execute(
+                "UPDATE messages SET uid = ?4
+                 WHERE account_id = ?1 AND gm_msgid = ?2 AND folder_id = ?3",
+                params![acct, *msgid as i64, folder, uid],
+            )?;
+        }
+        tx.execute("DELETE FROM ops WHERE id = ?1", [id])?;
+        tx.commit()?;
         Ok(())
     }
 

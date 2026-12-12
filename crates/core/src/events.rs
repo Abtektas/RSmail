@@ -23,6 +23,12 @@ pub enum CoreEvent {
     SyncStatus(SyncHealth),
     /// The sign-in was revoked or expired; sync waits for a new sign-in.
     AuthRequired,
+    /// A queued action failed for good; its messages were put back.
+    OpFailed {
+        thrid: u64,
+        kind: String,
+        subject: String,
+    },
 }
 
 /// Broadcast channel for [`CoreEvent`]s. A slow receiver misses old events

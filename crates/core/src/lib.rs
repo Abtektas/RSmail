@@ -8,6 +8,7 @@ pub mod events;
 pub mod gmail;
 pub mod lock;
 pub mod mime;
+pub mod ops;
 pub mod remote;
 pub mod render;
 pub mod search;

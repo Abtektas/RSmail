@@ -164,6 +164,9 @@ impl GmailSession {
                     if info.contains("THROTTLED") || info.contains("OVERQUOTA") {
                         return Err(CoreError::Throttled);
                     }
+                    if matches!(status, Status::No) {
+                        return Err(CoreError::Rejected(format!("{verb}: {info}")));
+                    }
                     return Err(CoreError::Imap(format!("{verb} failed: {status:?} {info}")));
                 }
                 other => on(other),
