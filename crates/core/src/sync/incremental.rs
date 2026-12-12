@@ -109,6 +109,7 @@ pub async fn shallow(
         imap.select(folder).await?;
         report.absorb_removed(remove_missing(imap, store, acct, id).await?);
     }
+    report.merge(resolve_unmapped(imap, store, acct).await?);
     report.finish(store, acct)
 }
 
@@ -169,7 +170,8 @@ async fn apply_changes(
     Ok(changed)
 }
 
-/// Deletes local rows whose UID the server no longer has.
+/// Deletes local rows whose UID the server no longer has. Rows at UID 0
+/// have no UID to compare: [`resolve_unmapped`] deals with them.
 async fn remove_missing(
     imap: &mut impl ImapOps,
     store: &mut Store,
@@ -180,7 +182,60 @@ async fn remove_missing(
     let gone: Vec<u32> = store
         .folder_uids(id)?
         .into_iter()
-        .filter(|uid| remote.binary_search(uid).is_err())
+        .filter(|uid| *uid != 0 && remote.binary_search(uid).is_err())
         .collect();
     store.remove_uids(acct, id, &gone)
+}
+
+/// Finds rows left at UID 0 with no pending op (see
+/// [`Store::unmapped_rows`]) by `X-GM-MSGID` in the synced folders and
+/// stores them where Gmail has them now, with their real UID. A row Gmail
+/// has in no synced folder is removed.
+async fn resolve_unmapped(
+    imap: &mut impl ImapOps,
+    store: &mut Store,
+    acct: AccountId,
+) -> Result<SyncReport> {
+    let mut report = SyncReport::default();
+    let mut left: Vec<u64> = store
+        .unmapped_rows(acct)?
+        .into_iter()
+        .map(|(msgid, _)| msgid)
+        .collect();
+    if left.is_empty() {
+        return Ok(report);
+    }
+    // A message is in exactly one of the synced folders.
+    for folder in SpecialUse::SYNCED {
+        if left.is_empty() {
+            break;
+        }
+        let id = store.ensure_special_folder(acct, folder.attr())?;
+        if store.folder_state(id)?.uidvalidity == 0 {
+            continue;
+        }
+        imap.select(folder).await?;
+        let mut still = Vec::new();
+        for msgid in left {
+            let Some(uid) = imap.search_msgid(msgid).await? else {
+                still.push(msgid);
+                continue;
+            };
+            let metas: Vec<_> = imap
+                .fetch_meta(uid..=uid)
+                .await?
+                .into_iter()
+                .filter(|m| m.gm_msgid == msgid)
+                .collect();
+            if metas.is_empty() {
+                still.push(msgid);
+                continue;
+            }
+            store.upsert_messages(acct, id, &metas)?;
+            report.changed.push(msgid);
+        }
+        left = still;
+    }
+    report.absorb_removed(store.remove_unmapped_msgids(acct, &left)?);
+    Ok(report)
 }

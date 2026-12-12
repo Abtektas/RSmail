@@ -334,6 +334,62 @@ impl Store {
         Ok(())
     }
 
+    /// Rows at UID 0 with no pending op, in folders whose initial sync is
+    /// done, as `(gm_msgid, folder)`: a UIDVALIDITY reset or a revert left
+    /// them without a UID. Rows of a folder still being re-fetched wait
+    /// for that re-fetch.
+    pub fn unmapped_rows(&self, acct: AccountId) -> Result<Vec<(u64, FolderId)>> {
+        let pending = ops::pending_in(&self.conn, acct)?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT m.gm_msgid, m.folder_id FROM messages m JOIN folders f ON f.id = m.folder_id
+             WHERE m.account_id = ?1 AND m.uid = 0 AND f.synced_min_uid = 1
+             ORDER BY m.id",
+        )?;
+        let rows = stmt
+            .query_map([acct], |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?)))?
+            .collect::<std::result::Result<Vec<(u64, FolderId)>, _>>()?;
+        Ok(rows
+            .into_iter()
+            .filter(|(msgid, _)| !pending.contains(msgid))
+            .collect())
+    }
+
+    /// Deletes the rows of `gm_msgids` that are still at UID 0 and have no
+    /// pending op (Gmail has them nowhere). Returns `(gm_msgid, gm_thrid)`.
+    pub fn remove_unmapped_msgids(
+        &mut self,
+        acct: AccountId,
+        gm_msgids: &[u64],
+    ) -> Result<Vec<(u64, u64)>> {
+        let tx = self.conn.transaction()?;
+        let pending = ops::pending_in(&tx, acct)?;
+        let mut touched = BTreeSet::new();
+        let mut removed = Vec::new();
+        for msgid in gm_msgids {
+            if pending.contains(msgid) {
+                continue;
+            }
+            let row: Option<(i64, i64)> = tx
+                .query_row(
+                    "SELECT id, gm_thrid FROM messages
+                     WHERE account_id = ?1 AND gm_msgid = ?2 AND uid = 0",
+                    params![acct, *msgid as i64],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((id, thrid)) = row {
+                delete_message_row(&tx, id)?;
+                removed.push((*msgid, thrid as u64));
+                touched.insert(thrid);
+            }
+        }
+        for thrid in touched {
+            threads::refresh(&tx, acct, thrid)?;
+        }
+        tx.commit()?;
+        Ok(removed)
+    }
+
     /// Deletes rows of `folder` that a full re-fetch did not map again.
     pub fn remove_unmapped(
         &mut self,

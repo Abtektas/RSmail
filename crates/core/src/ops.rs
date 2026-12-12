@@ -63,8 +63,20 @@ pub async fn drain(
             Ok(out) => settle(store, acct, bus, &op, out, &mut report)?,
             Err(e) => match classify(&e) {
                 Class::Permanent => {
-                    let threads = store.revert_messages(acct, &op.messages)?;
+                    let mut threads = store.revert_messages(acct, &op.messages)?;
                     store.fail_op_row(op.id, &e.to_string())?;
+                    if op.kind == OpKind::DeleteForever {
+                        // Its rows are gone locally and cannot be reverted:
+                        // fetch what Gmail still has back in.
+                        match restore_deleted(imap, store, acct, &op.messages).await {
+                            Ok(t) => threads.extend(t),
+                            Err(e) if matches!(classify(&e), Class::Fatal) => return Err(e),
+                            // The op stays failed either way.
+                            Err(_) => {}
+                        }
+                        threads.sort_unstable();
+                        threads.dedup();
+                    }
                     report.failed += 1;
                     report.threads.extend(&threads);
                     announce_failure(store, acct, bus, &op, &threads);
@@ -157,6 +169,43 @@ fn announce_failure(store: &Store, acct: AccountId, bus: &EventBus, op: &Op, thr
         kind: kind_name(op.kind).to_string(),
         subject,
     });
+}
+
+/// Fetches the headers of messages a failed delete forever removed from
+/// the store and stores them again where Gmail has them (their prior
+/// folder). Returns the touched threads. Call after the op left the
+/// pending states, or the store skips the rows.
+async fn restore_deleted(
+    imap: &mut impl ImapOps,
+    store: &mut Store,
+    acct: AccountId,
+    priors: &[Prior],
+) -> Result<Vec<u64>> {
+    let mut threads = Vec::new();
+    for p in priors {
+        if store.message_location(acct, p.gm_msgid)?.is_some() {
+            continue;
+        }
+        let Some(su) = store
+            .folder_special_use(p.folder)?
+            .and_then(|a| SpecialUse::from_attr(&a))
+        else {
+            continue;
+        };
+        imap.select(su).await?;
+        let Some(uid) = imap.search_msgid(p.gm_msgid).await? else {
+            continue;
+        };
+        let metas: Vec<_> = imap
+            .fetch_meta(uid..=uid)
+            .await?
+            .into_iter()
+            .filter(|m| m.gm_msgid == p.gm_msgid)
+            .collect();
+        store.upsert_messages(acct, p.folder, &metas)?;
+        threads.extend(metas.iter().map(|m| m.gm_thrid));
+    }
+    Ok(threads)
 }
 
 fn kind_name(kind: OpKind) -> &'static str {

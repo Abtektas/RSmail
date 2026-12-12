@@ -577,3 +577,24 @@ async fn prior_without_uidvalidity_is_never_trusted() {
             .contains(&inbox)
     );
 }
+
+#[tokio::test]
+async fn failed_delete_forever_restores_row() {
+    let (mut f, mut imap, bus) = setup(&[]).await;
+    in_trash(&mut f, &mut imap, &[(5, 7)]);
+    f.store
+        .apply_action(f.acct, 7, Scope::Trash, Action::DeleteForever)
+        .unwrap();
+    assert_eq!(f.store.message_location(f.acct, 5).unwrap(), None);
+    imap.fail_command("EXPUNGE", CoreError::Rejected("no".into()));
+    let r = drain(&mut imap, &mut f.store, f.acct, &bus, 0)
+        .await
+        .unwrap();
+    assert_eq!((r.done, r.failed), (0, 1));
+    assert_eq!(r.threads, vec![7]);
+    assert_eq!(
+        f.store.message_location(f.acct, 5).unwrap(),
+        Some((trash_id(&f), 1))
+    );
+    assert_eq!(f.store.thread_messages(f.acct, 7).unwrap().len(), 1);
+}

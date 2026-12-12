@@ -290,3 +290,101 @@ async fn after_done_server_state_wins() {
     assert!(r.changed.contains(&3));
     assert!(local_labels(&f, 3).contains(&"\\Inbox".to_string()));
 }
+
+fn trash_id(f: &Fixture) -> i64 {
+    f.store.folder_id(f.acct, "\\Trash").unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn uid0_row_not_deleted_by_remove_missing() {
+    // Msg 2 lost its UID locally (a reset or a revert) and has no op.
+    let (mut f, mut imap) = synced(3).await;
+    let mut m = meta(2, 2, 2, Flags::empty(), &["\\Inbox"]);
+    m.uid = 0;
+    f.store.upsert_messages(f.acct, f.all_mail, &[m]).unwrap();
+    let r = incremental::reconcile(&mut imap, &mut f.store, f.acct)
+        .await
+        .unwrap();
+    assert!(r.removed.is_empty(), "{r:?}");
+    assert_eq!(
+        f.store.message_location(f.acct, 2).unwrap(),
+        Some((f.all_mail, 0))
+    );
+    // The next pass finds it again by message id.
+    incremental::shallow(&mut imap, &mut f.store, f.acct)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.store.message_location(f.acct, 2).unwrap(),
+        Some((f.all_mail, 2))
+    );
+}
+
+#[tokio::test]
+async fn uid0_row_gone_from_gmail_is_removed() {
+    let (mut f, mut imap) = synced(3).await;
+    let mut m = meta(2, 2, 2, Flags::empty(), &["\\Inbox"]);
+    m.uid = 0;
+    f.store.upsert_messages(f.acct, f.all_mail, &[m]).unwrap();
+    imap.expunge(2);
+    let r = incremental::shallow(&mut imap, &mut f.store, f.acct)
+        .await
+        .unwrap();
+    assert_eq!(r.removed, vec![2]);
+    assert_eq!(f.store.message_location(f.acct, 2).unwrap(), None);
+}
+
+#[tokio::test]
+async fn pending_trash_upsert_then_drain_one_row_real_uid() {
+    let (mut f, mut imap) = synced(3).await;
+    let bus = EventBus::new();
+    f.store
+        .apply_action(f.acct, 2, Scope::Mail, Action::Trash)
+        .unwrap();
+    // The server copy is already in Trash when the shallow pass runs.
+    imap.move_to(2, SpecialUse::Trash);
+    incremental::shallow(&mut imap, &mut f.store, f.acct)
+        .await
+        .unwrap();
+    let r = ops::drain(&mut imap, &mut f.store, f.acct, &bus, 0)
+        .await
+        .unwrap();
+    assert_eq!((r.done, r.failed), (1, 0));
+    assert_eq!(f.store.thread_messages(f.acct, 2).unwrap().len(), 1);
+    assert_eq!(
+        f.store.message_location(f.acct, 2).unwrap(),
+        Some((trash_id(&f), 1))
+    );
+}
+
+#[tokio::test]
+async fn trash_then_unread_in_trash_then_undo_ends_in_all_mail() {
+    let (mut f, mut imap) = synced(3).await;
+    let bus = EventBus::new();
+    f.store
+        .apply_action(f.acct, 2, Scope::Mail, Action::MarkRead)
+        .unwrap();
+    ops::drain(&mut imap, &mut f.store, f.acct, &bus, 0)
+        .await
+        .unwrap();
+    let trash = f
+        .store
+        .apply_action(f.acct, 2, Scope::Mail, Action::Trash)
+        .unwrap();
+    f.store
+        .apply_action(f.acct, 2, Scope::Trash, Action::MarkUnread)
+        .unwrap();
+    f.store.undo(f.acct, &trash.ops).unwrap();
+    // Mark unread finds nothing in Gmail's Trash and reverts to its prior:
+    // Trash, UID 0.
+    ops::drain(&mut imap, &mut f.store, f.acct, &bus, 0)
+        .await
+        .unwrap();
+    incremental::shallow(&mut imap, &mut f.store, f.acct)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.store.message_location(f.acct, 2).unwrap(),
+        Some((f.all_mail, 2))
+    );
+}
