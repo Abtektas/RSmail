@@ -433,6 +433,15 @@ impl ImapOps for GmailSession {
 }
 
 impl GmailSession {
+    /// Appends a raw RFC 5322 message to the Inbox. Used by the live tests to
+    /// put their own test mail in the account; nothing is sent to anyone.
+    pub async fn append_to_inbox(&mut self, raw: &[u8]) -> Result<()> {
+        self.conn()?
+            .append("INBOX", None, None, raw)
+            .await
+            .map_err(imap_err)
+    }
+
     async fn move_impl(&mut self, uids: &[u32], to: SpecialUse) -> Result<Vec<(u32, u32)>> {
         if uids.is_empty() {
             return Ok(Vec::new());

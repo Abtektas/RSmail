@@ -102,13 +102,10 @@ const TEST_SUBJECT: &str = "RSmail F2 live test";
 /// if it is elsewhere and makes sure it is in the Inbox. Returns its
 /// `X-GM-MSGID` and its All Mail UID, with All Mail selected.
 async fn test_mail_home(imap: &mut GmailSession) -> (u64, u32) {
-    let query = format!("subject:\"{TEST_SUBJECT}\"");
-    let mut hits = Vec::new();
-    for folder in SpecialUse::SYNCED {
-        imap.select(folder).await.unwrap();
-        for uid in imap.search_raw(&query).await.unwrap() {
-            hits.push((folder, uid));
-        }
+    let mut hits = find_test_mail(imap).await;
+    if hits.is_empty() {
+        seed_test_mail(imap).await;
+        hits = find_test_mail(imap).await;
     }
     assert_eq!(
         hits.len(),
@@ -134,6 +131,53 @@ async fn test_mail_home(imap: &mut GmailSession) -> (u64, u32) {
         imap.store_labels(&[uid], true, &["\\Inbox"]).await.unwrap();
     }
     (msgid, uid)
+}
+
+/// Every copy of the test mail in the synced folders, as (folder, UID).
+async fn find_test_mail(imap: &mut GmailSession) -> Vec<(SpecialUse, u32)> {
+    let query = format!("subject:\"{TEST_SUBJECT}\"");
+    let mut hits = Vec::new();
+    for folder in SpecialUse::SYNCED {
+        imap.select(folder).await.unwrap();
+        for uid in imap.search_raw(&query).await.unwrap() {
+            hits.push((folder, uid));
+        }
+    }
+    hits
+}
+
+/// Puts the test mail in the Inbox with IMAP APPEND (nothing is sent) and
+/// gives it the user label `RSmail-test`, so the label checks have one.
+async fn seed_test_mail(imap: &mut GmailSession) {
+    let email = std::env::var("MAILCLIENT_EMAIL").unwrap();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let raw = format!(
+        "From: {email}\r\nTo: {email}\r\nSubject: {TEST_SUBJECT}\r\n\
+         Message-ID: <rsmail-f2-live-{}@rsmail.test>\r\n\
+         Content-Type: text/plain; charset=utf-8\r\n\r\n\
+         Test mail for the RSmail F2 live tests. Safe to delete.\r\n",
+        stamp
+    );
+    imap.append_to_inbox(raw.as_bytes()).await.unwrap();
+    imap.select(SpecialUse::All).await.unwrap();
+    let query = format!("subject:\"{TEST_SUBJECT}\"");
+    // Gmail indexes an appended mail for X-GM-RAW search after a moment.
+    let mut uids = Vec::new();
+    for _ in 0..10 {
+        uids = imap.search_raw(&query).await.unwrap();
+        if !uids.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
+    assert_eq!(uids.len(), 1, "appended test mail not found");
+    imap.store_labels(&uids, true, &["RSmail-test"])
+        .await
+        .unwrap();
+    eprintln!("live: seeded the test mail in the Inbox with label RSmail-test");
 }
 
 /// Labels of the test mail in the selected folder, found by `X-GM-MSGID`.
