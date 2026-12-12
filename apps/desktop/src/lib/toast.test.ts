@@ -1,5 +1,7 @@
 import { get } from 'svelte/store';
 import { api } from './api';
+import { actionError } from './actions';
+import { strings } from './strings';
 import { showToast, toastState, undoLatest } from './toast';
 
 beforeEach(() => vi.useFakeTimers());
@@ -24,5 +26,14 @@ test('undo_calls_api_once', async () => {
   await Promise.all([undoLatest(), undoLatest()]);
   expect(undo).toHaveBeenCalledTimes(1);
   expect(undo).toHaveBeenCalledWith(['a']);
+  expect(get(toastState)).toBeNull();
+});
+
+test('rejected_undo_sets_action_error', async () => {
+  actionError.set(null);
+  vi.spyOn(api, 'undo').mockRejectedValue(new Error('busy'));
+  showToast('A', ['a']);
+  await undoLatest();
+  expect(get(actionError)).toEqual({ text: strings.undoFailed });
   expect(get(toastState)).toBeNull();
 });

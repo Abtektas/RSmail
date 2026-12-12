@@ -1,5 +1,7 @@
 import { writable } from 'svelte/store';
+import { actionError } from './actions';
 import { api, type Id } from './api';
+import { strings } from './strings';
 
 export const TOAST_MS = 5000;
 
@@ -27,10 +29,14 @@ export function hideToast() {
   set(null);
 }
 
-/** Undo the shown toast's action. A second call finds the toast gone and does nothing. */
+/** Undo the shown toast's action. A second call finds the toast gone and does nothing. A failed undo shows in the banner. */
 export async function undoLatest() {
   const t = current;
   if (!t?.token) return;
   hideToast();
-  await api.undo(t.token);
+  try {
+    await api.undo(t.token);
+  } catch {
+    actionError.set({ text: strings.undoFailed });
+  }
 }

@@ -5,7 +5,7 @@
 //! finished op is deleted. The queue is fed by the local apply step and
 //! drained by the op runner.
 
-use super::{Flags, Store, delete_message_row, labels_of, set_labels, threads};
+use super::{Flags, Store, delete_message_row, labels_of, set_labels, threads, write_tx};
 use crate::{AccountId, CoreError, FolderId, Result};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -165,7 +165,7 @@ impl Store {
         thrid: u64,
         messages: &[Prior],
     ) -> Result<OpId> {
-        let tx = self.conn.transaction()?;
+        let tx = write_tx(&mut self.conn)?;
         let id = enqueue_op(&tx, acct, kind, thrid, messages, None)?;
         tx.commit()?;
         Ok(id)
@@ -250,7 +250,7 @@ impl Store {
         id: OpId,
         uids: &[(u64, FolderId, u32)],
     ) -> Result<()> {
-        let tx = self.conn.transaction()?;
+        let tx = write_tx(&mut self.conn)?;
         for (msgid, folder, uid) in uids {
             tx.execute(
                 "UPDATE messages SET uid = ?4
@@ -591,7 +591,7 @@ impl Store {
             ));
         }
         let kind = action.kind();
-        let tx = self.conn.transaction()?;
+        let tx = write_tx(&mut self.conn)?;
         let folder: Option<FolderId> = tx
             .query_row(
                 "SELECT id FROM folders WHERE account_id = ?1 AND special_use = ?2",
@@ -615,7 +615,7 @@ impl Store {
     /// Marks every unread message of the thread read, in all folders, as
     /// one op. Used when a thread is opened.
     pub fn apply_mark_read_all(&mut self, acct: AccountId, thrid: u64) -> Result<Applied> {
-        let tx = self.conn.transaction()?;
+        let tx = write_tx(&mut self.conn)?;
         let picked = pick_unread_in_thread(&tx, acct, thrid)?;
         let applied = queue_local(&tx, acct, OpKind::SetSeen(true), thrid, &picked, None)?;
         tx.commit()?;
@@ -638,7 +638,7 @@ impl Store {
     /// stay gone.
     /// Returns the touched threads.
     pub fn revert_messages(&mut self, acct: AccountId, priors: &[Prior]) -> Result<Vec<u64>> {
-        let tx = self.conn.transaction()?;
+        let tx = write_tx(&mut self.conn)?;
         let out = revert_in(&tx, acct, priors)?;
         tx.commit()?;
         Ok(out)
@@ -648,7 +648,7 @@ impl Store {
     /// back; a running or finished op gets the inverse op queued after the
     /// inverse local change; a failed op is left alone.
     pub fn undo(&mut self, acct: AccountId, ops: &[OpId]) -> Result<Applied> {
-        let tx = self.conn.transaction()?;
+        let tx = write_tx(&mut self.conn)?;
         let mut applied = Applied::default();
         let mut threads_touched = BTreeSet::new();
         let mut used = Vec::new();

@@ -60,6 +60,7 @@ export const strings = {
     not_spam: 'Conversation moved to Inbox.',
   },
   undo: 'Undo',
+  undoFailed: "Couldn't undo.",
   deleteForeverTitle: 'Delete forever?',
   deleteForeverBody: 'This cannot be undone.',
   delete: 'Delete',

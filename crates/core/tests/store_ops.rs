@@ -682,3 +682,20 @@ fn undo_queued_after_uidvalidity_change_clears_uid() {
     );
     assert_eq!(flags_labels(&f, 1, 10).1, [INBOX]);
 }
+
+#[test]
+fn write_transaction_waits_for_other_connection() {
+    // Read in one connection, commit in another, then write in the first:
+    // a deferred transaction fails with SQLITE_BUSY_SNAPSHOT here.
+    let mut f = fixture();
+    let mut other = Store::open(&f.dir.path().join("mail.db")).unwrap();
+    let mut writer = None;
+    f.store
+        .write_after_read_for_test(|| {
+            writer = Some(std::thread::spawn(move || other.kv_set("race", "second")));
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        })
+        .unwrap();
+    writer.unwrap().join().unwrap().unwrap();
+    assert_eq!(f.store.kv_get("race").unwrap().as_deref(), Some("second"));
+}

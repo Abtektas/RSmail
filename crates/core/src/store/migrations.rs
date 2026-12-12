@@ -189,7 +189,7 @@ pub fn migrate(conn: &mut Connection, path: &Path) -> Result<()> {
     conn.execute("VACUUM INTO ?1", [bak])?;
 
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
-        let tx = conn.transaction()?;
+        let tx = super::write_tx(conn)?;
         tx.execute_batch(sql)?;
         tx.pragma_update(None, "user_version", i as i64 + 1)?;
         tx.commit()?;

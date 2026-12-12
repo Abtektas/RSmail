@@ -14,7 +14,10 @@ use crate::search::{Query, SearchHit, highlight, normalize, parse_query};
 use crate::{AccountId, CoreError, FolderId, Result};
 use bitflags::bitflags;
 use rusqlite::types::Value;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params, params_from_iter};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+    params_from_iter,
+};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -197,7 +200,7 @@ impl Store {
         folder: FolderId,
         metas: &[MessageMeta],
     ) -> Result<Vec<u64>> {
-        let tx = self.conn.transaction()?;
+        let tx = write_tx(&mut self.conn)?;
         let pending = ops::pending_in(&tx, acct)?;
         let mut touched = BTreeSet::new();
         let mut new = Vec::new();
@@ -231,7 +234,7 @@ impl Store {
         folder: FolderId,
         updates: &[FlagUpdate],
     ) -> Result<Vec<u64>> {
-        let tx = self.conn.transaction()?;
+        let tx = write_tx(&mut self.conn)?;
         let pending = ops::pending_in(&tx, acct)?;
         let mut touched = BTreeSet::new();
         let mut changed = Vec::new();
@@ -296,7 +299,7 @@ impl Store {
         folder: FolderId,
         uids: &[u32],
     ) -> Result<Vec<(u64, u64)>> {
-        let tx = self.conn.transaction()?;
+        let tx = write_tx(&mut self.conn)?;
         let pending = ops::pending_in(&tx, acct)?;
         let mut touched = BTreeSet::new();
         let mut removed = Vec::new();
@@ -361,7 +364,7 @@ impl Store {
         acct: AccountId,
         gm_msgids: &[u64],
     ) -> Result<Vec<(u64, u64)>> {
-        let tx = self.conn.transaction()?;
+        let tx = write_tx(&mut self.conn)?;
         let pending = ops::pending_in(&tx, acct)?;
         let mut touched = BTreeSet::new();
         let mut removed = Vec::new();
@@ -410,7 +413,7 @@ impl Store {
         raw_size: u64,
         parsed: &ParsedMessage,
     ) -> Result<()> {
-        let tx = self.conn.transaction()?;
+        let tx = write_tx(&mut self.conn)?;
         let (id, old_blob): (i64, Option<String>) = tx
             .query_row(
                 "SELECT id, raw_blob FROM messages WHERE account_id = ?1 AND gm_msgid = ?2",
@@ -743,7 +746,7 @@ impl Store {
         uids: &[u32],
         category: &str,
     ) -> Result<()> {
-        let tx = self.conn.transaction()?;
+        let tx = write_tx(&mut self.conn)?;
         {
             let mut stmt = tx.prepare_cached(
                 "UPDATE messages SET category = ?3 WHERE folder_id = ?1 AND uid = ?2",
@@ -758,7 +761,7 @@ impl Store {
 
     /// Indexes the plain-text body of a message for search.
     pub fn set_body_text(&mut self, acct: AccountId, gm_msgid: u64, text: &str) -> Result<()> {
-        let tx = self.conn.transaction()?;
+        let tx = write_tx(&mut self.conn)?;
         let id: i64 = tx
             .query_row(
                 "SELECT id FROM messages WHERE account_id = ?1 AND gm_msgid = ?2",
@@ -971,6 +974,34 @@ fn hit_row(r: &rusqlite::Row, q: &Query) -> rusqlite::Result<SearchHit> {
         snippet: snippet.map(|s| highlight(&s, q)).unwrap_or_default(),
         has_attachments: r.get(6)?,
     })
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl Store {
+    /// A write transaction opened the way the store opens them: it reads,
+    /// runs `between` (where another connection may write), then writes
+    /// and commits.
+    pub fn write_after_read_for_test(&mut self, between: impl FnOnce()) -> Result<()> {
+        let tx = write_tx(&mut self.conn)?;
+        tx.query_row("SELECT count(*) FROM ops", [], |r| r.get::<_, i64>(0))?;
+        between();
+        tx.execute(
+            "INSERT INTO kv (key, value) VALUES ('race', 'first')
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+/// Starts a write transaction that takes the write lock at once
+/// (`BEGIN IMMEDIATE`). A deferred one starts as a read and fails with
+/// `SQLITE_BUSY_SNAPSHOT` (busy_timeout does not help) when it first
+/// writes after another connection committed meanwhile; an immediate one
+/// waits for the other writer instead.
+pub(crate) fn write_tx(conn: &mut Connection) -> Result<Transaction<'_>> {
+    Ok(conn.transaction_with_behavior(TransactionBehavior::Immediate)?)
 }
 
 /// Returns the row id and, for an existing row, its previous thread id.
