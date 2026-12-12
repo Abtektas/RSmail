@@ -15,6 +15,11 @@ pub enum Outgoing {
     NewMail(Vec<u64>),
     SyncStatus(SyncHealth),
     AuthRequired,
+    OpFailed {
+        thrid: u64,
+        kind: String,
+        subject: String,
+    },
 }
 
 fn merge(into: &mut Vec<u64>, ids: Vec<u64>) {
@@ -48,8 +53,15 @@ pub async fn forward(mut rx: broadcast::Receiver<CoreEvent>, mut emit: impl FnMu
             Ok(CoreEvent::NewMail(ids)) => emit(Outgoing::NewMail(ids)),
             Ok(CoreEvent::SyncStatus(h)) => emit(Outgoing::SyncStatus(h)),
             Ok(CoreEvent::AuthRequired) => emit(Outgoing::AuthRequired),
-            // The failed-action toast arrives with the desktop actions task.
-            Ok(CoreEvent::OpFailed { .. }) => {}
+            Ok(CoreEvent::OpFailed {
+                thrid,
+                kind,
+                subject,
+            }) => emit(Outgoing::OpFailed {
+                thrid,
+                kind,
+                subject,
+            }),
             Err(RecvError::Lagged(_)) => {
                 pending
                     .get_or_insert_with(|| (Instant::now() + WINDOW, Vec::new()))
@@ -94,5 +106,29 @@ mod tests {
         );
         drop(tx);
         task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn op_failed_is_forwarded() {
+        let (tx, rx) = broadcast::channel(16);
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let sink = out.clone();
+        let task = tokio::spawn(forward(rx, move |o| sink.lock().unwrap().push(o)));
+        tx.send(CoreEvent::OpFailed {
+            thrid: 7,
+            kind: "archive".into(),
+            subject: "Hello".into(),
+        })
+        .unwrap();
+        drop(tx);
+        task.await.unwrap();
+        assert_eq!(
+            *out.lock().unwrap(),
+            vec![Outgoing::OpFailed {
+                thrid: 7,
+                kind: "archive".into(),
+                subject: "Hello".into()
+            }]
+        );
     }
 }

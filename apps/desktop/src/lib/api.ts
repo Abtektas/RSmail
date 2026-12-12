@@ -10,9 +10,29 @@ export interface Health {
   warning: string | null;
   pendingBodies: number;
   syncBusy: boolean;
+  pendingOps: number;
+  failedOps: number;
 }
 
 export type View = 'primary' | 'promotions' | 'sent' | 'all' | 'spam' | 'trash';
+
+/** The folder an action works in. */
+export type Scope = 'mail' | 'trash' | 'spam';
+
+export type ActionName =
+  | 'archive'
+  | 'trash'
+  | 'spam'
+  | 'not_spam'
+  | 'restore'
+  | 'delete_forever'
+  | 'mark_read'
+  | 'mark_unread';
+
+/** Spam and Trash views act in their own folder; every other view in All Mail. */
+export function scopeOf(view: View): Scope {
+  return view === 'spam' ? 'spam' : view === 'trash' ? 'trash' : 'mail';
+}
 
 export interface Counts {
   primary: number;
@@ -49,6 +69,7 @@ export interface Message {
 export interface ThreadDetail {
   thrid: Id;
   subject: string;
+  scope: Scope;
   /** Oldest first. */
   messages: Message[];
 }
@@ -81,7 +102,7 @@ export interface Hit {
   hasAttachments: boolean;
 }
 
-export type EventName = 'threads-changed' | 'new-mail' | 'sync-status' | 'auth-required' | 'sync-busy';
+export type EventName = 'threads-changed' | 'new-mail' | 'sync-status' | 'auth-required' | 'sync-busy' | 'op-failed';
 
 export const api = {
   account: () => invoke<string | null>('account'),
@@ -91,6 +112,9 @@ export const api = {
   listThreads: (view: View, cursor: Cursor | null, limit: number) =>
     invoke<Thread[]>('list_threads', { view, cursor, limit }),
   getThread: (thrid: Id) => invoke<ThreadDetail>('get_thread', { thrid }),
+  act: (thrid: Id, scope: Scope, action: ActionName) => invoke<Id[]>('act', { thrid, scope, action }),
+  undo: (token: Id[]) => invoke<void>('undo', { token }),
+  markRead: (thrid: Id) => invoke<void>('mark_read', { thrid }),
   loadBody: (msgid: Id) => invoke<BodyInfo>('load_body', { msgid }),
   allowSender: (sender: string) => invoke<void>('allow_sender', { sender }),
   openLink: (url: string) => invoke<void>('open_link', { url }),

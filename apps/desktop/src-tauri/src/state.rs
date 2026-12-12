@@ -91,6 +91,14 @@ fn emit(app: &AppHandle, o: Outgoing) {
         Outgoing::NewMail(v) => app.emit("new-mail", json!({ "ids": dto::ids(&v) })),
         Outgoing::SyncStatus(h) => app.emit("sync-status", dto::Health::from(h)),
         Outgoing::AuthRequired => app.emit("auth-required", json!({})),
+        Outgoing::OpFailed {
+            thrid,
+            kind,
+            subject,
+        } => app.emit(
+            "op-failed",
+            json!({ "thrid": thrid.to_string(), "kind": kind, "subject": subject }),
+        ),
     };
 }
 

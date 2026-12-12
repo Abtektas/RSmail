@@ -22,6 +22,7 @@ test('body_error_shows_retry', async () => {
   getThread.mockResolvedValue({
     thrid: '7',
     subject: 'Hello',
+    scope: 'mail',
     messages: [
       {
         msgid: '9',
@@ -50,6 +51,7 @@ test('spam_hides_show_images', async () => {
   getThread.mockResolvedValue({
     thrid: '8',
     subject: 'Win',
+    scope: 'mail',
     messages: [{ msgid: '10', from: 'X <x@spam.example>', to: [], cc: [], date: 1, snippet: null, hasAttachments: false }],
   });
   loadBody.mockReset();

@@ -4,7 +4,9 @@
 use rsmail_core::events::SyncHealth;
 use rsmail_core::search::{SearchHit, Segment};
 use rsmail_core::service::ThreadDetail;
-use rsmail_core::store::{Category, MessageSummary, ThreadCursor, ThreadSummary, View};
+use rsmail_core::store::{
+    Action, Category, MessageSummary, Scope, ThreadCursor, ThreadSummary, View,
+};
 use serde::{Deserialize, Serialize};
 
 /// The six views of the sidebar and the inbox tabs.
@@ -32,6 +34,63 @@ impl From<ViewName> for View {
     }
 }
 
+/// The folder an action works in: the view the user clicked in.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeName {
+    Mail,
+    Trash,
+    Spam,
+}
+
+impl From<ScopeName> for Scope {
+    fn from(s: ScopeName) -> Self {
+        match s {
+            ScopeName::Mail => Scope::Mail,
+            ScopeName::Trash => Scope::Trash,
+            ScopeName::Spam => Scope::Spam,
+        }
+    }
+}
+
+impl From<Scope> for ScopeName {
+    fn from(s: Scope) -> Self {
+        match s {
+            Scope::Mail => ScopeName::Mail,
+            Scope::Trash => ScopeName::Trash,
+            Scope::Spam => ScopeName::Spam,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionName {
+    Archive,
+    Trash,
+    Spam,
+    NotSpam,
+    Restore,
+    DeleteForever,
+    MarkRead,
+    MarkUnread,
+}
+
+impl From<ActionName> for Action {
+    fn from(a: ActionName) -> Self {
+        match a {
+            ActionName::Archive => Action::Archive,
+            ActionName::Trash => Action::Trash,
+            ActionName::Spam => Action::Spam,
+            ActionName::NotSpam => Action::NotSpam,
+            ActionName::Restore => Action::Restore,
+            ActionName::DeleteForever => Action::DeleteForever,
+            ActionName::MarkRead => Action::MarkRead,
+            ActionName::MarkUnread => Action::MarkUnread,
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub struct Counts {
     pub primary: u32,
@@ -48,6 +107,8 @@ pub struct Health {
     pub pending_bodies: u32,
     /// Another process holds the sync lock; set by the `health` command.
     pub sync_busy: bool,
+    pub pending_ops: u32,
+    pub failed_ops: u32,
 }
 
 impl From<SyncHealth> for Health {
@@ -58,6 +119,8 @@ impl From<SyncHealth> for Health {
             warning: h.warning,
             pending_bodies: h.pending_bodies,
             sync_busy: false,
+            pending_ops: h.pending_ops,
+            failed_ops: h.failed_ops,
         }
     }
 }
@@ -141,6 +204,7 @@ impl From<MessageSummary> for Message {
 pub struct ThreadDetailDto {
     pub thrid: String,
     pub subject: String,
+    pub scope: ScopeName,
     /// Oldest first.
     pub messages: Vec<Message>,
 }
@@ -150,6 +214,7 @@ impl From<ThreadDetail> for ThreadDetailDto {
         ThreadDetailDto {
             thrid: t.thrid.to_string(),
             subject: t.subject,
+            scope: t.scope.into(),
             messages: t.messages.into_iter().map(Into::into).collect(),
         }
     }
@@ -200,6 +265,52 @@ impl From<SearchHit> for Hit {
             subject: h.subject,
             snippet: h.snippet,
             has_attachments: h.has_attachments,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ACTIONS: [(&str, ActionName, Action); 8] = [
+        ("archive", ActionName::Archive, Action::Archive),
+        ("trash", ActionName::Trash, Action::Trash),
+        ("spam", ActionName::Spam, Action::Spam),
+        ("not_spam", ActionName::NotSpam, Action::NotSpam),
+        ("restore", ActionName::Restore, Action::Restore),
+        (
+            "delete_forever",
+            ActionName::DeleteForever,
+            Action::DeleteForever,
+        ),
+        ("mark_read", ActionName::MarkRead, Action::MarkRead),
+        ("mark_unread", ActionName::MarkUnread, Action::MarkUnread),
+    ];
+
+    #[test]
+    fn action_names_round_trip() {
+        for (wire, name, action) in ACTIONS {
+            let json = format!("\"{wire}\"");
+            assert_eq!(serde_json::from_str::<ActionName>(&json).unwrap(), name);
+            assert_eq!(serde_json::to_string(&name).unwrap(), json);
+            assert_eq!(Action::from(name), action);
+        }
+        assert!(serde_json::from_str::<ActionName>("\"notSpam\"").is_err());
+    }
+
+    #[test]
+    fn scope_names_round_trip() {
+        for (wire, name, scope) in [
+            ("mail", ScopeName::Mail, Scope::Mail),
+            ("trash", ScopeName::Trash, Scope::Trash),
+            ("spam", ScopeName::Spam, Scope::Spam),
+        ] {
+            let json = format!("\"{wire}\"");
+            assert_eq!(serde_json::from_str::<ScopeName>(&json).unwrap(), name);
+            assert_eq!(serde_json::to_string(&name).unwrap(), json);
+            assert_eq!(Scope::from(name), scope);
+            assert_eq!(ScopeName::from(scope), name);
         }
     }
 }

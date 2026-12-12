@@ -5,7 +5,7 @@ use crate::dto;
 use crate::platform::macos::{sanitize_filename, set_quarantine};
 use crate::state::{AppState, Service};
 use rsmail_core::mime::{Disposition, PartInfo};
-use rsmail_core::service::{MailService, default_data_dir};
+use rsmail_core::service::{MailService, UndoToken, default_data_dir};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, State};
@@ -102,6 +102,36 @@ pub fn get_thread(state: State<'_, AppState>, thrid: String) -> CmdResult<dto::T
         .get_thread(dto::parse_id(&thrid)?)
         .map_err(err)?
         .into())
+}
+
+/// Queues an action on the thread's messages in `scope`; the UI updates at
+/// once. Returns the undo token (op ids as strings).
+#[tauri::command]
+pub fn act(
+    state: State<'_, AppState>,
+    thrid: String,
+    scope: dto::ScopeName,
+    action: dto::ActionName,
+) -> CmdResult<Vec<String>> {
+    let token = svc(&state)?
+        .act(dto::parse_id(&thrid)?, scope.into(), action.into())
+        .map_err(err)?;
+    Ok(token.0.iter().map(i64::to_string).collect())
+}
+
+#[tauri::command]
+pub fn undo(state: State<'_, AppState>, token: Vec<String>) -> CmdResult<()> {
+    let ops = token
+        .iter()
+        .map(|s| s.parse().map_err(|_| format!("bad id {s:?}")))
+        .collect::<CmdResult<Vec<i64>>>()?;
+    svc(&state)?.undo(UndoToken(ops)).map_err(err)
+}
+
+/// Opening a thread marks its unread messages read.
+#[tauri::command]
+pub fn mark_read(state: State<'_, AppState>, thrid: String) -> CmdResult<()> {
+    svc(&state)?.mark_read(dto::parse_id(&thrid)?).map_err(err)
 }
 
 /// Makes the body local (downloading it if needed) and reports what the

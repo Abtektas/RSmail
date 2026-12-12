@@ -2,7 +2,7 @@ import { healthStatus } from './healthStatus';
 import { strings } from './strings';
 import type { Health } from './api';
 
-const base: Health = { lastSuccessAt: 0, connected: true, warning: null, pendingBodies: 0, syncBusy: false };
+const base: Health = { lastSuccessAt: 0, connected: true, warning: null, pendingBodies: 0, syncBusy: false, pendingOps: 0, failedOps: 0 };
 const now = 1_800_000_000;
 
 test('sync_warning_counts_wall_clock_time', () => {
