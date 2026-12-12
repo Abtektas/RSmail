@@ -23,3 +23,10 @@ export function nextAfterRemoval(rows: Thread[], removedThrid: Id, selected: num
   if (at < 0) return selected;
   return Math.min(at, rows.length - 2);
 }
+
+/** Selection after the list was replaced: follow `keepThrid`, else stay near `selected`. */
+export function reselect(fresh: Thread[], keepThrid: Id | undefined, selected: number): number {
+  const at = keepThrid ? fresh.findIndex((t) => t.thrid === keepThrid) : -1;
+  if (at >= 0) return at;
+  return Math.min(selected, fresh.length - 1);
+}

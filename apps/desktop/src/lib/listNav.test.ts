@@ -1,5 +1,5 @@
 import type { Thread } from './api';
-import { nextAfterRemoval, nextIndex } from './listNav';
+import { nextAfterRemoval, nextIndex, reselect } from './listNav';
 
 test('list_nav_clamps', () => {
   expect(nextIndex(4, 'j', 5)).toBe(4);
@@ -26,4 +26,17 @@ test('next_after_removal_last_goes_previous', () => {
 test('next_after_removal_only_row_and_unknown', () => {
   expect(nextAfterRemoval(rows('a'), 'a', 0)).toBe(-1);
   expect(nextAfterRemoval(rows('a', 'b'), 'zz', 1)).toBe(1);
+});
+
+test('reselect_found_missing_empty', () => {
+  expect(reselect(rows('a', 'b', 'c'), 'c', 0)).toBe(2);
+  expect(reselect(rows('a', 'b'), 'x', 5)).toBe(1);
+  expect(reselect(rows('a', 'b'), undefined, 1)).toBe(1);
+  expect(reselect([], 'a', 0)).toBe(-1);
+});
+
+test('reselect_after_removed_selected_row_keeps_place', () => {
+  const before = rows('a', 'b', 'c');
+  const selected = nextAfterRemoval(before, 'b', 1); // local removal ran first
+  expect(reselect(rows('a', 'c'), 'b', selected)).toBe(1); // refetch result without b
 });

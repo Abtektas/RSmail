@@ -5,7 +5,7 @@
   import { menuActions, performReporting, rowActions } from './actions';
   import RowMenu from './RowMenu.svelte';
   import { formatListDate, senderNames } from './format';
-  import { isNavKey, nextAfterRemoval, nextIndex } from './listNav';
+  import { isNavKey, nextAfterRemoval, nextIndex, reselect } from './listNav';
   import { strings } from './strings';
 
   const PAGE = 100;
@@ -97,7 +97,7 @@
       rows = fresh;
       done = fresh.length < n;
       now = new Date();
-      if (keep) selected = fresh.findIndex((t) => t.thrid === keep);
+      selected = reselect(fresh, keep, selected);
     });
   }
 
