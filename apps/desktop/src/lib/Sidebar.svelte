@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Counts, Health, View } from './api';
   import { strings } from './strings';
+  import { healthStatus } from './healthStatus';
 
   let {
     email,
@@ -13,20 +14,7 @@
 
   const inInbox = $derived(view === 'primary' || view === 'promotions');
 
-  function ago(unix: number): string {
-    const s = Math.max(0, Math.round(Date.now() / 1000 - unix));
-    if (s < 60) return 'just now';
-    if (s < 3600) return `${Math.floor(s / 60)} min ago`;
-    return `${Math.floor(s / 3600)} h ago`;
-  }
-
-  const status = $derived.by(() => {
-    if (!health) return '';
-    if (health.lastSuccessAt === null) return strings.initialSync;
-    if (health.warning) return health.warning;
-    if (!health.connected) return strings.offline;
-    return strings.syncedAt(ago(health.lastSuccessAt));
-  });
+  const status = $derived(health ? healthStatus(health, Date.now() / 1000) : '');
 </script>
 
 <nav>

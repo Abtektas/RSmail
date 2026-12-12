@@ -26,6 +26,7 @@ export const strings = {
     trash: 'Trash',
   },
   syncedAt: (when: string) => `Updated ${when}`,
+  notSynced: (span: string) => `No successful sync for ${span}`,
   offline: 'Offline',
   noSubject: '(no subject)',
   emptyView: 'Nothing here.',
