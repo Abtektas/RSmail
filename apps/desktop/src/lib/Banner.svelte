@@ -24,11 +24,14 @@
       show(e.text);
       actionError.set(null);
     });
-    const off = onEvent<{ kind: string; subject: string }>('op-failed', (p) => show(failureText(p.kind, p.subject)));
+    // No event bridge (listen rejected): there is nothing to unlisten.
+    const off = onEvent<{ kind: string; subject: string }>('op-failed', (p) =>
+      show(failureText(p.kind, p.subject)),
+    ).catch(() => null);
     return () => {
       clearTimeout(timer);
       unsub();
-      off.then((f) => f());
+      off.then((f) => f?.());
     };
   });
 </script>

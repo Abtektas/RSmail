@@ -10,4 +10,4 @@ export const ACTION_ICONS: Record<ActionName, string[]> = {
   not_spam: ['M5 12l5 5 9-10'],
   restore: ['M4 12a8 8 0 1 0 3-6.2', 'M4 4v5h5'],
   delete_forever: ['M5 5l14 14', 'M19 5L5 19'],
-  };
+};

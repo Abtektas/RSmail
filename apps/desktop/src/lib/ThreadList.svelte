@@ -283,6 +283,9 @@
     margin: 0;
   }
   .row {
+    /* Width of the hover icons (three 28px buttons, 2px gaps). The date cell
+       they replace is at least this wide, so the subject does not shift. */
+    --acts-w: calc(3 * 28px + 2 * 2px);
     position: absolute;
     top: 0;
     left: 0;
@@ -326,7 +329,7 @@
     text-align: right;
     color: var(--mute);
     font-size: 13px;
-    min-width: 64px;
+    min-width: var(--acts-w);
   }
   .acts {
     display: none;
