@@ -4,6 +4,7 @@ import { vi } from 'vitest';
 import { api } from './api';
 import { perform } from './actions';
 import ConfirmDialog, { confirmDelete } from './ConfirmDialog.svelte';
+import ThreadList from './ThreadList.svelte';
 import ThreadView from './ThreadView.svelte';
 import { strings } from './strings';
 
@@ -93,4 +94,50 @@ test('esc_closes_only_the_dialog', async () => {
   expect(onclose).not.toHaveBeenCalled();
   await fireEvent.keyDown(document.body, { key: 'Escape' });
   expect(onclose).toHaveBeenCalledTimes(1);
+});
+
+const thread = (n: number) => ({ thrid: `t${n}`, subject: `S${n}`, lastDate: 100 - n }) as never;
+
+async function listWithDialog() {
+  Element.prototype.scrollTo = vi.fn(); // jsdom lacks it; the virtualizer scrolls
+  vi.spyOn(api, 'listThreads').mockResolvedValue([thread(0), thread(1)]);
+  const onopen = vi.fn();
+  render(ThreadList, { view: 'primary', counts: null, changed: 0, active: true, onview: vi.fn(), onopen });
+  render(ConfirmDialog);
+  await flush();
+  await fireEvent.keyDown(document.body, { key: 'ArrowDown' }); // select row 0
+  return onopen;
+}
+
+test('enter_on_cancel_does_not_open_thread_behind', async () => {
+  const onopen = await listWithDialog();
+  const p = confirmDelete();
+  await flush();
+  await fireEvent.keyDown(screen.getByText(strings.cancel), { key: 'Enter' });
+  expect(await p).toBe(false);
+  expect(onopen).not.toHaveBeenCalled();
+});
+
+test('enter_on_delete_does_not_open_thread_and_keeps_click', async () => {
+  const onopen = await listWithDialog();
+  const p = confirmDelete();
+  await flush();
+  const notPrevented = await fireEvent.keyDown(screen.getByText(strings.delete), { key: 'Enter' });
+  expect(notPrevented).toBe(true); // native click on Delete still happens
+  expect(onopen).not.toHaveBeenCalled();
+  await fireEvent.click(screen.getByText(strings.delete));
+  expect(await p).toBe(true);
+});
+
+test('nav_keys_do_not_move_selection_behind_dialog', async () => {
+  const onopen = await listWithDialog();
+  const p = confirmDelete();
+  await flush();
+  await fireEvent.keyDown(document.body, { key: 'j' });
+  await fireEvent.keyDown(document.body, { key: 'ArrowDown' });
+  await fireEvent.click(screen.getByText(strings.cancel));
+  await p;
+  await fireEvent.keyDown(document.body, { key: 'Enter' });
+  expect(onopen).toHaveBeenCalledTimes(1);
+  expect(onopen.mock.calls[0][0].thrid).toBe('t0');
 });

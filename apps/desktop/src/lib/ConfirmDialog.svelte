@@ -28,12 +28,14 @@
 
   let deleteButton = $state<HTMLButtonElement>();
 
-  // While open, Esc and Enter belong to the dialog: handle them first on
-  // `window` and mark them handled so other handlers (thread view) skip them.
+  // While open, keys belong to the dialog: handle them first on `window`,
+  // mark Esc/Enter handled and stop every key from reaching the views behind.
   // Enter anywhere but on Delete means Cancel.
   $effect(() => {
     if (!$pending) return;
     const onkey = (e: KeyboardEvent) => {
+      // No handler behind the modal sees any key; default actions still run.
+      e.stopPropagation();
       if (e.key === 'Escape' || (e.key === 'Enter' && e.target !== deleteButton)) {
         e.preventDefault();
         answer(false);
