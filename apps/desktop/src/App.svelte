@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, onEvent, type Counts, type Health, type View } from './lib/api';
+  import { api, onEvent, type Counts, scopeOf, type Health, type View } from './lib/api';
   import { strings } from './lib/strings';
   import Banner from './lib/Banner.svelte';
   import Sidebar from './lib/Sidebar.svelte';
@@ -114,6 +114,7 @@
       {#if syncBusy}
         <Banner>{strings.syncBusy}</Banner>
       {/if}
+      <Banner failures />
       <div class="stage">
         <ThreadList
           {view}
@@ -127,7 +128,7 @@
           <SearchView query={search} active={!open} onopen={(h) => (open = h)} />
         {/if}
         {#if open}
-          <ThreadView thrid={open.thrid} onclose={() => (open = null)} />
+          <ThreadView thrid={open.thrid} scope={search === null ? scopeOf(view) : undefined} onclose={() => (open = null)} />
         {/if}
       </div>
     </section>

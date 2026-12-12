@@ -1,10 +1,43 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
+  import { onMount, type Snippet } from 'svelte';
+  import { actionError, failureText } from './actions';
+  import { onEvent } from './api';
 
-  let { children }: { children: Snippet } = $props();
+  const SHOW_MS = 6000;
+
+  /** `failures` makes this the failed-action banner: it shows the newest failure for 6 s and nothing otherwise. */
+  let { children, failures = false }: { children?: Snippet; failures?: boolean } = $props();
+
+  let failure = $state<string | null>(null);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  function show(text: string) {
+    clearTimeout(timer);
+    failure = text;
+    timer = setTimeout(() => (failure = null), SHOW_MS);
+  }
+
+  onMount(() => {
+    if (!failures) return;
+    const unsub = actionError.subscribe((e) => {
+      if (!e) return;
+      show(e.text);
+      actionError.set(null);
+    });
+    const off = onEvent<{ kind: string; subject: string }>('op-failed', (p) => show(failureText(p.kind, p.subject)));
+    return () => {
+      clearTimeout(timer);
+      unsub();
+      off.then((f) => f());
+    };
+  });
 </script>
 
-<div class="banner" role="status">{@render children()}</div>
+{#if !failures}
+  <div class="banner" role="status">{@render children?.()}</div>
+{:else if failure}
+  <div class="banner" role="status">{failure}</div>
+{/if}
 
 <style>
   .banner {

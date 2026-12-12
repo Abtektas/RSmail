@@ -25,21 +25,30 @@ export function undoable(a: ActionName): boolean {
   return a === 'archive' || a === 'trash' || a === 'spam' || a === 'restore' || a === 'not_spam';
 }
 
-/** Run an action. A rejected `api.act` propagates to the caller and shows no toast. */
-export async function perform(thrid: Id, scope: Scope, action: ActionName): Promise<void> {
-  if (action === 'delete_forever' && !(await confirmDelete())) return;
+/**
+ * Run an action. A rejected `api.act` propagates to the caller and shows no toast.
+ * Resolves `false` when the user cancelled the delete-forever dialog and nothing was sent.
+ */
+export async function perform(thrid: Id, scope: Scope, action: ActionName): Promise<boolean> {
+  if (action === 'delete_forever' && !(await confirmDelete())) return false;
   const token = await api.act(thrid, scope, action);
   if (undoable(action)) showToast(strings.toasts[action as keyof typeof strings.toasts], token);
+  return true;
 }
 
 /** A failed action for the banner to show; `null` when there is none. */
 export const actionError = writable<{ text: string } | null>(null);
 
-export function reportActionError(action: ActionName, subject: string) {
-  actionError.set({ text: strings.actionFailed(action.replace('_', ' '), subject) });
+/** Banner text for a failed action; `kind` is an action name or the core op kind (`not_spam`, `delete_forever`). */
+export function failureText(kind: string, subject: string): string {
+  return strings.actionFailed(kind.replaceAll('_', ' '), subject);
 }
 
-/** `perform` for a list row: a rejection becomes `actionError`. True when the call did not fail. */
+export function reportActionError(action: ActionName, subject: string) {
+  actionError.set({ text: failureText(action, subject) });
+}
+
+/** `perform` for the UI: a rejection becomes `actionError`. True only when the action was sent (false on failure or cancel). */
 export async function performReporting(
   thrid: Id,
   scope: Scope,
@@ -47,8 +56,7 @@ export async function performReporting(
   subject: string,
 ): Promise<boolean> {
   try {
-    await perform(thrid, scope, action);
-    return true;
+    return await perform(thrid, scope, action);
   } catch {
     reportActionError(action, subject);
     return false;

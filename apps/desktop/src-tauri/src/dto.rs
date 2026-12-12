@@ -5,7 +5,7 @@ use rsmail_core::events::SyncHealth;
 use rsmail_core::search::{SearchHit, Segment};
 use rsmail_core::service::ThreadDetail;
 use rsmail_core::store::{
-    Action, Category, MessageSummary, Scope, ThreadCursor, ThreadSummary, View,
+    Action, Category, Flags, MessageSummary, Scope, ThreadCursor, ThreadSummary, View,
 };
 use serde::{Deserialize, Serialize};
 
@@ -184,6 +184,7 @@ pub struct Message {
     pub date: i64,
     pub snippet: Option<String>,
     pub has_attachments: bool,
+    pub unread: bool,
 }
 
 impl From<MessageSummary> for Message {
@@ -196,6 +197,7 @@ impl From<MessageSummary> for Message {
             date: m.date,
             snippet: m.snippet,
             has_attachments: m.has_attachments,
+            unread: !m.flags.contains(Flags::SEEN),
         }
     }
 }

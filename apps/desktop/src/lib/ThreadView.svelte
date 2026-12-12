@@ -1,12 +1,14 @@
 <script lang="ts">
-  import { api, type BodyInfo, type Message, type ThreadDetail } from './api';
+  import { api, type ActionName, type BodyInfo, type Message, type Scope, type ThreadDetail } from './api';
+  import { performReporting, toolbarActions } from './actions';
+  import { ACTION_ICONS } from './actionIcons';
   import { formatFullDate, formatListDate, senderAddress, senderNames } from './format';
   import { linkMismatch } from './frameMessages';
   import Attachments from './Attachments.svelte';
   import MessageFrame from './MessageFrame.svelte';
   import { strings } from './strings';
 
-  let { thrid, onclose }: { thrid: string; onclose: () => void } = $props();
+  let { thrid, scope, onclose }: { thrid: string; scope?: Scope; onclose: () => void } = $props();
 
   type Body = { state: 'loading' } | { state: 'failed' } | { state: 'ready'; info: BodyInfo };
 
@@ -26,6 +28,8 @@
     api.getThread(id).then((t) => {
       if (id !== thrid) return;
       thread = t;
+      // Once per opened thread: later `threads-changed` reloads do not re-run this effect.
+      if (t.messages.some((m) => m.unread)) api.markRead(id).catch(() => {});
       const newest = t.messages.at(-1);
       if (newest) open(newest);
     });
@@ -44,6 +48,15 @@
     } catch {
       bodies[msgid] = { state: 'failed' };
     }
+  }
+
+  const CLOSING: ActionName[] = ['archive', 'trash', 'spam', 'restore', 'not_spam', 'delete_forever'];
+
+  async function act(action: ActionName) {
+    if (!thread) return;
+    const subject = thread.subject || strings.noSubject;
+    const done = await performReporting(thrid, scope ?? thread.scope, action, subject);
+    if (done && CLOSING.includes(action)) onclose();
   }
 
   function onlink(url: string, text: string) {
@@ -72,6 +85,15 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6" /></svg>
     </button>
     <h1>{thread?.subject || (thread ? strings.noSubject : '')}</h1>
+    {#if thread}
+      <div class="toolbar">
+        {#each toolbarActions(scope ?? thread.scope) as a (a)}
+          <button class="back" title={strings.actionTips[a]} aria-label={strings.actionTips[a]} onclick={() => act(a)}>
+            <svg viewBox="0 0 24 24" aria-hidden="true">{#each ACTION_ICONS[a] as d}<path {d} />{/each}</svg>
+          </button>
+        {/each}
+      </div>
+    {/if}
   </div>
   {#if thread}
     {#each thread.messages as m (m.msgid)}
@@ -183,6 +205,11 @@
     fill: none;
     stroke: currentColor;
     stroke-width: 2;
+  }
+  .toolbar {
+    margin-left: auto;
+    display: flex;
+    gap: 2px;
   }
   h1 {
     margin: 0;

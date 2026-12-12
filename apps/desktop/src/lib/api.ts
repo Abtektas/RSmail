@@ -64,6 +64,7 @@ export interface Message {
   date: number;
   snippet: string | null;
   hasAttachments: boolean;
+  unread: boolean;
 }
 
 export interface ThreadDetail {
