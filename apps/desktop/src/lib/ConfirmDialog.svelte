@@ -2,10 +2,15 @@
   import { writable } from 'svelte/store';
 
   const pending = writable<((ok: boolean) => void) | null>(null);
+  let resolveOpen: ((ok: boolean) => void) | null = null;
 
   /** Ask before deleting forever. Resolves `true` only when the user picks Delete. */
   export function confirmDelete(): Promise<boolean> {
-    return new Promise((resolve) => pending.set(resolve));
+    resolveOpen?.(false); // a newer question replaces the old one
+    return new Promise((resolve) => {
+      resolveOpen = resolve;
+      pending.set(resolve);
+    });
   }
 </script>
 
@@ -21,17 +26,27 @@
     node.focus();
   }
 
-  function onkeydown(e: KeyboardEvent) {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      answer(false);
-    }
-  }
+  let deleteButton = $state<HTMLButtonElement>();
+
+  // While open, Esc and Enter belong to the dialog: handle them first on
+  // `window` and mark them handled so other handlers (thread view) skip them.
+  // Enter anywhere but on Delete means Cancel.
+  $effect(() => {
+    if (!$pending) return;
+    const onkey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' || (e.key === 'Enter' && e.target !== deleteButton)) {
+        e.preventDefault();
+        answer(false);
+      }
+    };
+    window.addEventListener('keydown', onkey, true);
+    return () => window.removeEventListener('keydown', onkey, true);
+  });
 </script>
 
 {#if $pending}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="scrim" {onkeydown} onclick={() => answer(false)}>
+  <div class="scrim" onclick={() => answer(false)}>
     <div
       class="dialog"
       role="alertdialog"
@@ -44,7 +59,7 @@
       <p>{strings.deleteForeverBody}</p>
       <div class="row">
         <button use:focusCancel onclick={() => answer(false)}>{strings.cancel}</button>
-        <button class="danger" onclick={() => answer(true)}>{strings.delete}</button>
+        <button class="danger" bind:this={deleteButton} onclick={() => answer(true)}>{strings.delete}</button>
       </div>
     </div>
   </div>
