@@ -300,13 +300,7 @@ impl Store {
                 it.collect::<std::result::Result<_, _>>()?
             };
             for (id, msgid, thrid) in rows {
-                tx.execute(
-                    "UPDATE blobs SET refcount = refcount - 1
-                     WHERE hash = (SELECT raw_blob FROM messages WHERE id = ?1)",
-                    [id],
-                )?;
-                tx.execute("DELETE FROM messages_fts WHERE rowid = ?1", [id])?;
-                tx.execute("DELETE FROM messages WHERE id = ?1", [id])?;
+                delete_message_row(&tx, id)?;
                 removed.push((msgid as u64, thrid as u64));
                 touched.insert(thrid);
             }
@@ -996,6 +990,18 @@ fn index_fts(tx: &Transaction, id: i64, body: Option<&str>) -> Result<()> {
             normalize(body.unwrap_or(""))
         ],
     )?;
+    Ok(())
+}
+
+/// Deletes one message row with its FTS entry and releases its raw blob.
+fn delete_message_row(tx: &Transaction, id: i64) -> Result<()> {
+    tx.execute(
+        "UPDATE blobs SET refcount = refcount - 1
+         WHERE hash = (SELECT raw_blob FROM messages WHERE id = ?1)",
+        [id],
+    )?;
+    tx.execute("DELETE FROM messages_fts WHERE rowid = ?1", [id])?;
+    tx.execute("DELETE FROM messages WHERE id = ?1", [id])?;
     Ok(())
 }
 

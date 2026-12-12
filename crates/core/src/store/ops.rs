@@ -5,7 +5,7 @@
 //! finished op is deleted. The queue is fed by the local apply step and
 //! drained by the op runner.
 
-use super::{Flags, Store, labels_of, set_labels, threads};
+use super::{Flags, Store, delete_message_row, labels_of, set_labels, threads};
 use crate::{AccountId, CoreError, FolderId, Result};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -108,12 +108,17 @@ pub struct Op {
     pub thrid: u64,
     pub messages: Vec<Prior>,
     pub attempts: u32,
+    /// Queued by an Undo: Restore, NotSpam and Unarchive put each message
+    /// back as its prior state says (add `\Inbox` only where it was).
+    pub exact: bool,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Payload {
     thrid: u64,
     messages: Vec<Prior>,
+    #[serde(default)]
+    exact: bool,
 }
 
 /// Queues an op inside the caller's transaction, so the local change and
@@ -124,10 +129,12 @@ pub(crate) fn enqueue_op(
     kind: OpKind,
     thrid: u64,
     messages: &[Prior],
+    exact: bool,
 ) -> Result<OpId> {
     let payload = serde_json::to_string(&Payload {
         thrid,
         messages: messages.to_vec(),
+        exact,
     })
     .map_err(|e| CoreError::Parse(format!("op payload: {e}")))?;
     tx.execute(
@@ -148,7 +155,7 @@ impl Store {
         messages: &[Prior],
     ) -> Result<OpId> {
         let tx = self.conn.transaction()?;
-        let id = enqueue_op(&tx, acct, kind, thrid, messages)?;
+        let id = enqueue_op(&tx, acct, kind, thrid, messages, false)?;
         tx.commit()?;
         Ok(id)
     }
@@ -182,15 +189,19 @@ impl Store {
                 thrid: p.thrid,
                 messages: p.messages,
                 attempts,
+                exact: p.exact,
             });
         }
         Ok(ops)
     }
 
-    pub fn start_op(&mut self, id: OpId) -> Result<()> {
-        self.conn
-            .execute("UPDATE ops SET state = 'running' WHERE id = ?1", [id])?;
-        Ok(())
+    /// Marks a queued op `running`. `false`: the op is gone or no longer
+    /// queued (an Undo dropped it); the runner must skip it.
+    pub fn start_op(&mut self, id: OpId) -> Result<bool> {
+        Ok(self.conn.execute(
+            "UPDATE ops SET state = 'running' WHERE id = ?1 AND state = 'queued'",
+            [id],
+        )? > 0)
     }
 
     /// The op reached Gmail: forget it.
@@ -425,9 +436,21 @@ fn add_label(tx: &Transaction, acct: AccountId, row: i64, name: &str) -> Result<
 }
 
 /// Changes the picked rows the way `kind` will change them in Gmail.
-fn apply_local(tx: &Transaction, acct: AccountId, kind: OpKind, rows: &[Picked]) -> Result<()> {
+///
+/// `exact` (set by Undo) holds the messages' state before the undone
+/// action: Unarchive, Restore and NotSpam then put each message back to
+/// that state instead of adding `\Inbox` to all of them.
+fn apply_local(
+    tx: &Transaction,
+    acct: AccountId,
+    kind: OpKind,
+    rows: &[Picked],
+    exact: Option<&[Prior]>,
+) -> Result<()> {
     for p in rows {
         let row = p.row;
+        let original = exact.and_then(|e| e.iter().find(|x| x.gm_msgid == p.prior.gm_msgid));
+        let had_inbox = |o: &Prior| o.labels.iter().any(|l| l == "\\Inbox");
         match kind {
             OpKind::Archive => {
                 let labels: Vec<String> = labels_of(tx, row)?
@@ -436,7 +459,11 @@ fn apply_local(tx: &Transaction, acct: AccountId, kind: OpKind, rows: &[Picked])
                     .collect();
                 set_labels(tx, acct, row, &labels)?;
             }
-            OpKind::Unarchive => add_label(tx, acct, row, "\\Inbox")?,
+            OpKind::Unarchive => {
+                if original.is_none_or(had_inbox) {
+                    add_label(tx, acct, row, "\\Inbox")?;
+                }
+            }
             OpKind::Trash | OpKind::Spam => {
                 let su = if kind == OpKind::Trash {
                     "\\Trash"
@@ -450,22 +477,19 @@ fn apply_local(tx: &Transaction, acct: AccountId, kind: OpKind, rows: &[Picked])
                 )?;
             }
             OpKind::Restore | OpKind::NotSpam => {
-                let folder = special_folder(tx, acct, "\\All")?;
+                let folder = match original {
+                    Some(o) => o.folder,
+                    None => special_folder(tx, acct, "\\All")?,
+                };
                 tx.execute(
                     "UPDATE messages SET folder_id = ?2, uid = 0 WHERE id = ?1",
                     params![row, folder],
                 )?;
-                add_label(tx, acct, row, "\\Inbox")?;
+                if original.is_none_or(had_inbox) {
+                    add_label(tx, acct, row, "\\Inbox")?;
+                }
             }
-            OpKind::DeleteForever => {
-                tx.execute(
-                    "UPDATE blobs SET refcount = refcount - 1
-                     WHERE hash = (SELECT raw_blob FROM messages WHERE id = ?1)",
-                    [row],
-                )?;
-                tx.execute("DELETE FROM messages_fts WHERE rowid = ?1", [row])?;
-                tx.execute("DELETE FROM messages WHERE id = ?1", [row])?;
-            }
+            OpKind::DeleteForever => delete_message_row(tx, row)?,
             OpKind::SetSeen(seen) => {
                 let bit = Flags::SEEN.bits();
                 tx.execute(
@@ -519,7 +543,7 @@ impl Store {
         if let OpKind::SetSeen(seen) = kind {
             picked.retain(|p| p.prior.flags.contains(Flags::SEEN) != seen);
         }
-        let applied = queue_local(&tx, acct, kind, thrid, &picked)?;
+        let applied = queue_local(&tx, acct, kind, thrid, &picked, None)?;
         tx.commit()?;
         self.remember(applied.1);
         Ok(applied.0)
@@ -530,7 +554,7 @@ impl Store {
     pub fn apply_mark_read_all(&mut self, acct: AccountId, thrid: u64) -> Result<Applied> {
         let tx = self.conn.transaction()?;
         let picked = pick_unread_in_thread(&tx, acct, thrid)?;
-        let applied = queue_local(&tx, acct, OpKind::SetSeen(true), thrid, &picked)?;
+        let applied = queue_local(&tx, acct, OpKind::SetSeen(true), thrid, &picked, None)?;
         tx.commit()?;
         self.remember(applied.1);
         Ok(applied.0)
@@ -597,7 +621,7 @@ impl Store {
                     if picked.is_empty() {
                         continue;
                     }
-                    let (a, _) = queue_local(&tx, acct, inv, thrid, &picked)?;
+                    let (a, _) = queue_local(&tx, acct, inv, thrid, &picked, Some(&messages))?;
                     applied.ops.extend(a.ops);
                     threads_touched.extend(a.threads.iter().map(|t| *t as i64));
                 }
@@ -612,19 +636,20 @@ impl Store {
     }
 
     /// Records the real UID once Gmail told it (after a move, UID was 0).
+    /// Only if the row is still in `folder`: an Undo may have moved it on.
+    /// Returns whether a row changed.
     pub fn set_uid(
         &mut self,
         acct: AccountId,
         gm_msgid: u64,
         folder: FolderId,
         uid: u32,
-    ) -> Result<()> {
-        self.conn.execute(
-            "UPDATE messages SET folder_id = ?3, uid = ?4
-             WHERE account_id = ?1 AND gm_msgid = ?2",
+    ) -> Result<bool> {
+        Ok(self.conn.execute(
+            "UPDATE messages SET uid = ?4
+             WHERE account_id = ?1 AND gm_msgid = ?2 AND folder_id = ?3",
             params![acct, gm_msgid as i64, folder, uid],
-        )?;
-        Ok(())
+        )? > 0)
     }
 }
 
@@ -636,6 +661,7 @@ fn queue_local(
     kind: OpKind,
     thrid: u64,
     picked: &[Picked],
+    exact: Option<&[Prior]>,
 ) -> Result<(Applied, Option<UndoEntry>)> {
     if picked.is_empty() {
         return Ok((Applied::default(), None));
@@ -645,8 +671,8 @@ fn queue_local(
     for p in picked {
         touched.insert(thread_of(tx, p.row)?);
     }
-    apply_local(tx, acct, kind, picked)?;
-    let op = enqueue_op(tx, acct, kind, thrid, &priors)?;
+    apply_local(tx, acct, kind, picked, exact)?;
+    let op = enqueue_op(tx, acct, kind, thrid, &priors, exact.is_some())?;
     let threads = refresh_all(tx, acct, &touched)?;
     Ok((
         Applied {
