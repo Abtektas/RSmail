@@ -161,13 +161,7 @@ impl GmailSession {
                         return Ok(());
                     }
                     let info = outcome.information.as_deref().unwrap_or("");
-                    if info.contains("THROTTLED") || info.contains("OVERQUOTA") {
-                        return Err(CoreError::Throttled);
-                    }
-                    if matches!(status, Status::No) {
-                        return Err(CoreError::Rejected(format!("{verb}: {info}")));
-                    }
-                    return Err(CoreError::Imap(format!("{verb} failed: {status:?} {info}")));
+                    return Err(no_or_bad(verb, matches!(status, Status::No), info));
                 }
                 other => on(other),
             }
@@ -185,6 +179,39 @@ impl GmailSession {
         uids.sort_unstable();
         uids.dedup();
         Ok(uids)
+    }
+}
+
+/// Error for a tagged NO or BAD. Gmail's temporary faults (and a NO on
+/// anything but a write command) are not the server refusing the request,
+/// so a retry can still work; only a NO on `UID STORE`, `UID MOVE` or
+/// `UID EXPUNGE` without such a sign is [`CoreError::Rejected`].
+fn no_or_bad(verb: &str, is_no: bool, info: &str) -> CoreError {
+    let up = info.to_ascii_uppercase();
+    let temporary = [
+        "THROTTLED",
+        "OVERQUOTA",
+        "UNAVAILABLE",
+        "LIMIT",
+        "INUSE",
+        "SERVERBUG",
+    ]
+    .iter()
+    .any(|code| up.contains(code))
+        || up.contains("SYSTEM ERROR");
+    if temporary {
+        return CoreError::Throttled;
+    }
+    let write = ["UID STORE", "UID MOVE", "UID EXPUNGE"]
+        .iter()
+        .any(|w| verb.starts_with(w));
+    if is_no && write {
+        CoreError::Rejected(format!("{verb}: {info}"))
+    } else {
+        CoreError::Imap(format!(
+            "{verb} failed: {}{info}",
+            if is_no { "No " } else { "Bad " }
+        ))
     }
 }
 
@@ -478,5 +505,48 @@ fn imap_err(e: async_imap::error::Error) -> CoreError {
     match e {
         async_imap::error::Error::Io(io) => CoreError::Io(io),
         other => CoreError::Imap(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_text_classification() {
+        for info in [
+            "[UNAVAILABLE] Temporary",
+            "[LIMIT] too many",
+            "[INUSE] busy",
+            "[SERVERBUG] x",
+            "[OVERQUOTA] x",
+            "THROTTLED",
+            "System Error",
+        ] {
+            assert!(
+                matches!(no_or_bad("UID STORE", true, info), CoreError::Throttled),
+                "{info}"
+            );
+        }
+        assert!(matches!(
+            no_or_bad("UID STORE", true, "no such"),
+            CoreError::Rejected(_)
+        ));
+        assert!(matches!(
+            no_or_bad("UID MOVE", true, ""),
+            CoreError::Rejected(_)
+        ));
+        assert!(matches!(
+            no_or_bad("UID EXPUNGE", true, ""),
+            CoreError::Rejected(_)
+        ));
+        assert!(matches!(
+            no_or_bad("UID SEARCH X-GM-MSGID", true, ""),
+            CoreError::Imap(_)
+        ));
+        assert!(matches!(
+            no_or_bad("UID STORE", false, ""),
+            CoreError::Imap(_)
+        ));
     }
 }

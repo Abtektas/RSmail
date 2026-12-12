@@ -412,3 +412,28 @@ async fn undone_op_is_skipped() {
     assert_eq!((r.done, r.failed), (0, 0));
     assert!(imap.write_calls().is_empty());
 }
+
+#[tokio::test]
+async fn transient_no_codes_retry() {
+    // Session maps NO [UNAVAILABLE] and friends to Throttled (unit-tested
+    // there); the runner must queue again, revert nothing, emit nothing.
+    let (mut f, mut imap, bus) = setup(&[(1, 7)]).await;
+    let mut rx = bus.subscribe();
+    let a = f
+        .store
+        .apply_action(f.acct, 7, Scope::Mail, Action::Archive)
+        .unwrap();
+    imap.fail_command("STORE_LABELS", CoreError::Throttled);
+    let r = drain(&mut imap, &mut f.store, f.acct, &bus, 50)
+        .await
+        .unwrap();
+    assert_eq!((r.done, r.failed), (0, 0));
+    assert!(r.threads.is_empty());
+    assert_eq!(
+        f.store.op_state(a.ops[0]).unwrap().as_deref(),
+        Some("queued")
+    );
+    assert_eq!(f.store.due_ops(f.acct, 52).unwrap()[0].attempts, 1);
+    assert!(!local_labels(&f, 7, 1).contains(&INBOX.to_string()));
+    assert!(rx.try_recv().is_err());
+}
