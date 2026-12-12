@@ -5,9 +5,13 @@ use rusqlite::Connection;
 use std::path::Path;
 
 /// Migration `i` takes the schema from version `i` to `i + 1`.
-const MIGRATIONS: &[&str] = &[V1, V2];
+const MIGRATIONS: &[&str] = &[V1, V2, V3];
 
 pub const LATEST: i64 = MIGRATIONS.len() as i64;
+
+/// Op queue: the `ops` table comes from V1; this adds the drain index.
+/// `state` is one of `queued`, `running`, `failed`.
+const V3: &str = "CREATE INDEX ops_due ON ops(account_id, state, next_attempt_at);";
 
 /// Remote images fetched for allowed mails, by URL.
 const V2: &str = r#"

@@ -1,8 +1,10 @@
 //! Local SQLite store: schema, message metadata, thread summaries, search.
 
 mod migrations;
+mod ops;
 mod threads;
 
+pub use ops::*;
 pub use threads::{Category, ThreadCursor, ThreadSummary, View};
 
 use crate::blobs::BlobHash;
