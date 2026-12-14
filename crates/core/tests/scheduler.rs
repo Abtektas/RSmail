@@ -216,6 +216,31 @@ async fn new_mail_published_before_deep_reconcile() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn new_mail_during_deep_reconcile_published_within_seconds() {
+    // The startup and wake reconcile takes minutes on a large mailbox; mail
+    // that arrives while it runs must not wait for its end.
+    let mut r = start(mailbox(60_000), None);
+    tokio::time::sleep(MIN).await;
+    r.fake.set_fetch_delay(Duration::from_secs(1));
+    r.handle.wake_now();
+    // Past the shallow pass and into the reconcile's flag chunks.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    drain(&mut r.rx);
+    let before = r.fake.fetch_changed_calls().len();
+    r.fake
+        .add(meta(60_001, 60_001, 60_001, Flags::empty(), &["\\Inbox"]));
+    // One reconcile step to finish, then SELECT and the new headers; not
+    // the shallow pass's six CHANGEDSINCE chunks of 1 s each.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(new_mail(&drain(&mut r.rx)), vec![60_001]);
+    assert!(
+        r.fake.fetch_changed_calls().len() > before,
+        "the reconcile was not running when the mail came"
+    );
+    r.handle.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn new_mail_not_stuck_behind_body_backlog() {
     let mut fake = mailbox(100);
     for uid in 1..=100 {

@@ -8,7 +8,7 @@
 
 use super::initial::{self, DEFAULT_WINDOW};
 use crate::gmail::{ImapOps, SpecialUse};
-use crate::store::Store;
+use crate::store::{FolderState, Store};
 use crate::{AccountId, FolderId, Result};
 
 /// Largest UID range per `CHANGEDSINCE` fetch.
@@ -80,17 +80,9 @@ pub async fn shallow(
         }
         let known_top = st.uidnext.saturating_sub(1);
 
-        if info.uidnext > st.uidnext {
-            let mut lo = st.uidnext.max(1);
-            while lo < info.uidnext {
-                let hi = lo.saturating_add(DEFAULT_WINDOW - 1).min(info.uidnext - 1);
-                let metas = imap.fetch_meta(lo..=hi).await?;
-                report.new.extend(store.upsert_messages(acct, id, &metas)?);
-                lo = hi + 1;
-            }
-            st.uidnext = info.uidnext;
-            store.save_folder_state(id, &st)?;
-        }
+        report
+            .new
+            .extend(fetch_new_uids(imap, store, acct, id, &mut st, info.uidnext).await?);
 
         if info.highestmodseq > st.highestmodseq {
             report
@@ -111,6 +103,55 @@ pub async fn shallow(
     }
     report.merge(resolve_unmapped(imap, store, acct).await?);
     report.finish(store, acct)
+}
+
+/// New mail in All Mail only: the cheap first part of [`shallow`], so a
+/// caller can publish it before the rest of the pass (on a large mailbox
+/// the `CHANGEDSINCE` chunks take seconds). [`shallow`] then finds
+/// nothing new there.
+pub async fn new_mail(
+    imap: &mut impl ImapOps,
+    store: &mut Store,
+    acct: AccountId,
+) -> Result<SyncReport> {
+    let mut report = SyncReport::default();
+    let id = store.ensure_special_folder(acct, SpecialUse::All.attr())?;
+    let mut st = store.folder_state(id)?;
+    if st.uidvalidity == 0 {
+        return Ok(report);
+    }
+    let info = imap.select(SpecialUse::All).await?;
+    if st.uidvalidity != info.uidvalidity {
+        return Ok(report); // `shallow` re-syncs the folder
+    }
+    report.new = fetch_new_uids(imap, store, acct, id, &mut st, info.uidnext).await?;
+    report.finish(store, acct)
+}
+
+/// Fetches the headers of UIDs from the stored `uidnext` up to `uidnext`
+/// of the selected folder and saves the new `uidnext`.
+async fn fetch_new_uids(
+    imap: &mut impl ImapOps,
+    store: &mut Store,
+    acct: AccountId,
+    id: FolderId,
+    st: &mut FolderState,
+    uidnext: u32,
+) -> Result<Vec<u64>> {
+    let mut new = Vec::new();
+    if uidnext <= st.uidnext {
+        return Ok(new);
+    }
+    let mut lo = st.uidnext.max(1);
+    while lo < uidnext {
+        let hi = lo.saturating_add(DEFAULT_WINDOW - 1).min(uidnext - 1);
+        let metas = imap.fetch_meta(lo..=hi).await?;
+        new.extend(store.upsert_messages(acct, id, &metas)?);
+        lo = hi + 1;
+    }
+    st.uidnext = uidnext;
+    store.save_folder_state(id, st)?;
+    Ok(new)
 }
 
 pub async fn deep(
