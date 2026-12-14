@@ -1,5 +1,6 @@
 //! Local SQLite store: schema, message metadata, thread summaries, search.
 
+mod contacts;
 mod drafts;
 mod migrations;
 mod ops;

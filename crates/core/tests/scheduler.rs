@@ -5,8 +5,9 @@ use rsmail_core::blobs::BlobStore;
 use rsmail_core::events::{CoreEvent, EventBus};
 use rsmail_core::gmail::SpecialUse;
 use rsmail_core::store::{Action, Flags, Scope, Store};
+use rsmail_core::sync::scheduler::Outbound;
 use rsmail_core::sync::scheduler::{Scheduler, SchedulerConfig, SchedulerHandle};
-use rsmail_core::testing::FakeImap;
+use rsmail_core::testing::{FakeImap, FakeSmtp};
 use rsmail_core::{AuthError, CoreError};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -23,6 +24,7 @@ struct Run {
     connects: Arc<AtomicUsize>,
     ops_queued: Arc<Notify>,
     db: std::path::PathBuf,
+    smtp: FakeSmtp,
     _dir: tempfile::TempDir,
 }
 
@@ -53,6 +55,7 @@ fn start(fake: FakeImap, fail: Option<fn() -> CoreError>) -> Run {
     };
     let ops_queued = Arc::new(Notify::new());
     let db = f.dir.path().join("mail.db");
+    let smtp = FakeSmtp::new();
     let handle = Scheduler::spawn(
         SchedulerConfig::default(),
         f.acct,
@@ -61,6 +64,10 @@ fn start(fake: FakeImap, fail: Option<fn() -> CoreError>) -> Run {
         blobs,
         bus,
         ops_queued.clone(),
+        Outbound {
+            smtp: Arc::new(smtp.clone()),
+            from: "user@example.com".into(),
+        },
     );
     Run {
         fake,
@@ -69,6 +76,7 @@ fn start(fake: FakeImap, fail: Option<fn() -> CoreError>) -> Run {
         connects,
         ops_queued,
         db,
+        smtp,
         _dir: f.dir,
     }
 }
@@ -376,5 +384,41 @@ async fn op_notify_stops_body_slice() {
         1,
         "the slice would take ~20 s more"
     );
+    r.handle.shutdown().await;
+}
+
+/// Real time: the outbox runs on wall-clock seconds.
+#[tokio::test]
+async fn scheduler_wakes_for_due_send() {
+    use rsmail_core::compose::Draft;
+    use rsmail_core::compose::mime::build;
+
+    let r = start(mailbox(1), None);
+    let mut store = Store::open(&r.db).unwrap();
+    let acct = store.ensure_account("user@example.com").unwrap();
+    let blobs = BlobStore::new(r._dir.path().join("blobs"));
+    let draft = Draft {
+        to: vec!["bob@example.com".into()],
+        subject: "Hi".into(),
+        html: "<p>x</p>".into(),
+        ..Draft::default()
+    };
+    let id = store.save_draft(acct, &draft).unwrap();
+    let built = build(&draft, "user@example.com", &blobs, 0).unwrap();
+    let raw = blobs.put(&built.raw).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    store.enqueue_send(acct, id, &built, &raw, now + 1).unwrap();
+    // What `MailService::send` does; no IDLE change follows.
+    r.ops_queued.notify_one();
+    for _ in 0..40 {
+        if !r.smtp.sent().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(r.smtp.sent().len(), 1, "sent within 4 s of queueing");
     r.handle.shutdown().await;
 }

@@ -29,7 +29,7 @@ fn backoff(attempts: u32) -> i64 {
 #[allow(clippy::too_many_arguments)]
 pub async fn send_due(
     imap: &mut impl ImapOps,
-    smtp: &impl SmtpSender,
+    smtp: &dyn SmtpSender,
     store: &mut Store,
     blobs: &BlobStore,
     acct: AccountId,

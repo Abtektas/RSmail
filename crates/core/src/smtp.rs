@@ -6,6 +6,7 @@ use lettre::transport::smtp::AsyncSmtpTransport;
 use lettre::transport::smtp::authentication::{Credentials, Mechanism};
 use lettre::{AsyncTransport, Tokio1Executor};
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,14 +31,27 @@ pub enum SmtpError {
     AfterData(String),
 }
 
+pub type SendFuture<'a> = Pin<Box<dyn Future<Output = Result<(), SmtpError>> + Send + 'a>>;
+
+/// Object safe, so the service and the scheduler hold an
+/// `Arc<dyn SmtpSender>` without another type parameter.
 pub trait SmtpSender: Send + Sync {
     /// Hands `raw` to the server for every address in `rcpt`.
-    fn send(
-        &self,
-        envelope_from: &str,
-        rcpt: &[String],
-        raw: &[u8],
-    ) -> impl Future<Output = Result<(), SmtpError>> + Send;
+    fn send<'a>(
+        &'a self,
+        envelope_from: &'a str,
+        rcpt: &'a [String],
+        raw: &'a [u8],
+    ) -> SendFuture<'a>;
+}
+
+/// Used until a real sender is set: every send waits for a retry.
+pub struct NoSmtp;
+
+impl SmtpSender for NoSmtp {
+    fn send<'a>(&'a self, _: &'a str, _: &'a [String], _: &'a [u8]) -> SendFuture<'a> {
+        Box::pin(async { Err(SmtpError::Transient("sending is not set up".into())) })
+    }
 }
 
 /// Gmail's submission server, `smtp.gmail.com:465` with implicit TLS and
@@ -57,7 +71,18 @@ impl GmailSmtp {
 }
 
 impl SmtpSender for GmailSmtp {
-    async fn send(
+    fn send<'a>(
+        &'a self,
+        envelope_from: &'a str,
+        rcpt: &'a [String],
+        raw: &'a [u8],
+    ) -> SendFuture<'a> {
+        Box::pin(self.send_now(envelope_from, rcpt, raw))
+    }
+}
+
+impl GmailSmtp {
+    async fn send_now(
         &self,
         envelope_from: &str,
         rcpt: &[String],

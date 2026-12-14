@@ -16,6 +16,8 @@ use crate::blobs::BlobStore;
 use crate::events::{CoreEvent, EventBus, SyncHealth};
 use crate::gmail::{Idle, IdleOutcome, ImapOps, SpecialUse};
 use crate::ops;
+use crate::outbox;
+use crate::smtp::SmtpSender;
 use crate::store::Store;
 use crate::sync::bodies::{self, ByteBudget, DEFAULT_DAILY_BYTES};
 use crate::sync::incremental::{self, ReconcileCursor, SyncReport};
@@ -105,9 +107,17 @@ impl SchedulerHandle {
     }
 }
 
+/// How the worker sends queued mail.
+pub struct Outbound {
+    pub smtp: Arc<dyn SmtpSender>,
+    /// The account address, the SMTP envelope sender.
+    pub from: String,
+}
+
 pub struct Scheduler;
 
 impl Scheduler {
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn<S, C, Fut>(
         cfg: SchedulerConfig,
         acct: AccountId,
@@ -116,6 +126,7 @@ impl Scheduler {
         blobs: BlobStore,
         bus: EventBus,
         ops_queued: Arc<Notify>,
+        outbound: Outbound,
     ) -> SchedulerHandle
     where
         S: ImapOps + Idle + Send + 'static,
@@ -136,6 +147,7 @@ impl Scheduler {
             store,
             blobs,
             bus,
+            outbound,
             changed: changed.clone(),
             dirty: dirty.clone(),
             wake: wake_rx.clone(),
@@ -212,6 +224,7 @@ struct Worker<C> {
     store: Store,
     blobs: BlobStore,
     bus: EventBus,
+    outbound: Outbound,
     changed: Arc<Notify>,
     /// Set by IDLE on a change; cuts a body slice short.
     dirty: Arc<AtomicBool>,
@@ -268,7 +281,7 @@ where
                         let pause = if more_bodies {
                             Duration::ZERO
                         } else {
-                            self.cfg.shallow_every
+                            self.cfg.shallow_every.min(self.until_next_send())
                         };
                         match self.wait(pause, true).await {
                             Woke::Shutdown => return,
@@ -289,6 +302,9 @@ where
 
     fn start_ops(&mut self) -> Result<()> {
         self.store.requeue_running(self.acct)?;
+        // A send cut off mid-way is checked against Gmail before it goes
+        // again.
+        self.store.requeue_sending(self.acct)?;
         self.store
             .prune_failed(self.acct, unix_now() - FAILED_OP_KEEP_SECS)
     }
@@ -298,6 +314,18 @@ where
     async fn pass(&mut self, conn: &mut S) -> Result<bool> {
         // This pass sees every change made until now.
         self.dirty.store(false, Ordering::SeqCst);
+        // Mail whose undo window ended goes before anything else.
+        outbox::send_due(
+            conn,
+            self.outbound.smtp.as_ref(),
+            &mut self.store,
+            &self.blobs,
+            self.acct,
+            &self.outbound.from,
+            &self.bus,
+            unix_now(),
+        )
+        .await?;
         // User actions first: the pass below must not look at stale server
         // state for messages the user already moved.
         let sent = ops::drain(conn, &mut self.store, self.acct, &self.bus, unix_now()).await?;
@@ -407,6 +435,15 @@ where
                     self.emit_status();
                 }
             }
+        }
+    }
+
+    /// Time until the next queued send is due; at least 1 s, so a row the
+    /// clock has not reached yet cannot spin the loop.
+    fn until_next_send(&self) -> Duration {
+        match self.store.next_send_at(self.acct) {
+            Ok(Some(at)) => Duration::from_secs((at - unix_now()).max(1) as u64),
+            _ => FOREVER,
         }
     }
 

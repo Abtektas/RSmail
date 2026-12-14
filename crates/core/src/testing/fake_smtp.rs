@@ -1,4 +1,4 @@
-use crate::smtp::{SmtpError, SmtpSender};
+use crate::smtp::{SendFuture, SmtpError, SmtpSender};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
@@ -45,22 +45,25 @@ impl FakeSmtp {
 }
 
 impl SmtpSender for FakeSmtp {
-    async fn send(
-        &self,
-        envelope_from: &str,
-        rcpt: &[String],
-        raw: &[u8],
-    ) -> Result<(), SmtpError> {
+    fn send<'a>(
+        &'a self,
+        envelope_from: &'a str,
+        rcpt: &'a [String],
+        raw: &'a [u8],
+    ) -> SendFuture<'a> {
         let mut s = self.state.lock().unwrap();
         s.attempts += 1;
-        if let Some(e) = s.failures.pop_front() {
-            return Err(e);
-        }
-        s.sent.push(SentMail {
-            from: envelope_from.to_owned(),
-            rcpt: rcpt.to_vec(),
-            raw: raw.to_vec(),
-        });
-        Ok(())
+        let out = match s.failures.pop_front() {
+            Some(e) => Err(e),
+            None => {
+                s.sent.push(SentMail {
+                    from: envelope_from.to_owned(),
+                    rcpt: rcpt.to_vec(),
+                    raw: raw.to_vec(),
+                });
+                Ok(())
+            }
+        };
+        Box::pin(async move { out })
     }
 }

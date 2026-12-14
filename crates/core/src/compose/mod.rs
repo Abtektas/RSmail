@@ -7,9 +7,10 @@ use crate::blobs::BlobHash;
 use serde::{Deserialize, Serialize};
 
 /// What a draft was started as. Decides the prefill and the headers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DraftKind {
+    #[default]
     New,
     Reply,
     ReplyAll,
@@ -52,7 +53,7 @@ pub struct AttachmentRef {
 
 /// A mail being written. Recipients are RFC 5322 address strings
 /// (`a@x.com` or `Name <a@x.com>`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Draft {
     pub id: Option<DraftId>,
     pub kind: DraftKind,

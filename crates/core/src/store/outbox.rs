@@ -93,6 +93,16 @@ impl Store {
         .collect()
     }
 
+    /// When the next queued send is due (undo window and backoff), if any.
+    pub fn next_send_at(&self, acct: AccountId) -> Result<Option<i64>> {
+        Ok(self.conn.query_row(
+            "SELECT MIN(MAX(send_after, COALESCE(next_attempt_at, 0))) FROM outbox
+             WHERE account_id = ?1 AND state = 'scheduled'",
+            [acct],
+            |r| r.get(0),
+        )?)
+    }
+
     /// `scheduled → sending`. False if the row was cancelled or taken.
     pub fn start_send(&mut self, id: OutboxId) -> Result<bool> {
         Ok(self.conn.execute(
