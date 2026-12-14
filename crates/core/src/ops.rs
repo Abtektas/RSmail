@@ -22,7 +22,8 @@ pub struct DrainReport {
     pub done: u32,
     /// Ops that failed for good, in whole or in part.
     pub failed: u32,
-    /// Threads whose rows the runner changed (reverts).
+    /// Threads whose rows the runner changed (reverts, and changes read
+    /// back from Gmail when an op ended).
     pub threads: Vec<u64>,
 }
 
@@ -60,7 +61,10 @@ pub async fn drain(
             continue;
         }
         match run_op(imap, store, acct, &op).await {
-            Ok(out) => settle(store, acct, bus, &op, out, &mut report)?,
+            Ok(out) => {
+                settle(store, acct, bus, &op, out, &mut report)?;
+                read_back(imap, store, acct, &op.messages, &mut report).await?;
+            }
             Err(e) => match classify(&e) {
                 Class::Permanent => {
                     let mut threads = store.revert_messages(acct, &op.messages)?;
@@ -80,6 +84,7 @@ pub async fn drain(
                     report.failed += 1;
                     report.threads.extend(&threads);
                     announce_failure(store, acct, bus, &op, &threads);
+                    read_back(imap, store, acct, &op.messages, &mut report).await?;
                 }
                 Class::Transient => {
                     requeue(store, &op, &e, now)?;
@@ -127,6 +132,60 @@ fn classify(e: &CoreError) -> Class {
 fn requeue(store: &mut Store, op: &Op, e: &CoreError, now: i64) -> Result<()> {
     let delay = 1i64 << (op.attempts + 1).min(9);
     store.retry_op(op.id, &e.to_string(), now + delay.min(BACKOFF_MAX_SECS))
+}
+
+/// Reads the flags and labels of an ended op's messages back from Gmail.
+/// Sync leaves a row alone while an op is pending, so a change made in
+/// Gmail meanwhile would otherwise wait for the next deep reconcile: the
+/// revert of a failed op puts back older labels, and Gmail may not bump
+/// MODSEQ for a STORE that changed nothing. Rows without a known UID are
+/// left to sync. `Err` only when the connection or the store is gone.
+async fn read_back(
+    imap: &mut impl ImapOps,
+    store: &mut Store,
+    acct: AccountId,
+    priors: &[Prior],
+    report: &mut DrainReport,
+) -> Result<()> {
+    let mut by_folder: Vec<(FolderId, Vec<u32>)> = Vec::new();
+    for p in priors {
+        let Some((folder, uid)) = store.message_location(acct, p.gm_msgid)? else {
+            continue;
+        };
+        if uid == 0 {
+            continue;
+        }
+        match by_folder.iter_mut().find(|(f, _)| *f == folder) {
+            Some((_, uids)) => uids.push(uid),
+            None => by_folder.push((folder, vec![uid])),
+        }
+    }
+    for (folder, uids) in by_folder {
+        let Some(su) = store
+            .folder_special_use(folder)?
+            .and_then(|a| SpecialUse::from_attr(&a))
+        else {
+            continue;
+        };
+        let res = async {
+            imap.select(su).await?;
+            let mut updates = Vec::new();
+            for uid in uids {
+                updates.extend(imap.fetch_changed(0, uid..=uid).await?);
+            }
+            Ok::<_, CoreError>(updates)
+        }
+        .await;
+        let updates = match res {
+            Ok(u) => u,
+            Err(e) if matches!(classify(&e), Class::Reconnect | Class::Fatal) => return Err(e),
+            // The op is settled; the next deep reconcile catches up.
+            Err(_) => continue,
+        };
+        let changed = store.apply_flag_updates(acct, folder, &updates)?;
+        report.threads.extend(store.thread_ids(acct, &changed)?);
+    }
+    Ok(())
 }
 
 /// Records what a finished run did to the queue and the store.
