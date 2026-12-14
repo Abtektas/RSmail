@@ -110,8 +110,9 @@ async fn sync_window(
     store.remove_unmapped(acct, folder_id).map(Some)
 }
 
-/// Fills `messages.category` from Gmail's category search.
-pub async fn backfill_categories(
+/// Fills `messages.category` from Gmail's category search, and the
+/// attachment marker of messages whose body is not downloaded yet.
+pub async fn backfill_from_search(
     imap: &mut impl ImapOps,
     store: &mut Store,
     acct: AccountId,
@@ -122,5 +123,8 @@ pub async fn backfill_categories(
         let uids = imap.search_raw(&format!("category:{c}")).await?;
         store.set_category_for_uids(folder_id, &uids, c)?;
     }
+    // Until a body is downloaded only Gmail knows about its attachments.
+    let uids = imap.search_raw("has:attachment").await?;
+    store.mark_attachments_for_uids(folder_id, &uids)?;
     Ok(())
 }

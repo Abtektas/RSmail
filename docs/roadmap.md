@@ -14,6 +14,8 @@ Tasarım: [2026-12-10-gmail-client-design.md](2026-12-10-gmail-client-design.md)
 | F6 Local LLM | `core::ai`, özet, sınıflandırma, embedding araması | Arayüz LLM'i hiç beklemez | ayrı plan | 2 hafta |
 | F7 Çoklu hesap | Hesap başına senkron, birleşik gelen kutusu | | ayrı plan | 1–2 hafta |
 
+Hardening before F3 (2026-12-14): [plan](superpowers/plans/2026-12-14-hardening-pre-f3.md), [results](hardening-acceptance.md).
+
 Kural: her faz kendi planıyla başlar. Planlar bir önceki fazın gerçek sonuçlarına göre yazılır.
 
 ## Public release (before making the repo public)

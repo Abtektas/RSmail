@@ -117,3 +117,11 @@ fn pdf_part_bytes_roundtrip() {
     let bytes = mime::part_bytes(raw.as_bytes(), part.idx).unwrap();
     assert_eq!(Sha256::digest(&bytes), Sha256::digest(&pdf));
 }
+
+#[test]
+fn gmail_reaction_part_is_not_an_attachment() {
+    // Gmail sends an emoji reaction as one more alternative of the body.
+    let p = mime::parse(&corpus("gmail-reaction.eml"));
+    assert!(p.parts.is_empty(), "{:?}", p.parts);
+    assert!(p.text.unwrap().contains("reacted"));
+}

@@ -161,8 +161,9 @@ async fn health_warning_after_5_min_of_failures() {
 async fn categories_after_initial_sync_deep_daily() {
     let r = start(mailbox(3), None);
     tokio::time::sleep(MIN).await;
-    // The initial sync ends with the category backfill: 5 X-GM-RAW searches.
-    assert_eq!(r.fake.search_raw_calls(), 5);
+    // The initial sync ends with the search backfill: 5 category searches
+    // and `has:attachment`.
+    assert_eq!(r.fake.search_raw_calls(), 6);
     assert!(
         r.fake
             .fetch_changed_calls()
@@ -171,10 +172,10 @@ async fn categories_after_initial_sync_deep_daily() {
         "no full flag scan right after the initial sync"
     );
     tokio::time::sleep(12 * 60 * MIN).await;
-    assert_eq!(r.fake.search_raw_calls(), 5);
+    assert_eq!(r.fake.search_raw_calls(), 6);
     tokio::time::sleep(12 * 60 * MIN).await;
     // A deep pass ends with the category backfill too.
-    assert_eq!(r.fake.search_raw_calls(), 10);
+    assert_eq!(r.fake.search_raw_calls(), 12);
     r.handle.shutdown().await;
 }
 
@@ -211,6 +212,31 @@ async fn new_mail_published_before_deep_reconcile() {
     r.handle.wake_now(); // a wake also asks for a deep reconcile
     tokio::time::sleep(Duration::from_millis(4500)).await;
     assert_eq!(new_mail(&drain(&mut r.rx)), vec![20_001]);
+    r.handle.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn new_mail_during_deep_reconcile_published_within_seconds() {
+    // The startup and wake reconcile takes minutes on a large mailbox; mail
+    // that arrives while it runs must not wait for its end.
+    let mut r = start(mailbox(60_000), None);
+    tokio::time::sleep(MIN).await;
+    r.fake.set_fetch_delay(Duration::from_secs(1));
+    r.handle.wake_now();
+    // Past the shallow pass and into the reconcile's flag chunks.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    drain(&mut r.rx);
+    let before = r.fake.fetch_changed_calls().len();
+    r.fake
+        .add(meta(60_001, 60_001, 60_001, Flags::empty(), &["\\Inbox"]));
+    // One reconcile step to finish, then SELECT and the new headers; not
+    // the shallow pass's six CHANGEDSINCE chunks of 1 s each.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(new_mail(&drain(&mut r.rx)), vec![60_001]);
+    assert!(
+        r.fake.fetch_changed_calls().len() > before,
+        "the reconcile was not running when the mail came"
+    );
     r.handle.shutdown().await;
 }
 

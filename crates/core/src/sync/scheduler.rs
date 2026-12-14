@@ -306,6 +306,9 @@ where
         }
         let synced = SpecialUse::SYNCED.map(SpecialUse::attr);
         let initial_done = self.store.initial_sync_done(self.acct, &synced)?;
+        // New mail first: the rest of the shallow pass takes seconds more.
+        let report = incremental::new_mail(conn, &mut self.store, self.acct).await?;
+        self.publish(&report)?;
         let report = incremental::shallow(conn, &mut self.store, self.acct).await?;
         self.publish(&report)?;
         if initial_done && (self.deep.is_some() || Instant::now() >= self.next_deep) {
@@ -330,7 +333,7 @@ where
             if initial::step(conn, &mut self.store, self.acct, self.cfg.initial_window).await? {
                 // Headers were just fetched in full: only categories are
                 // missing, a deep reconcile can wait its turn.
-                initial::backfill_categories(conn, &mut self.store, self.acct).await?;
+                initial::backfill_from_search(conn, &mut self.store, self.acct).await?;
                 self.next_deep = Instant::now() + self.cfg.deep_every;
             }
             return Ok(true);

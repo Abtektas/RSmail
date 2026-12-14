@@ -598,3 +598,49 @@ async fn failed_delete_forever_restores_row() {
     );
     assert_eq!(f.store.thread_messages(f.acct, 7).unwrap().len(), 1);
 }
+
+/// Someone adds a label in Gmail web while the op waits in the queue. Sync
+/// does not touch a row with a pending op, so the change reaches the store
+/// only if the runner reads the message back when the op ends.
+async fn label_added_in_gmail_while_pending(fail: bool) -> (Fixture, Vec<String>) {
+    let (mut f, mut imap, bus) = setup(&[(1, 7)]).await;
+    f.store
+        .apply_action(f.acct, 7, Scope::Mail, Action::Archive)
+        .unwrap();
+    imap.set_labels(1, &[INBOX, "Work"]);
+    if fail {
+        imap.fail_command("STORE_LABELS", CoreError::Rejected("no".into()));
+    }
+    drain(&mut imap, &mut f.store, f.acct, &bus, 0)
+        .await
+        .unwrap();
+    let server = if fail {
+        vec![INBOX.to_string(), "Work".to_string()]
+    } else {
+        server_labels(&mut imap, SpecialUse::All, 1).await
+    };
+    (f, server)
+}
+
+#[tokio::test]
+async fn done_op_reads_back_changes_made_in_gmail_meanwhile() {
+    // Gmail may not bump MODSEQ for a STORE that changes nothing, so the
+    // next shallow pass cannot be trusted to bring the label in.
+    let (f, server) = label_added_in_gmail_while_pending(false).await;
+    let mut local = local_labels(&f, 7, 1);
+    local.sort();
+    let mut server = server;
+    server.sort();
+    assert_eq!(local, server);
+    assert!(local.contains(&"Work".to_string()));
+}
+
+#[tokio::test]
+async fn failed_op_reads_back_changes_made_in_gmail_meanwhile() {
+    // The revert puts back the labels from before the action, which lack
+    // the one added in Gmail.
+    let (f, _) = label_added_in_gmail_while_pending(true).await;
+    let local = local_labels(&f, 7, 1);
+    assert!(local.contains(&"Work".to_string()), "{local:?}");
+    assert!(local.contains(&INBOX.to_string()), "{local:?}");
+}

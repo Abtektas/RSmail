@@ -64,7 +64,7 @@ export const strings = {
   deleteForeverTitle: 'Delete forever?',
   deleteForeverBody: 'This cannot be undone.',
   delete: 'Delete',
-  actionFailed: (action: string, subject: string) => `Couldn't ${action} “${subject}”. Restored.`,
+  actionFailed: (action: string, subject: string) => `Couldn't ${action} “${subject}”. Nothing changed.`,
   actionTips: {
     archive: 'Archive',
     trash: 'Delete',

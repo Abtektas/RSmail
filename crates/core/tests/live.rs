@@ -312,3 +312,43 @@ async fn live_copyuid_from_trash() {
     move_test_mail(&mut imap, msgid, SpecialUse::Trash).await;
     restore_to_inbox(&mut imap, msgid).await;
 }
+
+/// IDLE latency probe (hardening acceptance): appends `MAILCLIENT_PROBES`
+/// (default 5) mails with the subject `RSmail IDLE probe <n>` to the Inbox,
+/// 45 s apart, and prints the wall-clock time of each APPEND in ms. Run
+/// `mailctl sync` with timestamped output next to it and compare.
+#[tokio::test]
+#[ignore = "needs MAILCLIENT_LIVE=1 and a real account; appends test mails"]
+async fn live_idle_probe() {
+    let Some(email) = live_env() else { return };
+    let tm = tokens(&email).await;
+    let mut imap = GmailSession::connect(&email, &tm).await.unwrap();
+    let n: u32 = std::env::var("MAILCLIENT_PROBES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5);
+    for k in 1..=n {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        let raw = format!(
+            "From: {email}\r\nTo: {email}\r\nSubject: RSmail IDLE probe {k}\r\n\
+             Message-ID: <rsmail-idle-probe-{}-{k}@rsmail.test>\r\n\
+             Content-Type: text/plain; charset=utf-8\r\n\r\n\
+             IDLE latency probe for RSmail. Safe to delete.\r\n",
+            now.as_secs()
+        );
+        imap.append_to_inbox(raw.as_bytes()).await.unwrap();
+        let done = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        println!(
+            "probe {k}: append start {} ms, append done {} ms",
+            now.as_millis(),
+            done.as_millis()
+        );
+        if k < n {
+            tokio::time::sleep(std::time::Duration::from_secs(45)).await;
+        }
+    }
+}
