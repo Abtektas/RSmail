@@ -5,13 +5,40 @@ use rusqlite::Connection;
 use std::path::Path;
 
 /// Migration `i` takes the schema from version `i` to `i + 1`.
-const MIGRATIONS: &[&str] = &[V1, V2, V3];
+const MIGRATIONS: &[&str] = &[V1, V2, V3, V4];
 
 pub const LATEST: i64 = MIGRATIONS.len() as i64;
 
 /// Op queue: the `ops` table comes from V1; this adds the drain index.
 /// `state` is one of `queued`, `running`, `failed`.
 const V3: &str = "CREATE INDEX ops_due ON ops(account_id, state, next_attempt_at);";
+
+/// F3a compose: richer drafts and the persistent outbox.
+const V4: &str = r#"
+ALTER TABLE drafts ADD COLUMN kind TEXT NOT NULL DEFAULT 'new';
+ALTER TABLE drafts ADD COLUMN "references" TEXT;
+ALTER TABLE drafts ADD COLUMN forward_of INTEGER;
+ALTER TABLE drafts ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE drafts ADD COLUMN text TEXT;
+ALTER TABLE drafts ADD COLUMN created_at INTEGER;
+
+CREATE TABLE outbox (
+    id              INTEGER PRIMARY KEY,
+    account_id      INTEGER NOT NULL REFERENCES accounts(id),
+    draft_id        INTEGER NOT NULL,
+    message_id      TEXT NOT NULL,
+    raw_blob        TEXT NOT NULL,
+    rcpt_json       TEXT NOT NULL,
+    state           TEXT NOT NULL,
+    send_after      INTEGER NOT NULL,
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at INTEGER,
+    last_error      TEXT,
+    created_at      INTEGER NOT NULL DEFAULT (unixepoch()),
+    sent_at         INTEGER
+);
+CREATE INDEX outbox_due ON outbox(account_id, state, send_after);
+"#;
 
 /// Remote images fetched for allowed mails, by URL.
 const V2: &str = r#"

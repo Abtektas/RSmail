@@ -1,0 +1,68 @@
+//! Writing mail: drafts, reply and forward prefill, and the outgoing MIME.
+
+use crate::blobs::BlobHash;
+use serde::{Deserialize, Serialize};
+
+/// What a draft was started as. Decides the prefill and the headers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftKind {
+    New,
+    Reply,
+    ReplyAll,
+    Forward,
+}
+
+impl DraftKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DraftKind::New => "new",
+            DraftKind::Reply => "reply",
+            DraftKind::ReplyAll => "reply_all",
+            DraftKind::Forward => "forward",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<DraftKind> {
+        Some(match s {
+            "new" => DraftKind::New,
+            "reply" => DraftKind::Reply,
+            "reply_all" => DraftKind::ReplyAll,
+            "forward" => DraftKind::Forward,
+            _ => return None,
+        })
+    }
+}
+
+/// Row id of a draft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DraftId(pub i64);
+
+/// A file attached to a draft. The bytes live in the blob store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentRef {
+    pub blob: BlobHash,
+    pub name: String,
+    pub mime: String,
+    pub size: u64,
+}
+
+/// A mail being written. Recipients are RFC 5322 address strings
+/// (`a@x.com` or `Name <a@x.com>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Draft {
+    pub id: Option<DraftId>,
+    pub kind: DraftKind,
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub bcc: Vec<String>,
+    pub subject: String,
+    pub html: String,
+    pub text: String,
+    pub in_reply_to: Option<String>,
+    pub references: Option<String>,
+    /// `gm_msgid` of the forwarded message.
+    pub forward_of: Option<u64>,
+    pub attachments: Vec<AttachmentRef>,
+    pub updated_at: i64,
+}

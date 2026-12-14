@@ -1,0 +1,120 @@
+mod common;
+
+use common::fixture;
+use rsmail_core::blobs::BlobHash;
+use rsmail_core::compose::{AttachmentRef, Draft, DraftKind};
+use rsmail_core::store::Store;
+
+fn sample() -> Draft {
+    Draft {
+        id: None,
+        kind: DraftKind::Reply,
+        to: vec!["alice@example.com".into()],
+        cc: vec!["Bob <bob@example.com>".into()],
+        bcc: vec!["carol@example.com".into()],
+        subject: "Çalışma ğüşiöç".into(),
+        html: "<p>Merhaba</p>".into(),
+        text: "Merhaba".into(),
+        in_reply_to: Some("<a@x>".into()),
+        references: Some("<r@x> <a@x>".into()),
+        forward_of: Some(42),
+        attachments: vec![AttachmentRef {
+            blob: BlobHash("ab".repeat(32)),
+            name: "rapor.pdf".into(),
+            mime: "application/pdf".into(),
+            size: 1234,
+        }],
+        updated_at: 100,
+    }
+}
+
+#[test]
+fn draft_round_trip() {
+    let mut f = fixture();
+    let id = f.store.save_draft(f.acct, &sample()).unwrap();
+    let got = f.store.get_draft(f.acct, id).unwrap().unwrap();
+    assert_eq!(got.id, Some(id));
+    assert_eq!(Draft { id: None, ..got }, sample());
+}
+
+#[test]
+fn save_twice_updates_same_row() {
+    let mut f = fixture();
+    let id = f.store.save_draft(f.acct, &sample()).unwrap();
+    let mut d = sample();
+    d.id = Some(id);
+    d.subject = "changed".into();
+    d.updated_at = 200;
+    assert_eq!(f.store.save_draft(f.acct, &d).unwrap(), id);
+    let all = f.store.list_drafts(f.acct).unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].subject, "changed");
+}
+
+#[test]
+fn list_newest_first() {
+    let mut f = fixture();
+    let mut old = sample();
+    old.updated_at = 10;
+    old.subject = "old".into();
+    let mut new = sample();
+    new.updated_at = 20;
+    new.subject = "new".into();
+    f.store.save_draft(f.acct, &old).unwrap();
+    f.store.save_draft(f.acct, &new).unwrap();
+    let subjects: Vec<_> = f
+        .store
+        .list_drafts(f.acct)
+        .unwrap()
+        .into_iter()
+        .map(|d| d.subject)
+        .collect();
+    assert_eq!(subjects, ["new", "old"]);
+}
+
+#[test]
+fn delete_removes() {
+    let mut f = fixture();
+    let id = f.store.save_draft(f.acct, &sample()).unwrap();
+    f.store.delete_draft(f.acct, id).unwrap();
+    assert!(f.store.get_draft(f.acct, id).unwrap().is_none());
+    assert!(f.store.list_drafts(f.acct).unwrap().is_empty());
+}
+
+#[test]
+fn migrate_from_v3_keeps_old_drafts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mail.db");
+    let acct = {
+        let mut s = Store::open(&path).unwrap();
+        s.ensure_account("user@example.com").unwrap()
+    };
+    // Turn the file back into a V3 database with one old-style draft.
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch(
+            "DROP TABLE outbox;
+             ALTER TABLE drafts DROP COLUMN kind;
+             ALTER TABLE drafts DROP COLUMN \"references\";
+             ALTER TABLE drafts DROP COLUMN forward_of;
+             ALTER TABLE drafts DROP COLUMN attachments_json;
+             ALTER TABLE drafts DROP COLUMN text;
+             ALTER TABLE drafts DROP COLUMN created_at;
+             PRAGMA user_version = 3;",
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO drafts(account_id, subject, html, to_json, updated_at)
+             VALUES (?1, 'eski', '<p>x</p>', '[\"a@x.com\"]', 5)",
+            [acct],
+        )
+        .unwrap();
+    }
+    let s = Store::open(&path).unwrap();
+    let all = s.list_drafts(acct).unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].kind, DraftKind::New);
+    assert_eq!(all[0].subject, "eski");
+    assert_eq!(all[0].to, ["a@x.com"]);
+    assert!(all[0].attachments.is_empty());
+}

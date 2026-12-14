@@ -3,6 +3,7 @@
 
 pub mod auth;
 pub mod blobs;
+pub mod compose;
 pub mod error;
 pub mod events;
 pub mod gmail;
