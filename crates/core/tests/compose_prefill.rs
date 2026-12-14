@@ -132,3 +132,17 @@ fn quote_is_marked_for_reopening() {
     let f = forward(&orig(), 0);
     assert!(f.html.starts_with(&format!("<p></p>{QUOTE_MARK}")));
 }
+
+#[test]
+fn reply_to_note_to_self_goes_to_me() {
+    let mut o = orig();
+    o.from = "Burak <burak@x.com>".into();
+    o.to = vec!["Burak <BURAK@x.com>".into()];
+    o.cc = vec![];
+    let d = reply(&o, "burak@x.com", false, 0);
+    assert_eq!(d.to, ["Burak <burak@x.com>"], "as in Gmail: back to me");
+    assert_eq!(
+        reply(&o, "burak@x.com", true, 0).to,
+        ["Burak <burak@x.com>"]
+    );
+}

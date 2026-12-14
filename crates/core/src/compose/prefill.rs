@@ -78,6 +78,10 @@ pub fn reply(orig: &Original, me: &str, all: bool, tz_offset_secs: i32) -> Draft
         orig.to.iter().for_each(|a| take(&mut to, a));
         orig.cc.iter().for_each(|a| take(&mut cc, a));
     }
+    // A note to self: nobody else to answer, so back to me, as in Gmail.
+    if own && to.is_empty() && cc.is_empty() {
+        to.push(target.clone());
+    }
     let references = match (&orig.references, &orig.message_id) {
         (Some(r), Some(m)) => Some(format!("{r} {m}")),
         (None, Some(m)) => Some(m.clone()),
