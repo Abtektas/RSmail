@@ -143,6 +143,9 @@ pub struct ReconcileCursor {
     removed: bool,
     /// Next UID whose flags and labels are compared.
     lo: u32,
+    /// UIDVALIDITY of `folder` when its step started: `removed` and `lo`
+    /// mean nothing under another one.
+    uidvalidity: u32,
 }
 
 /// Deep reconcile from `cur`. Between steps (a folder's UID diff, a chunk
@@ -171,6 +174,14 @@ pub async fn reconcile_until(
         }
         if progressed && stop() {
             return Ok((report.finish(store, acct)?, false));
+        }
+        if cur.uidvalidity != st.uidvalidity {
+            // New folder, or Gmail renumbered it since the stop: start over.
+            *cur = ReconcileCursor {
+                folder: cur.folder,
+                uidvalidity: st.uidvalidity,
+                ..Default::default()
+            };
         }
         imap.select(folder).await?;
         if !cur.removed {

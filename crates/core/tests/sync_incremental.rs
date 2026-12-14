@@ -413,3 +413,49 @@ async fn deep_reconcile_stops_between_steps_and_resumes() {
     assert!(changed.contains(&3));
     assert!(!local_labels(&f, 3).contains(&"\\Inbox".to_string()));
 }
+
+#[tokio::test]
+async fn deep_reconcile_resume_restarts_folder_after_uidvalidity_change() {
+    // A deep reconcile stopped mid-folder must not go on from its old UID
+    // position once the folder got a new UIDVALIDITY: the UIDs it already
+    // passed now name other messages.
+    let mut f = fixture();
+    let mut imap = FakeImap::new();
+    add(&mut imap, 1, 2);
+    imap.renumber_in(SpecialUse::All, 1, |u| if u == 2 { 15_000 } else { u });
+    initial::run(&mut imap, &mut f.store, f.acct, 5000)
+        .await
+        .unwrap();
+    imap.clear_calls();
+
+    // Stop right after the first flag chunk of All Mail (UIDs 1..=10000).
+    let mut cur = incremental::ReconcileCursor::default();
+    for _ in 0..10 {
+        incremental::reconcile_until(&mut imap, &mut f.store, f.acct, &mut cur, || true)
+            .await
+            .unwrap();
+        if imap
+            .fetch_changed_calls()
+            .iter()
+            .any(|(folder, _, r)| *folder == SpecialUse::All && *r == (1..=10_000))
+        {
+            break;
+        }
+    }
+
+    // Gmail renumbers All Mail; a shallow pass picks up the new UIDs.
+    imap.renumber_in(SpecialUse::All, 9, |u| if u == 15_000 { 2 } else { u });
+    incremental::shallow(&mut imap, &mut f.store, f.acct)
+        .await
+        .unwrap();
+    // A change only a full compare finds (no MODSEQ bump), below the old
+    // cursor position.
+    imap.set_labels_silently(1, &[]);
+
+    while !incremental::reconcile_until(&mut imap, &mut f.store, f.acct, &mut cur, || false)
+        .await
+        .unwrap()
+        .1
+    {}
+    assert!(!local_labels(&f, 1).contains(&"\\Inbox".to_string()));
+}
