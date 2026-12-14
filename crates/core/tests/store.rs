@@ -248,5 +248,8 @@ fn mixed_category_thread_shows_in_the_tab_of_its_newest_inbox_message() {
     assert_eq!(ids(Category::Primary), vec![1]);
     assert_eq!(ids(Category::Promotions), vec![3]);
     let count = |c| f.store.unread_threads(f.acct, View::Inbox(c)).unwrap();
-    assert_eq!((count(Category::Primary), count(Category::Promotions)), (1, 1));
+    assert_eq!(
+        (count(Category::Primary), count(Category::Promotions)),
+        (1, 1)
+    );
 }
