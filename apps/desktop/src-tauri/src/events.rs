@@ -62,6 +62,10 @@ pub async fn forward(mut rx: broadcast::Receiver<CoreEvent>, mut emit: impl FnMu
                 kind,
                 subject,
             }),
+            // Forwarded to the window with the compose commands.
+            Ok(
+                CoreEvent::Sent { .. } | CoreEvent::SendFailed { .. } | CoreEvent::OutboxChanged,
+            ) => {}
             Err(RecvError::Lagged(_)) => {
                 pending
                     .get_or_insert_with(|| (Instant::now() + WINDOW, Vec::new()))

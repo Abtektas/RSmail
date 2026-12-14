@@ -10,10 +10,12 @@ pub mod gmail;
 pub mod lock;
 pub mod mime;
 pub mod ops;
+pub mod outbox;
 pub mod remote;
 pub mod render;
 pub mod search;
 pub mod service;
+pub mod smtp;
 pub mod store;
 pub mod sync;
 #[cfg(any(test, feature = "testing"))]

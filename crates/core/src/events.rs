@@ -33,6 +33,17 @@ pub enum CoreEvent {
         kind: String,
         subject: String,
     },
+    /// A sent message reached Gmail; its draft is gone.
+    Sent {
+        draft_id: i64,
+    },
+    /// Gmail refused a message for good; the draft is back.
+    SendFailed {
+        draft_id: i64,
+        reason: String,
+    },
+    /// A queued send changed state (retry scheduled).
+    OutboxChanged,
 }
 
 /// Broadcast channel for [`CoreEvent`]s. A slow receiver misses old events

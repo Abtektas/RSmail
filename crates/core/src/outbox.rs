@@ -1,0 +1,104 @@
+//! Sends due outbox rows: never twice, never lost.
+//!
+//! A row that was attempted before (`attempts > 0`) may already be in
+//! Gmail, because the connection can break after `DATA`. Such a row is
+//! first looked up by its Message-ID (a transient failure is checked too:
+//! the extra search is cheap and safe); only if Gmail does not have it is it
+//! sent again.
+
+use crate::blobs::BlobStore;
+use crate::events::{CoreEvent, EventBus};
+use crate::gmail::{ImapOps, SpecialUse};
+use crate::smtp::{SmtpError, SmtpSender};
+use crate::store::{OutboxRow, Store};
+use crate::{AccountId, Result};
+
+/// Seconds to wait before attempt `n + 1` after `n` failed attempts.
+fn backoff(attempts: u32) -> i64 {
+    match attempts {
+        0 | 1 => 30,
+        2 => 60,
+        3 => 300,
+        _ => 900,
+    }
+}
+
+/// Sends every due row. Returns how many reached Gmail. An IMAP error
+/// (during the Sent check) puts the row back and is returned, so the caller
+/// reconnects.
+#[allow(clippy::too_many_arguments)]
+pub async fn send_due(
+    imap: &mut impl ImapOps,
+    smtp: &impl SmtpSender,
+    store: &mut Store,
+    blobs: &BlobStore,
+    acct: AccountId,
+    from: &str,
+    bus: &EventBus,
+    now: i64,
+) -> Result<u32> {
+    let mut sent = 0;
+    for row in store.due_sends(acct, now)? {
+        if !store.start_send(row.id)? {
+            continue;
+        }
+        if row.attempts > 0 {
+            match in_gmail(imap, &row).await {
+                Ok(true) => {
+                    done(store, bus, acct, &row, now)?;
+                    sent += 1;
+                    continue;
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    // Not an attempt: keep the count, try again right away.
+                    store.retry_send(row.id, &e.to_string(), now)?;
+                    return Err(e);
+                }
+            }
+        }
+        let raw = blobs.get(&row.raw_blob)?;
+        match smtp.send(from, &row.rcpt, &raw).await {
+            Ok(()) => {
+                done(store, bus, acct, &row, now)?;
+                sent += 1;
+            }
+            Err(SmtpError::Permanent(reason)) => {
+                store.fail_send(row.id, &reason)?;
+                bus.emit(CoreEvent::SendFailed {
+                    draft_id: row.draft_id.0,
+                    reason,
+                });
+            }
+            Err(e @ (SmtpError::Transient(_) | SmtpError::AfterData(_))) => {
+                let next = now + backoff(row.attempts + 1);
+                store.retry_send(row.id, &e.to_string(), next)?;
+                bus.emit(CoreEvent::OutboxChanged);
+            }
+        }
+    }
+    Ok(sent)
+}
+
+async fn in_gmail(imap: &mut impl ImapOps, row: &OutboxRow) -> Result<bool> {
+    imap.select(SpecialUse::All).await?;
+    let id = row.message_id.trim_matches(|c| c == '<' || c == '>');
+    Ok(!imap
+        .search_raw(&format!("rfc822msgid:{id}"))
+        .await?
+        .is_empty())
+}
+
+fn done(
+    store: &mut Store,
+    bus: &EventBus,
+    acct: AccountId,
+    row: &OutboxRow,
+    now: i64,
+) -> Result<()> {
+    store.finish_send(acct, row.id, now)?;
+    bus.emit(CoreEvent::Sent {
+        draft_id: row.draft_id.0,
+    });
+    Ok(())
+}
