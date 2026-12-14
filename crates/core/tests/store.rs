@@ -218,3 +218,35 @@ fn thread_row_flags_attachments() {
     assert_eq!((t[0].thrid, t[0].has_attachments), (8, false));
     assert_eq!((t[1].thrid, t[1].has_attachments), (7, true));
 }
+
+#[test]
+fn mixed_category_thread_shows_in_the_tab_of_its_newest_inbox_message() {
+    // Gmail lists a conversation in one tab. An older `updates` message
+    // with a newer `primary` reply belongs in Primary; a sent reply (no
+    // \Inbox, no category) does not move it.
+    let mut f = fixture();
+    let metas = [
+        meta(1, 1, 100, Flags::empty(), &["\\Inbox"]),
+        meta(2, 1, 200, Flags::empty(), &["\\Inbox"]),
+        meta(3, 3, 100, Flags::empty(), &["\\Inbox"]),
+        meta(4, 3, 200, Flags::empty(), &["\\Inbox"]),
+        meta(5, 3, 300, Flags::SEEN, &["\\Sent"]),
+    ];
+    f.store.upsert_messages(f.acct, f.all_mail, &metas).unwrap();
+    f.store.set_category(f.acct, 1, "updates").unwrap();
+    f.store.set_category(f.acct, 2, "primary").unwrap();
+    f.store.set_category(f.acct, 3, "primary").unwrap();
+    f.store.set_category(f.acct, 4, "promotions").unwrap();
+    let ids = |c| -> Vec<u64> {
+        f.store
+            .list_threads(f.acct, View::Inbox(c), None, 50)
+            .unwrap()
+            .iter()
+            .map(|t| t.thrid)
+            .collect()
+    };
+    assert_eq!(ids(Category::Primary), vec![1]);
+    assert_eq!(ids(Category::Promotions), vec![3]);
+    let count = |c| f.store.unread_threads(f.acct, View::Inbox(c)).unwrap();
+    assert_eq!((count(Category::Primary), count(Category::Promotions)), (1, 1));
+}

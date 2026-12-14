@@ -85,6 +85,16 @@ const HAS_LABEL: &str =
     "EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id
                           WHERE ml.message_id = m.id AND l.name = ?)";
 
+/// Category of the thread of message `m`: that of its newest `\Inbox`
+/// message, since Gmail lists a conversation in one tab. Unknown counts
+/// as primary.
+const THREAD_CATEGORY: &str = r#"coalesce((SELECT n.category FROM messages n
+        JOIN message_labels nl ON nl.message_id = n.id
+        JOIN labels nlab ON nlab.id = nl.label_id
+        WHERE n.account_id = m.account_id AND n.gm_thrid = m.gm_thrid
+          AND nlab.name = '\Inbox'
+        ORDER BY n.internal_date DESC, n.id DESC LIMIT 1), 'primary')"#;
+
 fn in_folder(special_use: &str) -> String {
     format!("m.folder_id IN (SELECT id FROM folders WHERE special_use = '{special_use}')")
 }
@@ -94,11 +104,11 @@ fn view_cond(view: &View, args: &mut Vec<Value>) -> String {
     match view {
         View::Inbox(Category::Primary) => {
             args.push(Value::Text("\\Inbox".into()));
-            format!("{HAS_LABEL} AND coalesce(m.category, 'primary') = 'primary'")
+            format!("{HAS_LABEL} AND {THREAD_CATEGORY} = 'primary'")
         }
         View::Inbox(Category::Promotions) => {
             args.push(Value::Text("\\Inbox".into()));
-            format!("{HAS_LABEL} AND m.category <> 'primary'")
+            format!("{HAS_LABEL} AND {THREAD_CATEGORY} <> 'primary'")
         }
         View::Label(name) => {
             args.push(Value::Text(name.clone()));
