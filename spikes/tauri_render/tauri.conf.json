@@ -1,0 +1,13 @@
+{
+  "productName": "tauri_render",
+  "version": "0.0.0",
+  "identifier": "dev.mailclient.spike.render",
+  "build": { "frontendDist": "dist" },
+  "app": {
+    "windows": [{ "title": "render spike", "width": 900, "height": 700 }],
+    "security": {
+      "csp": "default-src 'self'; frame-src mail:; img-src 'self' mail: data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost mail:"
+    }
+  },
+  "bundle": { "icon": ["icons/icon.png"] }
+}

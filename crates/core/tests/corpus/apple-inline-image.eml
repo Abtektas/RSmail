@@ -1,0 +1,20 @@
+From: Sender <sender@example.com>
+To: Reader <reader@example.org>
+Date: Thu, 10 Dec 2026 10:00:00 +0000
+Subject: Photo
+Message-ID: <apple-1@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/related; type="text/html"; boundary="r1"
+
+--r1
+Content-Type: text/html; charset=us-ascii
+
+<html><body>Look: <img src="cid:img1@example.com"></body></html>
+--r1
+Content-Type: image/png; name="dot.png"
+Content-Disposition: inline; filename="dot.png"
+Content-ID: <img1@example.com>
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg==
+--r1--

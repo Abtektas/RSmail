@@ -1,0 +1,88 @@
+//! Google OAuth for an installed app, refresh-token storage and the
+//! XOAUTH2 SASL payload used by IMAP and SMTP.
+
+mod oauth;
+mod secrets;
+
+pub use oauth::{AccessToken, OAuthClient, SCOPE, Tokens, pkce_challenge, pkce_pair};
+pub use secrets::{KeychainStore, MemoryStore, SecretStore};
+
+use crate::{AuthError, Result};
+use reqwest::Url;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Mutex;
+
+/// A cached access token is refreshed when less than this is left.
+const REFRESH_MARGIN: Duration = Duration::from_secs(120);
+
+/// The SASL XOAUTH2 initial response (before base64).
+pub fn xoauth2_payload(email: &str, token: &str) -> String {
+    format!("user={email}\x01auth=Bearer {token}\x01\x01")
+}
+
+/// Hands out valid access tokens for one account. The refresh token lives
+/// in the [`SecretStore`]; the access token only in memory.
+pub struct TokenManager {
+    client: OAuthClient,
+    secrets: Arc<dyn SecretStore>,
+    email: String,
+    cached: Mutex<Option<AccessToken>>,
+}
+
+impl TokenManager {
+    pub fn new(
+        client: OAuthClient,
+        secrets: Arc<dyn SecretStore>,
+        email: impl Into<String>,
+    ) -> Self {
+        TokenManager {
+            client,
+            secrets,
+            email: email.into(),
+            cached: Mutex::new(None),
+        }
+    }
+
+    pub fn email(&self) -> &str {
+        &self.email
+    }
+
+    /// Runs the browser sign-in and stores the refresh token under the
+    /// account Google reports, so a token is never filed under the wrong
+    /// address.
+    pub async fn sign_in(
+        client: OAuthClient,
+        secrets: Arc<dyn SecretStore>,
+        open_browser: impl Fn(&Url),
+    ) -> Result<Self> {
+        let tokens = client.authorize(open_browser).await?;
+        let tm = TokenManager::new(client, secrets, tokens.email);
+        tm.secrets.set(&tm.secret_key(), &tokens.refresh_token)?;
+        *tm.cached.lock().await = Some(tokens.access);
+        Ok(tm)
+    }
+
+    /// A valid access token. Without a stored refresh token this is
+    /// `AuthError::InvalidGrant`: the user has to sign in.
+    pub async fn access_token(&self) -> Result<String> {
+        let mut cached = self.cached.lock().await;
+        if let Some(t) = cached.as_ref()
+            && t.remaining() > REFRESH_MARGIN
+        {
+            return Ok(t.token.clone());
+        }
+        let refresh = self
+            .secrets
+            .get(&self.secret_key())?
+            .ok_or(AuthError::InvalidGrant)?;
+        let fresh = self.client.refresh(&refresh).await?;
+        let token = fresh.token.clone();
+        *cached = Some(fresh);
+        Ok(token)
+    }
+
+    fn secret_key(&self) -> String {
+        format!("refresh_token:{}", self.email)
+    }
+}

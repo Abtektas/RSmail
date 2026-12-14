@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "The app window only. The mail:// frames get no capability.",
+  "windows": ["main"],
+  "permissions": ["core:default", "core:window:allow-start-dragging", "opener:default"]
+}

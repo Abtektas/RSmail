@@ -1,0 +1,220 @@
+mod common;
+
+use common::{fixture, meta};
+use rsmail_core::store::{Category, Flags, Store, ThreadCursor, View};
+use std::collections::HashSet;
+
+fn pragma<T: rusqlite::types::FromSql>(path: &std::path::Path, name: &str) -> T {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn open_sets_wal() {
+    let f = fixture();
+    let mode: String = pragma(&f.dir.path().join("mail.db"), "journal_mode");
+    assert_eq!(mode, "wal");
+}
+
+#[test]
+fn migrations_idempotent() {
+    let f = fixture();
+    let path = f.dir.path().join("mail.db");
+    drop(f.store);
+    let v1: i64 = pragma(&path, "user_version");
+    assert!(v1 >= 1);
+    Store::open(&path).unwrap();
+    Store::open(&path).unwrap();
+    assert_eq!(pragma::<i64>(&path, "user_version"), v1);
+}
+
+#[test]
+fn backup_before_migrate() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mail.db");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TABLE legacy(x); INSERT INTO legacy VALUES (42);")
+        .unwrap();
+    Store::open(&path).unwrap();
+    let bak = dir.path().join("mail.db.bak");
+    assert!(bak.exists());
+    let x: i64 = rusqlite::Connection::open(&bak)
+        .unwrap()
+        .query_row("SELECT x FROM legacy", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(x, 42);
+    assert_eq!(pragma::<i64>(&bak, "user_version"), 0);
+}
+
+#[test]
+fn upsert_same_msgid_twice_is_one_row() {
+    let mut f = fixture();
+    let m = meta(1, 10, 100, Flags::empty(), &["\\Inbox"]);
+    f.store
+        .upsert_messages(f.acct, f.all_mail, std::slice::from_ref(&m))
+        .unwrap();
+    let mut m2 = m;
+    m2.flags = Flags::SEEN;
+    f.store.upsert_messages(f.acct, f.all_mail, &[m2]).unwrap();
+    let all = f.store.list_threads(f.acct, View::All, None, 50).unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].message_count, 1);
+    assert_eq!(all[0].unread_count, 0);
+}
+
+#[test]
+fn threads_summary_updates() {
+    let mut f = fixture();
+    let metas = [
+        meta(1, 7, 100, Flags::SEEN, &["\\Inbox"]),
+        meta(2, 7, 300, Flags::empty(), &["\\Inbox"]),
+        meta(3, 7, 200, Flags::FLAGGED, &["\\Inbox"]),
+    ];
+    f.store.upsert_messages(f.acct, f.all_mail, &metas).unwrap();
+    let t = f.store.list_threads(f.acct, View::All, None, 50).unwrap();
+    assert_eq!(t.len(), 1);
+    assert_eq!(t[0].thrid, 7);
+    assert_eq!(t[0].message_count, 3);
+    assert_eq!(t[0].unread_count, 2);
+    assert_eq!(t[0].last_date, 300);
+}
+
+#[test]
+fn inbox_primary_excludes_promotions() {
+    let mut f = fixture();
+    let metas = [
+        meta(1, 1, 100, Flags::empty(), &["\\Inbox"]),
+        meta(2, 2, 200, Flags::empty(), &["\\Inbox"]),
+    ];
+    f.store.upsert_messages(f.acct, f.all_mail, &metas).unwrap();
+    f.store.set_category(f.acct, 2, "promotions").unwrap();
+    let primary = f
+        .store
+        .list_threads(f.acct, View::Inbox(Category::Primary), None, 50)
+        .unwrap();
+    assert_eq!(primary.iter().map(|t| t.thrid).collect::<Vec<_>>(), vec![1]);
+    let promos = f
+        .store
+        .list_threads(f.acct, View::Inbox(Category::Promotions), None, 50)
+        .unwrap();
+    assert_eq!(promos.iter().map(|t| t.thrid).collect::<Vec<_>>(), vec![2]);
+}
+
+#[test]
+fn keyset_pagination_no_overlap() {
+    let mut f = fixture();
+    // Some threads share a date, so the cursor must break ties by thrid.
+    let metas: Vec<_> = (1..=250u64)
+        .map(|i| meta(i, i, (i / 3) as i64, Flags::empty(), &["\\Inbox"]))
+        .collect();
+    f.store.upsert_messages(f.acct, f.all_mail, &metas).unwrap();
+    let mut seen = HashSet::new();
+    let mut cursor: Option<ThreadCursor> = None;
+    loop {
+        let page = f
+            .store
+            .list_threads(f.acct, View::All, cursor, 100)
+            .unwrap();
+        if page.is_empty() {
+            break;
+        }
+        for t in &page {
+            assert!(seen.insert(t.thrid), "thread {} seen twice", t.thrid);
+        }
+        let last = page.last().unwrap();
+        cursor = Some(ThreadCursor {
+            last_date: last.last_date,
+            thrid: last.thrid,
+        });
+    }
+    assert_eq!(seen.len(), 250);
+}
+
+#[test]
+fn folder_state_roundtrip() {
+    let mut f = fixture();
+    let mut s = f.store.folder_state(f.all_mail).unwrap();
+    s.uidvalidity = 5;
+    s.uidnext = 900;
+    s.highestmodseq = 123_456;
+    s.synced_min_uid = Some(400);
+    f.store.save_folder_state(f.all_mail, &s).unwrap();
+    assert_eq!(f.store.folder_state(f.all_mail).unwrap(), s);
+}
+
+fn body(text: &str) -> rsmail_core::mime::ParsedMessage {
+    rsmail_core::mime::ParsedMessage {
+        text: Some(text.into()),
+        html: None,
+        parts: vec![],
+        warnings: vec![],
+    }
+}
+
+#[test]
+fn thread_row_has_newest_snippet() {
+    use rsmail_core::blobs::BlobHash;
+    let mut f = fixture();
+    let metas = [
+        meta(1, 7, 100, Flags::empty(), &["\\Inbox"]),
+        meta(2, 7, 200, Flags::empty(), &["\\Inbox"]),
+        meta(3, 8, 50, Flags::empty(), &["\\Inbox"]),
+    ];
+    f.store.upsert_messages(f.acct, f.all_mail, &metas).unwrap();
+    let h = BlobHash("00".into());
+    f.store
+        .store_body(f.acct, 1, &h, 1, &body("old body"))
+        .unwrap();
+    f.store
+        .store_body(f.acct, 2, &h, 1, &body("new body"))
+        .unwrap();
+    let t = f.store.list_threads(f.acct, View::All, None, 50).unwrap();
+    assert_eq!(t[0].thrid, 7);
+    assert_eq!(t[0].snippet.as_deref(), Some("new body"));
+    assert_eq!(t[1].thrid, 8);
+    assert_eq!(t[1].snippet, None);
+}
+
+#[test]
+fn unread_threads_counts_unseen_conversations_per_view() {
+    let mut f = fixture();
+    let metas = [
+        meta(1, 1, 100, Flags::empty(), &["\\Inbox"]),
+        meta(2, 1, 110, Flags::empty(), &["\\Inbox"]),
+        meta(3, 3, 120, Flags::SEEN, &["\\Inbox"]),
+        meta(4, 4, 130, Flags::empty(), &["\\Inbox"]),
+    ];
+    f.store.upsert_messages(f.acct, f.all_mail, &metas).unwrap();
+    f.store.set_category(f.acct, 4, "promotions").unwrap();
+    let count = |v| f.store.unread_threads(f.acct, v).unwrap();
+    assert_eq!(count(View::Inbox(Category::Primary)), 1);
+    assert_eq!(count(View::Inbox(Category::Promotions)), 1);
+    assert_eq!(count(View::Spam), 0);
+}
+
+#[test]
+fn thread_row_flags_attachments() {
+    use rsmail_core::blobs::BlobHash;
+    let mut f = fixture();
+    let metas = [
+        meta(1, 7, 100, Flags::empty(), &["\\Inbox"]),
+        meta(2, 8, 200, Flags::empty(), &["\\Inbox"]),
+    ];
+    f.store.upsert_messages(f.acct, f.all_mail, &metas).unwrap();
+    let mut with_pdf = body("see file");
+    with_pdf.parts.push(rsmail_core::mime::PartInfo {
+        idx: 1,
+        mime: "application/pdf".into(),
+        filename: Some("a.pdf".into()),
+        size: 10,
+        content_id: None,
+        disposition: rsmail_core::mime::Disposition::Attachment,
+    });
+    let h = BlobHash("00".into());
+    f.store.store_body(f.acct, 1, &h, 1, &with_pdf).unwrap();
+    let t = f.store.list_threads(f.acct, View::All, None, 50).unwrap();
+    assert_eq!((t[0].thrid, t[0].has_attachments), (8, false));
+    assert_eq!((t[1].thrid, t[1].has_attachments), (7, true));
+}

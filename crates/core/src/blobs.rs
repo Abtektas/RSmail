@@ -1,0 +1,78 @@
+//! Content-addressed store for raw messages and attachments.
+//!
+//! A blob is keyed by the sha256 of its uncompressed bytes and stored
+//! zstd-compressed at `<root>/ab/cd/<hash>`. Writes go to `<root>/tmp` first
+//! and are renamed into place, so a crash never leaves a partial blob at
+//! its final path.
+
+use crate::{CoreError, Result};
+use sha2::{Digest, Sha256};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+const ZSTD_LEVEL: i32 = 3;
+
+/// Lowercase hex sha256 of the uncompressed bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BlobHash(pub String);
+
+/// Cloning shares the same directory; only [`BlobStore::new`] cleans up.
+#[derive(Clone)]
+pub struct BlobStore {
+    root: PathBuf,
+}
+
+impl BlobStore {
+    /// Creates a store at `root`. Temp files left by an interrupted write
+    /// are removed.
+    pub fn new(root: PathBuf) -> BlobStore {
+        // Best effort: a leftover temp file is harmless, only wasted space.
+        let _ = std::fs::remove_dir_all(root.join("tmp"));
+        BlobStore { root }
+    }
+
+    pub fn put(&self, bytes: &[u8]) -> Result<BlobHash> {
+        let hash = BlobHash(hex(&Sha256::digest(bytes)));
+        let path = self.path(&hash)?;
+        if path.is_file() {
+            return Ok(hash);
+        }
+        let compressed = zstd::bulk::compress(bytes, ZSTD_LEVEL)?;
+        let tmp_dir = self.root.join("tmp");
+        std::fs::create_dir_all(&tmp_dir)?;
+        std::fs::create_dir_all(path.parent().expect("blob path has a parent"))?;
+        let mut tmp = tempfile::NamedTempFile::new_in(&tmp_dir)?;
+        tmp.write_all(&compressed)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(&path).map_err(|e| CoreError::Io(e.error))?;
+        Ok(hash)
+    }
+
+    pub fn get(&self, h: &BlobHash) -> Result<Vec<u8>> {
+        let path = self.path(h)?;
+        let file = match std::fs::File::open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(CoreError::NotFound),
+            Err(e) => return Err(e.into()),
+        };
+        Ok(zstd::stream::decode_all(file)?)
+    }
+
+    pub fn exists(&self, h: &BlobHash) -> bool {
+        self.path(h).is_ok_and(|p| p.is_file())
+    }
+
+    /// `<root>/ab/cd/<hash>`. Rejects anything that is not a sha256 hex
+    /// string, so a hash can never escape the root.
+    fn path(&self, h: &BlobHash) -> Result<PathBuf> {
+        let s = h.0.as_str();
+        if s.len() != 64 || !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err(CoreError::Parse("invalid blob hash".into()));
+        }
+        Ok(Path::new(&self.root).join(&s[0..2]).join(&s[2..4]).join(s))
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}

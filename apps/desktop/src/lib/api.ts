@@ -1,0 +1,131 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+
+/** Gmail ids exceed 2^53, so they travel as strings. */
+export type Id = string;
+
+export interface Health {
+  lastSuccessAt: number | null;
+  connected: boolean;
+  warning: string | null;
+  pendingBodies: number;
+  syncBusy: boolean;
+  pendingOps: number;
+  failedOps: number;
+}
+
+export type View = 'primary' | 'promotions' | 'sent' | 'all' | 'spam' | 'trash';
+
+/** The folder an action works in. */
+export type Scope = 'mail' | 'trash' | 'spam';
+
+export type ActionName =
+  | 'archive'
+  | 'trash'
+  | 'spam'
+  | 'not_spam'
+  | 'restore'
+  | 'delete_forever'
+  | 'mark_read'
+  | 'mark_unread';
+
+/** Spam and Trash views act in their own folder; every other view in All Mail. */
+export function scopeOf(view: View): Scope {
+  return view === 'spam' ? 'spam' : view === 'trash' ? 'trash' : 'mail';
+}
+
+export interface Counts {
+  primary: number;
+  promotions: number;
+  spam: number;
+}
+
+export interface Thread {
+  thrid: Id;
+  lastDate: number;
+  subject: string;
+  participants: string;
+  unread: boolean;
+  messageCount: number;
+  snippet: string | null;
+  hasAttachments: boolean;
+}
+
+export interface Cursor {
+  lastDate: number;
+  thrid: Id;
+}
+
+export interface Message {
+  msgid: Id;
+  from: string;
+  to: string[];
+  cc: string[];
+  date: number;
+  snippet: string | null;
+  hasAttachments: boolean;
+  unread: boolean;
+}
+
+export interface ThreadDetail {
+  thrid: Id;
+  subject: string;
+  scope: Scope;
+  /** Oldest first. */
+  messages: Message[];
+}
+
+export interface Attachment {
+  idx: number;
+  name: string;
+  mime: string;
+  size: number;
+}
+
+export interface BodyInfo {
+  remoteCount: number;
+  spam: boolean;
+  attachments: Attachment[];
+}
+
+export interface Segment {
+  text: string;
+  hit: boolean;
+}
+
+export interface Hit {
+  thrid: Id;
+  msgid: Id;
+  from: string;
+  date: number;
+  subject: Segment[];
+  snippet: Segment[];
+  hasAttachments: boolean;
+}
+
+export type EventName = 'threads-changed' | 'new-mail' | 'sync-status' | 'auth-required' | 'sync-busy' | 'op-failed';
+
+export const api = {
+  account: () => invoke<string | null>('account'),
+  signIn: () => invoke<string>('sign_in'),
+  health: () => invoke<Health>('health'),
+  unreadCounts: () => invoke<Counts>('unread_counts'),
+  listThreads: (view: View, cursor: Cursor | null, limit: number) =>
+    invoke<Thread[]>('list_threads', { view, cursor, limit }),
+  getThread: (thrid: Id) => invoke<ThreadDetail>('get_thread', { thrid }),
+  act: (thrid: Id, scope: Scope, action: ActionName) => invoke<Id[]>('act', { thrid, scope, action }),
+  undo: (token: Id[]) => invoke<void>('undo', { token }),
+  markRead: (thrid: Id) => invoke<void>('mark_read', { thrid }),
+  loadBody: (msgid: Id) => invoke<BodyInfo>('load_body', { msgid }),
+  allowSender: (sender: string) => invoke<void>('allow_sender', { sender }),
+  openLink: (url: string) => invoke<void>('open_link', { url }),
+  searchLocal: (q: string, limit: number) => invoke<Hit[]>('search_local', { q, limit }),
+  searchServer: (q: string, limit: number, exclude: Id[]) =>
+    invoke<Hit[]>('search_server', { q, limit, exclude }),
+  openAttachment: (msgid: Id, idx: number) => invoke<void>('open_attachment', { msgid, idx }),
+  saveAttachment: (msgid: Id, idx: number) => invoke<string | null>('save_attachment', { msgid, idx }),
+};
+
+export function onEvent<T>(name: EventName, cb: (payload: T) => void): Promise<UnlistenFn> {
+  return listen<T>(name, (e) => cb(e.payload));
+}

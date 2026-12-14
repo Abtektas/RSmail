@@ -1,0 +1,66 @@
+//! Events from the core to the UI.
+
+use tokio::sync::broadcast;
+
+const CAPACITY: usize = 256;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncHealth {
+    /// Unix seconds of the last successful sync pass.
+    pub last_success_at: Option<i64>,
+    pub connected: bool,
+    /// Set when no sync has succeeded for a while.
+    pub warning: Option<String>,
+    pub pending_bodies: u32,
+    /// Queued or running actions not yet sent to Gmail.
+    pub pending_ops: u32,
+    /// Actions Gmail refused; their messages were put back.
+    pub failed_ops: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CoreEvent {
+    /// `gm_thrid`s whose list row changed.
+    ThreadsChanged(Vec<u64>),
+    /// `gm_msgid`s of new Inbox messages, each reported once.
+    NewMail(Vec<u64>),
+    SyncStatus(SyncHealth),
+    /// The sign-in was revoked or expired; sync waits for a new sign-in.
+    AuthRequired,
+    /// A queued action failed for good; its messages were put back.
+    OpFailed {
+        thrid: u64,
+        kind: String,
+        subject: String,
+    },
+}
+
+/// Broadcast channel for [`CoreEvent`]s. A slow receiver misses old events
+/// (it gets `Lagged`) rather than blocking sync.
+#[derive(Clone)]
+pub struct EventBus {
+    tx: broadcast::Sender<CoreEvent>,
+}
+
+impl Default for EventBus {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EventBus {
+    pub fn new() -> Self {
+        EventBus {
+            tx: broadcast::channel(CAPACITY).0,
+        }
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<CoreEvent> {
+        self.tx.subscribe()
+    }
+
+    pub fn emit(&self, event: CoreEvent) {
+        // No subscriber is fine: nobody is listening yet.
+        let _ = self.tx.send(event);
+    }
+}

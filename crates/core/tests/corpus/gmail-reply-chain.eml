@@ -1,0 +1,17 @@
+From: Sender <sender@example.com>
+To: Reader <reader@example.org>
+Date: Thu, 10 Dec 2026 10:00:00 +0000
+Subject: Re: Re: Lunch?
+Message-ID: <reply-3@example.com>
+In-Reply-To: <reply-2@example.org>
+References: <reply-1@example.com> <reply-2@example.org>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="UTF-8"
+
+Sounds good.
+
+On Wed, Dec 9, 2026 at 9:00 AM Reader <reader@example.org> wrote:
+> Noon?
+>
+> On Tue, Dec 8, 2026 Sender <sender@example.com> wrote:
+>> Lunch tomorrow?

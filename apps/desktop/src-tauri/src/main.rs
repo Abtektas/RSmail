@@ -1,0 +1,74 @@
+// Prevents an extra console window on Windows in release; harmless on macOS.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod commands;
+mod dto;
+mod events;
+mod platform;
+mod scheme;
+mod state;
+
+use rsmail_core::service::{MailService, default_data_dir};
+use state::AppState;
+use tauri::Manager;
+
+/// Process start, for the `RSMAIL_TIMING` cold-start log.
+pub static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+fn main() {
+    STARTED.get_or_init(std::time::Instant::now);
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .manage(AppState::default())
+        .register_asynchronous_uri_scheme_protocol("mail", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            let uri = request.uri().to_string();
+            let range = request
+                .headers()
+                .get("range")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            tauri::async_runtime::spawn(async move {
+                let response = match (scheme::parse_route(&uri), app.state::<AppState>().service())
+                {
+                    (Some(route), Some(svc)) => {
+                        scheme::respond(&svc, route, range.as_deref()).await
+                    }
+                    _ => tauri::http::Response::builder()
+                        .status(404)
+                        .body(Vec::new())
+                        .unwrap(),
+                };
+                responder.respond(response);
+            });
+        })
+        .setup(|app| {
+            // Signed in before: open the mailbox and sync. Otherwise the
+            // window shows the sign-in screen.
+            if let Ok(svc) = default_data_dir().and_then(|d| MailService::open(&d)) {
+                app.state::<AppState>().start(app.handle(), svc);
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::account,
+            commands::sign_in,
+            commands::health,
+            commands::unread_counts,
+            commands::list_threads,
+            commands::get_thread,
+            commands::act,
+            commands::undo,
+            commands::mark_read,
+            commands::load_body,
+            commands::allow_sender,
+            commands::open_link,
+            commands::open_attachment,
+            commands::save_attachment,
+            commands::search_local,
+            commands::search_server,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running RSmail");
+}

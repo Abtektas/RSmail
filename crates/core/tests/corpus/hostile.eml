@@ -1,0 +1,26 @@
+From: Attacker <evil@example.com>
+To: user@example.com
+Subject: Hostile
+Date: Thu, 10 Dec 2026 10:00:00 +0000
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html><head>
+<base href="https://evil.example/">
+<meta http-equiv="refresh" content="0;url=https://evil.example/r">
+<style>@import url(https://evil.example/a.css); body{background:url(https://evil.example/bg.png)} p{color:red}</style>
+<script>parent.__TAURI_INTERNALS__.invoke('ping')</script>
+</head><body>
+<p onclick="alert(1)">Hello <b>there</b></p>
+<img src="https://evil.example/pixel.gif" width="1" height="1" onerror="alert(2)">
+<img srcset="https://evil.example/a.png 2x">
+<div style="background-image:url('https://evil.example/c.png');color:blue">styled</div>
+<table background="https://evil.example/t.png"><tr><td>cell</td></tr></table>
+<video poster="https://evil.example/p.png"></video>
+<form action="https://evil.example/f"><input name="x"></form>
+<iframe src="https://evil.example/i"></iframe>
+<a href="javascript:alert(3)">js link</a>
+<a href="https://ok.example/page">ok link</a>
+<svg onload="alert(4)"><circle r="1"/></svg>
+<object data="https://evil.example/o"></object>
+</body></html>

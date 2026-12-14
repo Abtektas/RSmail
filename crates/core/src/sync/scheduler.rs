@@ -1,0 +1,503 @@
+//! Runs sync in the background: one IDLE connection that only listens,
+//! one worker connection that syncs (2 of Gmail's allowed connections).
+//!
+//! The worker runs a pass on start, on every IDLE change, every
+//! `shallow_every`, and at once on `wake_now`. Every pass looks for new
+//! mail first. The initial header sync then advances one window per pass,
+//! and bodies download in slices that stop at an IDLE change, so new mail
+//! is never stuck behind a backlog. Once the initial sync is done, every
+//! `deep_every` (and every wake) is a deep reconcile.
+//! Queued user actions (the op queue) are sent first in every pass, and an
+//! `ops_queued` notice starts a pass at once.
+//! Errors back off from 1 s to 5 min; a revoked sign-in pauses everything
+//! until `wake_now`.
+
+use crate::blobs::BlobStore;
+use crate::events::{CoreEvent, EventBus, SyncHealth};
+use crate::gmail::{Idle, IdleOutcome, ImapOps, SpecialUse};
+use crate::ops;
+use crate::store::Store;
+use crate::sync::bodies::{self, ByteBudget, DEFAULT_DAILY_BYTES};
+use crate::sync::incremental::{self, ReconcileCursor, SyncReport};
+use crate::sync::{initial, unix_now};
+use crate::{AccountId, AuthError, CoreError, Result};
+use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+use tokio::sync::{Notify, watch};
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, sleep, sleep_until};
+
+/// `kv` key holding the Unix time of the last successful pass.
+pub const LAST_SYNC_KEY: &str = "last_sync_ok";
+
+/// How long a failed action stays in the queue table.
+const FAILED_OP_KEEP_SECS: i64 = 30 * 24 * 3600;
+const BACKOFF_MIN: Duration = Duration::from_secs(1);
+const BACKOFF_MAX: Duration = Duration::from_secs(300);
+/// "Until woken": long enough to never fire.
+const FOREVER: Duration = Duration::from_secs(100 * 365 * 24 * 3600);
+
+#[derive(Debug, Clone)]
+pub struct SchedulerConfig {
+    pub idle_reissue: Duration,
+    pub shallow_every: Duration,
+    pub deep_every: Duration,
+    pub health_warn_after: Duration,
+    pub initial_window: u32,
+    pub daily_body_bytes: u64,
+    /// Bodies downloaded between two checks for new mail.
+    pub body_slice: u32,
+}
+
+impl Default for SchedulerConfig {
+    fn default() -> Self {
+        SchedulerConfig {
+            idle_reissue: Duration::from_secs(9 * 60),
+            shallow_every: Duration::from_secs(2 * 60),
+            deep_every: Duration::from_secs(24 * 3600),
+            health_warn_after: Duration::from_secs(5 * 60),
+            initial_window: initial::DEFAULT_WINDOW,
+            daily_body_bytes: DEFAULT_DAILY_BYTES,
+            body_slice: 25,
+        }
+    }
+}
+
+pub struct SchedulerHandle {
+    wake: watch::Sender<u64>,
+    shutdown: watch::Sender<bool>,
+    tasks: Vec<JoinHandle<()>>,
+    lock: Option<crate::lock::SyncLock>,
+}
+
+/// Dropping the handle stops sync at once (tasks are aborted) and only then
+/// releases the sync lock.
+impl Drop for SchedulerHandle {
+    fn drop(&mut self) {
+        let _ = self.shutdown.send(true);
+        for t in &self.tasks {
+            t.abort();
+        }
+        self.tasks.clear();
+        self.lock.take();
+    }
+}
+
+impl SchedulerHandle {
+    /// Sync now: after a system wake, a network change or a new sign-in.
+    pub fn wake_now(&self) {
+        self.wake.send_modify(|n| *n += 1);
+    }
+
+    pub async fn shutdown(mut self) {
+        let _ = self.shutdown.send(true);
+        for t in std::mem::take(&mut self.tasks) {
+            let _ = t.await;
+        }
+    }
+
+    /// Keeps `lock` until the handle is dropped.
+    pub(crate) fn hold(mut self, lock: crate::lock::SyncLock) -> Self {
+        self.lock = Some(lock);
+        self
+    }
+}
+
+pub struct Scheduler;
+
+impl Scheduler {
+    pub fn spawn<S, C, Fut>(
+        cfg: SchedulerConfig,
+        acct: AccountId,
+        connect: C,
+        store: Store,
+        blobs: BlobStore,
+        bus: EventBus,
+        ops_queued: Arc<Notify>,
+    ) -> SchedulerHandle
+    where
+        S: ImapOps + Idle + Send + 'static,
+        C: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<S>> + Send + 'static,
+    {
+        let connect = Arc::new(connect);
+        let (wake_tx, wake_rx) = watch::channel(0u64);
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let changed = Arc::new(Notify::new());
+        let dirty = Arc::new(AtomicBool::new(false));
+        let now = Instant::now();
+        let worker = Worker {
+            budget: ByteBudget::daily(cfg.daily_body_bytes),
+            cfg: cfg.clone(),
+            acct,
+            connect: connect.clone(),
+            store,
+            blobs,
+            bus,
+            changed: changed.clone(),
+            dirty: dirty.clone(),
+            wake: wake_rx.clone(),
+            stop: stop_rx.clone(),
+            started: now,
+            last_success: None,
+            connected: false,
+            warned: false,
+            next_deep: now,
+            deep: None,
+        };
+        // A queued action wakes the worker and cuts a body slice short,
+        // like an IDLE change does.
+        let forward = {
+            let (changed, dirty) = (changed.clone(), dirty.clone());
+            let mut stop = stop_rx.clone();
+            async move {
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = stop.changed() => return,
+                        _ = ops_queued.notified() => {}
+                    }
+                    dirty.store(true, Ordering::SeqCst);
+                    changed.notify_one();
+                }
+            }
+        };
+        let idle = IdleLoop {
+            cfg,
+            connect,
+            changed,
+            dirty,
+            wake: wake_rx,
+            stop: stop_rx,
+        };
+        SchedulerHandle {
+            wake: wake_tx,
+            shutdown: stop_tx,
+            tasks: vec![
+                tokio::spawn(worker.run()),
+                tokio::spawn(idle.run()),
+                tokio::spawn(forward),
+            ],
+            lock: None,
+        }
+    }
+}
+
+enum Woke {
+    Timer,
+    Wake,
+    Changed,
+    Shutdown,
+}
+
+fn needs_sign_in(e: &CoreError) -> bool {
+    matches!(
+        e,
+        CoreError::Auth(AuthError::InvalidGrant | AuthError::Denied(_))
+    )
+}
+
+fn next_backoff(b: &mut Duration) -> Duration {
+    let d = *b;
+    *b = (*b * 2).min(BACKOFF_MAX);
+    d
+}
+
+struct Worker<C> {
+    cfg: SchedulerConfig,
+    acct: AccountId,
+    connect: Arc<C>,
+    store: Store,
+    blobs: BlobStore,
+    bus: EventBus,
+    changed: Arc<Notify>,
+    /// Set by IDLE on a change; cuts a body slice short.
+    dirty: Arc<AtomicBool>,
+    wake: watch::Receiver<u64>,
+    stop: watch::Receiver<bool>,
+    started: Instant,
+    /// When, as an `Instant` (for timers) and in Unix seconds (for the UI).
+    last_success: Option<(Instant, i64)>,
+    connected: bool,
+    warned: bool,
+    next_deep: Instant,
+    /// Where an unfinished deep reconcile goes on.
+    deep: Option<ReconcileCursor>,
+    budget: ByteBudget,
+}
+
+impl<C, Fut, S> Worker<C>
+where
+    S: ImapOps + Idle + Send + 'static,
+    C: Fn() -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<S>> + Send + 'static,
+{
+    async fn run(mut self) {
+        let mut backoff = BACKOFF_MIN;
+        loop {
+            let mut conn = match (self.connect)().await {
+                Ok(c) => c,
+                Err(e) => {
+                    if !self.after_error(&e, &mut backoff).await {
+                        return;
+                    }
+                    continue;
+                }
+            };
+            // Actions left `running` by a crash or quit go out again;
+            // failed ones are forgotten after 30 days.
+            if let Err(e) = self.start_ops() {
+                if !self.after_error(&e, &mut backoff).await {
+                    return;
+                }
+                continue;
+            }
+            self.connected = true;
+            loop {
+                match self.pass(&mut conn).await {
+                    Ok(more_bodies) => {
+                        backoff = BACKOFF_MIN;
+                        let now = unix_now();
+                        self.last_success = Some((Instant::now(), now));
+                        // For readers in other processes (`mailctl health`).
+                        let _ = self.store.kv_set(LAST_SYNC_KEY, &now.to_string());
+                        self.warned = false;
+                        self.emit_status();
+                        let pause = if more_bodies {
+                            Duration::ZERO
+                        } else {
+                            self.cfg.shallow_every
+                        };
+                        match self.wait(pause, true).await {
+                            Woke::Shutdown => return,
+                            Woke::Wake => self.next_deep = Instant::now(),
+                            Woke::Timer | Woke::Changed => {}
+                        }
+                    }
+                    Err(e) => {
+                        if !self.after_error(&e, &mut backoff).await {
+                            return;
+                        }
+                        break; // reconnect
+                    }
+                }
+            }
+        }
+    }
+
+    fn start_ops(&mut self) -> Result<()> {
+        self.store.requeue_running(self.acct)?;
+        self.store
+            .prune_failed(self.acct, unix_now() - FAILED_OP_KEEP_SECS)
+    }
+
+    /// One sync pass. Returns whether work (headers or bodies) is still
+    /// waiting.
+    async fn pass(&mut self, conn: &mut S) -> Result<bool> {
+        // This pass sees every change made until now.
+        self.dirty.store(false, Ordering::SeqCst);
+        // User actions first: the pass below must not look at stale server
+        // state for messages the user already moved.
+        let sent = ops::drain(conn, &mut self.store, self.acct, &self.bus, unix_now()).await?;
+        if !sent.threads.is_empty() {
+            self.bus.emit(CoreEvent::ThreadsChanged(sent.threads));
+        }
+        let synced = SpecialUse::SYNCED.map(SpecialUse::attr);
+        let initial_done = self.store.initial_sync_done(self.acct, &synced)?;
+        let report = incremental::shallow(conn, &mut self.store, self.acct).await?;
+        self.publish(&report)?;
+        if initial_done && (self.deep.is_some() || Instant::now() >= self.next_deep) {
+            // After the new mail is out: on a large mailbox this takes a
+            // minute or more, so a queued action or an IDLE change stops it
+            // between steps; the next pass sends the action and goes on.
+            let cur = self.deep.get_or_insert_with(ReconcileCursor::default);
+            let dirty = self.dirty.clone();
+            let (report, done) =
+                incremental::reconcile_until(conn, &mut self.store, self.acct, cur, || {
+                    dirty.load(Ordering::SeqCst)
+                })
+                .await?;
+            self.publish(&report)?;
+            if !done {
+                return Ok(true);
+            }
+            self.deep = None;
+            self.next_deep = Instant::now() + self.cfg.deep_every;
+        }
+        if !initial_done {
+            if initial::step(conn, &mut self.store, self.acct, self.cfg.initial_window).await? {
+                // Headers were just fetched in full: only categories are
+                // missing, a deep reconcile can wait its turn.
+                initial::backfill_categories(conn, &mut self.store, self.acct).await?;
+                self.next_deep = Instant::now() + self.cfg.deep_every;
+            }
+            return Ok(true);
+        }
+        let dirty = self.dirty.clone();
+        let n = bodies::run_slice(
+            conn,
+            &mut self.store,
+            &self.blobs,
+            self.acct,
+            &mut self.budget,
+            self.cfg.body_slice,
+            || dirty.load(Ordering::SeqCst),
+        )
+        .await?;
+        Ok(n >= self.cfg.body_slice || self.dirty.load(Ordering::SeqCst))
+    }
+
+    fn publish(&self, report: &SyncReport) -> Result<()> {
+        if !report.threads.is_empty() {
+            self.bus
+                .emit(CoreEvent::ThreadsChanged(report.threads.clone()));
+        }
+        let inbox = self.store.with_label(self.acct, &report.new, "\\Inbox")?;
+        if !inbox.is_empty() {
+            self.bus.emit(CoreEvent::NewMail(inbox));
+        }
+        Ok(())
+    }
+
+    /// Reports the error and waits before the next try. `false` means
+    /// shut down.
+    async fn after_error(&mut self, e: &CoreError, backoff: &mut Duration) -> bool {
+        self.connected = false;
+        if needs_sign_in(e) {
+            self.bus.emit(CoreEvent::AuthRequired);
+            self.emit_status();
+            loop {
+                match self.wait(FOREVER, false).await {
+                    Woke::Shutdown => return false,
+                    Woke::Wake => return true,
+                    Woke::Timer | Woke::Changed => {}
+                }
+            }
+        }
+        self.emit_status();
+        !matches!(
+            self.wait(next_backoff(backoff), false).await,
+            Woke::Shutdown
+        )
+    }
+
+    /// Waits `dur`, or less if woken. Emits the health warning when its
+    /// time comes during the wait.
+    async fn wait(&mut self, dur: Duration, listen_changed: bool) -> Woke {
+        let until = Instant::now() + dur;
+        loop {
+            let warn_at = (!self.warned).then(|| self.since() + self.cfg.health_warn_after);
+            let woke = tokio::select! {
+                biased;
+                _ = self.stop.changed() => Some(Woke::Shutdown),
+                _ = self.wake.changed() => Some(Woke::Wake),
+                _ = self.changed.notified(), if listen_changed => Some(Woke::Changed),
+                _ = sleep_until(warn_at.unwrap_or(until)), if warn_at.is_some_and(|w| w < until) => None,
+                _ = sleep_until(until) => Some(Woke::Timer),
+            };
+            match woke {
+                Some(w) => return w,
+                None => {
+                    self.warned = true;
+                    self.emit_status();
+                }
+            }
+        }
+    }
+
+    /// Start of the current stretch without a successful pass.
+    fn since(&self) -> Instant {
+        self.last_success.map_or(self.started, |(i, _)| i)
+    }
+
+    fn emit_status(&self) {
+        let quiet = Instant::now().saturating_duration_since(self.since());
+        let warning = (quiet >= self.cfg.health_warn_after)
+            .then(|| format!("No successful sync for {} min", quiet.as_secs() / 60));
+        let (pending_ops, failed_ops) = self.store.op_counts(self.acct).unwrap_or((0, 0));
+        self.bus.emit(CoreEvent::SyncStatus(SyncHealth {
+            last_success_at: self.last_success.map(|(_, t)| t),
+            connected: self.connected,
+            warning,
+            pending_bodies: self.store.pending_bodies(self.acct).unwrap_or(0),
+            pending_ops,
+            failed_ops,
+        }));
+    }
+}
+
+/// Keeps an IDLE on All Mail and tells the worker when something changed.
+struct IdleLoop<C> {
+    cfg: SchedulerConfig,
+    connect: Arc<C>,
+    changed: Arc<Notify>,
+    dirty: Arc<AtomicBool>,
+    wake: watch::Receiver<u64>,
+    stop: watch::Receiver<bool>,
+}
+
+impl<C, Fut, S> IdleLoop<C>
+where
+    S: ImapOps + Idle + Send + 'static,
+    C: Fn() -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<S>> + Send + 'static,
+{
+    async fn run(mut self) {
+        let mut backoff = BACKOFF_MIN;
+        'conn: loop {
+            let mut conn = match (self.connect)().await {
+                Ok(c) => c,
+                Err(e) => {
+                    if !self.pause(&e, &mut backoff).await {
+                        return;
+                    }
+                    continue;
+                }
+            };
+            if let Err(e) = conn.select(SpecialUse::All).await {
+                if !self.pause(&e, &mut backoff).await {
+                    return;
+                }
+                continue;
+            }
+            loop {
+                let r = tokio::select! {
+                    biased;
+                    _ = self.stop.changed() => return,
+                    r = conn.idle_wait(self.cfg.idle_reissue) => r,
+                };
+                match r {
+                    Ok(IdleOutcome::Changed) => {
+                        backoff = BACKOFF_MIN;
+                        self.dirty.store(true, Ordering::SeqCst);
+                        self.changed.notify_one();
+                    }
+                    Ok(IdleOutcome::Timeout) => backoff = BACKOFF_MIN,
+                    Err(e) => {
+                        if !self.pause(&e, &mut backoff).await {
+                            return;
+                        }
+                        continue 'conn;
+                    }
+                }
+            }
+        }
+    }
+
+    /// `false` means shut down. The worker reports errors; this only waits.
+    async fn pause(&mut self, e: &CoreError, backoff: &mut Duration) -> bool {
+        let d = if needs_sign_in(e) {
+            FOREVER
+        } else {
+            next_backoff(backoff)
+        };
+        tokio::select! {
+            biased;
+            _ = self.stop.changed() => false,
+            _ = self.wake.changed() => true,
+            _ = sleep(d) => true,
+        }
+    }
+}

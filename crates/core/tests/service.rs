@@ -1,0 +1,376 @@
+mod common;
+
+use common::meta;
+use rsmail_core::CoreError;
+use rsmail_core::events::CoreEvent;
+use rsmail_core::service::MailService;
+use rsmail_core::store::{Action, Category, Flags, Scope, Store, View};
+use rsmail_core::testing::FakeImap;
+use std::time::Duration;
+
+fn mailbox() -> FakeImap {
+    let mut fake = FakeImap::new();
+    for i in 1..=3u64 {
+        fake.add(meta(i, i, i as i64, Flags::empty(), &["\\Inbox"]));
+        fake.set_raw(
+            i as u32,
+            format!("From: a@example.com\r\nSubject: Subject {i}\r\n\r\nBody number {i}\r\n")
+                .into_bytes(),
+        );
+    }
+    fake
+}
+
+fn service(dir: &tempfile::TempDir, fake: &FakeImap) -> MailService<FakeImap> {
+    let shared = fake.clone();
+    MailService::with_connector(dir.path(), "user@example.com", move || {
+        let c = shared.clone();
+        async move { Ok::<_, CoreError>(c) }
+    })
+    .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn list_after_sync_returns_threads() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = mailbox();
+    let svc = service(&dir, &fake);
+    let handle = svc.start_sync().unwrap();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let threads = svc
+        .list_threads(View::Inbox(Category::Primary), None, 50)
+        .unwrap();
+    assert_eq!(
+        threads.iter().map(|t| t.thrid).collect::<Vec<_>>(),
+        vec![3, 2, 1]
+    );
+    let detail = svc.get_thread(2).unwrap();
+    assert_eq!(detail.messages.len(), 1);
+    assert_eq!(detail.messages[0].subject, "Subject 2");
+    handle.shutdown().await;
+    assert!(svc.health().unwrap().last_success_at.is_some());
+}
+
+#[tokio::test]
+async fn get_message_body_fetches_on_demand() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = mailbox();
+    let svc = service(&dir, &fake);
+    svc.sync_once().await.unwrap();
+    assert!(
+        fake.fetch_raw_uids().is_empty(),
+        "sync_once fetches headers only"
+    );
+    let body = svc.get_message_body(2).await.unwrap();
+    assert!(body.text.unwrap().contains("Body number 2"));
+    assert_eq!(fake.fetch_raw_uids(), vec![2]);
+    // Second time it comes from the blob store.
+    svc.get_message_body(2).await.unwrap();
+    assert_eq!(fake.fetch_raw_uids(), vec![2]);
+}
+
+#[tokio::test]
+async fn search_falls_back_to_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fake = mailbox();
+    fake.set_search_result("from:boss has:attachment", &[3]);
+    let svc = service(&dir, &fake);
+    svc.sync_once().await.unwrap();
+    let local = svc.search_local("subject 1", 10).unwrap();
+    assert_eq!(
+        local.iter().map(|h| h.gm_msgid).collect::<Vec<_>>(),
+        vec![1]
+    );
+    let hit: Vec<_> = local[0]
+        .subject
+        .iter()
+        .filter(|s| s.hit)
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(hit, vec!["Subject", "1"]); // two words, two marks
+    // Gmail's own search answers what local search cannot.
+    let server = svc
+        .search_server("from:boss has:attachment", 10, &[])
+        .await
+        .unwrap();
+    assert_eq!(
+        server.iter().map(|h| h.gm_msgid).collect::<Vec<_>>(),
+        vec![3]
+    );
+}
+
+#[tokio::test]
+async fn server_only_skips_local() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = mailbox();
+    let svc = service(&dir, &fake);
+    svc.sync_once().await.unwrap();
+    assert!(
+        svc.search_local("older_than:1y subject", 10)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(svc.search_local("   ", 10).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn server_hits_exclude_shown_threads() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fake = mailbox();
+    fake.set_search_result("label:x", &[2, 3]);
+    let svc = service(&dir, &fake);
+    svc.sync_once().await.unwrap();
+    let server = svc.search_server("label:x", 10, &[2]).await.unwrap();
+    assert_eq!(server.iter().map(|h| h.thrid).collect::<Vec<_>>(), vec![3]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn readonly_open_does_not_block_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fake = mailbox();
+    for i in 4..=600u64 {
+        fake.add(meta(i, i, i as i64, Flags::empty(), &["\\Inbox"]));
+    }
+    let svc = service(&dir, &fake);
+    let handle = svc.start_sync().unwrap();
+    let reader = Store::open_readonly(&svc.db_path()).unwrap();
+    for _ in 0..20 {
+        reader
+            .list_threads(svc.account(), View::All, None, 100)
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(
+        reader
+            .list_threads(svc.account(), View::All, None, 1000)
+            .unwrap()
+            .len(),
+        600
+    );
+    handle.shutdown().await;
+}
+
+#[test]
+fn lock_released_on_drop_and_exclusive() {
+    use rsmail_core::lock::SyncLock;
+    let dir = tempfile::tempdir().unwrap();
+    let first = SyncLock::acquire(dir.path()).unwrap();
+    assert!(matches!(
+        SyncLock::acquire(dir.path()),
+        Err(CoreError::SyncBusy)
+    ));
+    drop(first);
+    SyncLock::acquire(dir.path()).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn start_sync_twice_is_busy() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = mailbox();
+    let svc = service(&dir, &fake);
+    let handle = svc.start_sync().unwrap();
+    assert!(matches!(svc.start_sync(), Err(CoreError::SyncBusy)));
+    assert!(matches!(svc.sync_once().await, Err(CoreError::SyncBusy)));
+    drop(handle);
+    svc.sync_once().await.unwrap();
+}
+
+mod reader {
+    use super::*;
+    use rsmail_core::gmail::SpecialUse;
+
+    fn corpus(name: &str) -> Vec<u8> {
+        std::fs::read(format!(
+            "{}/tests/corpus/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    }
+
+    /// Inbox newsletter (msgid 20), inline-image mail (21), spam newsletter (22).
+    fn reader_box() -> FakeImap {
+        let mut fake = FakeImap::new();
+        let mut news = meta(20, 20, 20, Flags::empty(), &["\\Inbox"]);
+        news.from = "Shop <news@shop.no>".into();
+        fake.add(news);
+        fake.set_raw(20, corpus("newsletter.eml"));
+        fake.add(meta(21, 21, 21, Flags::empty(), &["\\Inbox"]));
+        fake.set_raw(21, corpus("apple-inline-image.eml"));
+        fake.add_to(SpecialUse::Junk, meta(22, 22, 22, Flags::empty(), &[]));
+        fake.set_raw(22, corpus("newsletter.eml"));
+        fake
+    }
+
+    #[tokio::test]
+    async fn cached_body_none_until_downloaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = reader_box();
+        let svc = service(&dir, &fake);
+        svc.sync_once().await.unwrap();
+        assert!(svc.cached_body(20).unwrap().is_none());
+        assert!(svc.render_message(20, false, false).unwrap().is_none());
+        svc.get_message_body(20).await.unwrap();
+        assert!(svc.cached_body(20).unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn allowed_sender_renders_remote() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = reader_box();
+        let svc = service(&dir, &fake);
+        svc.sync_once().await.unwrap();
+        svc.get_message_body(20).await.unwrap();
+        let r = svc.render_message(20, false, false).unwrap().unwrap();
+        assert!(r.remote_count > 0 && r.remote_urls.is_empty());
+        svc.allow_sender("shop.no").unwrap();
+        let r = svc.render_message(20, false, false).unwrap().unwrap();
+        assert!(!r.remote_urls.is_empty());
+    }
+
+    #[tokio::test]
+    async fn spam_never_allows_remote() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = reader_box();
+        let svc = service(&dir, &fake);
+        svc.sync_once().await.unwrap();
+        svc.get_message_body(22).await.unwrap();
+        let r = svc.render_message(22, false, true).unwrap().unwrap();
+        assert!(r.remote_count > 0 && r.remote_urls.is_empty());
+        assert!(matches!(
+            svc.remote_image(22, 0).await,
+            Err(CoreError::Refused(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn remote_image_needs_an_allowing_render() {
+        use rsmail_core::blobs::BlobStore;
+        let dir = tempfile::tempdir().unwrap();
+        let fake = reader_box();
+        let svc = service(&dir, &fake);
+        svc.sync_once().await.unwrap();
+        svc.get_message_body(20).await.unwrap();
+        // Cache image 0 so the allowed call needs no network.
+        let parsed = svc.cached_body(20).unwrap().unwrap();
+        let url = rsmail_core::render::remote_urls(&parsed).remove(0);
+        let h = BlobStore::new(dir.path().join("blobs"))
+            .put(b"GIF89a")
+            .unwrap();
+        Store::open(&svc.db_path())
+            .unwrap()
+            .remote_cache_put(&url, "image/gif", &h)
+            .unwrap();
+        assert!(matches!(
+            svc.remote_image(20, 0).await,
+            Err(CoreError::Refused(_))
+        ));
+        svc.render_message(20, false, false).unwrap();
+        assert!(matches!(
+            svc.remote_image(20, 0).await,
+            Err(CoreError::Refused(_))
+        ));
+        svc.render_message(20, false, true).unwrap();
+        assert_eq!(
+            svc.remote_image(20, 0).await.unwrap(),
+            ("image/gif".to_owned(), b"GIF89a".to_vec())
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_body_fetch_times_out_and_reconnects() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut fake = reader_box();
+        let svc = service(&dir, &fake);
+        svc.sync_once().await.unwrap();
+        fake.set_fetch_delay(Duration::from_secs(3600));
+        let started = tokio::time::Instant::now();
+        assert!(svc.get_message_body(20).await.is_err());
+        assert!(started.elapsed() < Duration::from_secs(60));
+        fake.set_fetch_delay(Duration::ZERO);
+        svc.get_message_body(20).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn attachment_returns_part_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = reader_box();
+        let svc = service(&dir, &fake);
+        svc.sync_once().await.unwrap();
+        let parsed = svc.get_message_body(21).await.unwrap();
+        let part = parsed.parts.first().expect("inline image part");
+        let (info, bytes) = svc.attachment(21, part.idx).unwrap();
+        assert_eq!(info, *part);
+        assert_eq!(
+            bytes,
+            rsmail_core::mime::part_bytes(&corpus("apple-inline-image.eml"), part.idx).unwrap()
+        );
+        assert!(matches!(svc.attachment(21, 999), Err(CoreError::NotFound)));
+    }
+}
+
+#[tokio::test]
+async fn act_emits_threads_changed_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = mailbox();
+    let svc = service(&dir, &fake);
+    svc.sync_once().await.unwrap();
+    let mut rx = svc.subscribe();
+    let token = svc.act(2, Scope::Mail, Action::Archive).unwrap();
+    assert_eq!(token.0.len(), 1);
+    assert_eq!(rx.try_recv().unwrap(), CoreEvent::ThreadsChanged(vec![2]));
+    let inbox = svc
+        .list_threads(View::Inbox(Category::Primary), None, 50)
+        .unwrap();
+    assert!(inbox.iter().all(|t| t.thrid != 2));
+    assert_eq!(svc.health().unwrap().pending_ops, 1);
+    // Nothing reached the server yet; the next sync does it.
+    assert!(fake.write_calls().is_empty());
+    svc.sync_once().await.unwrap();
+    assert_eq!(fake.write_calls().len(), 1);
+    assert_eq!(svc.health().unwrap().pending_ops, 0);
+    assert_eq!(svc.get_thread(2).unwrap().scope, Scope::Mail);
+}
+
+#[tokio::test]
+async fn undo_after_the_op_finished() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = mailbox();
+    let svc = service(&dir, &fake);
+    svc.sync_once().await.unwrap();
+    let token = svc.act(2, Scope::Mail, Action::Archive).unwrap();
+    svc.sync_once().await.unwrap();
+    svc.undo(token).unwrap();
+    assert_eq!(svc.health().unwrap().pending_ops, 1);
+    svc.sync_once().await.unwrap();
+    assert_eq!(fake.write_calls().len(), 2);
+    let inbox = svc
+        .list_threads(View::Inbox(Category::Primary), None, 50)
+        .unwrap();
+    assert!(inbox.iter().any(|t| t.thrid == 2));
+}
+
+#[tokio::test]
+async fn mark_read_queues_seen() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = mailbox();
+    let svc = service(&dir, &fake);
+    svc.sync_once().await.unwrap();
+    svc.mark_read(3).unwrap();
+    assert!(
+        svc.get_thread(3).unwrap().messages[0]
+            .flags
+            .contains(Flags::SEEN)
+    );
+    assert_eq!(svc.health().unwrap().pending_ops, 1);
+    svc.sync_once().await.unwrap();
+    assert_eq!(fake.write_calls().len(), 1);
+    assert!(
+        fake.write_calls()[0].starts_with("STORE_FLAGS"),
+        "{:?}",
+        fake.write_calls()
+    );
+    // Nothing unread left: no second op.
+    svc.mark_read(3).unwrap();
+    assert_eq!(svc.health().unwrap().pending_ops, 0);
+}

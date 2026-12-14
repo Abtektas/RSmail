@@ -238,13 +238,17 @@ ham mail ─ mail-parser ─► gövde seçimi (html > text) ─► ammonia temi
 - **Takip pikselleri ve uzak resimler** varsayılan olarak engellenir. Mail başına veya gönderen başına izin verilebilir. İzin verilince resimler Rust üzerinden çekilir: çerez ve referrer gönderilmez, sonuç önbelleğe alınır.
 - **Linkler** iframe içinde gezinmez. `http`, `https` ve `mailto` dışındaki şemalar engellenir. Link sistem tarayıcısında açılır (`tauri-plugin-opener`). Görünen metin ile gerçek adres farklıysa uyarı gösterilir.
 - **Ekler** `mail://localhost/att/<id>/<idx>` üzerinden sunulur.
-  - Range isteği desteklenir, çünkü şema işleyicisi gövdeyi parça parça değil bütün olarak döndürür. Büyük dosyada her yanıt yalnızca bir dilim tutar. [T: 200 MB ek ile bellek]
+  - 8 MB'tan büyük ekler yalnızca `Range` dilimleriyle sunulur (en fazla 4 MB). S7'de 200 MB'lık tek parça bir yanıt, bellekte yaklaşık 2 kat (400 MB) yer kapladı.
+  - Medya dışındaki büyük dosyalar geçici bir dosyaya yazılır ve Quick Look'ta açılır.
   - Resimler satır içi önizlenir. Küçük resimler `image` crate'iyle üretilir, HEIC için macOS ImageIO kullanılır.
   - PDF, WKWebView'un yerel PDF görüntüleyicisinde açılır.
   - Diğer türler için Quick Look veya "varsayılan uygulamayla aç" sunulur.
   - Diske kaydedilen eke `com.apple.quarantine` özniteliği eklenir. Çalıştırılabilir dosyalar için uyarı çıkar.
 - **Karanlık mod:** Kendi arka planı olan mail beyaz bir kart üzerinde gösterilir. Arka planı olmayan mailler temaya uyar. `filter: invert` kullanılmaz.
-- **Açık sorun:** Script'siz bir iframe'in yüksekliğini içeriğe göre ayarlamak zor. Spike gerekiyor (§10).
+- **Iframe yüksekliği (S6 ile doğrulandı):**
+  - Iframe `sandbox="allow-scripts"` ile açılır, `allow-same-origin` verilmez.
+  - CSP yalnızca tek bir sabit script'in hash'ine izin verir (`script-src 'sha256-…'`). Bu script yüksekliği `postMessage` ile ana sayfaya bildirir.
+  - Maildeki tüm script'ler zaten ammonia tarafından silinir.
 
 ## 8. Yazma hattı
 
@@ -301,8 +305,17 @@ ham mail ─ mail-parser ─► gövde seçimi (html > text) ─► ammonia temi
 - **Local LLM:** `core::ai` modülü OpenAI uyumlu bir uç noktaya (Ollama veya LM Studio) bağlanır. Özetleme, sınıflandırma ve taslak önerisi yapar. Sonuçlar ayrı bir tabloda tutulur. Mail içeriği makineden çıkmaz.
   - LLM her zaman arka planda çalışır. Arayüz asla LLM'i beklemez.
   - Başlangıç modelleri:
-    - `gemma4:e4b-it-qat`: özet ve sınıflandırma, thinking kapalı.
+    - `gemma4:e2b-mxfp8`: özet ve sınıflandırma, üründe thinking kapalı. Seçim kullanıcının M4 16 GB üzerindeki benchmark'ına dayanıyor (2026-12-10, 2 çalıştırmanın ortalaması):
+      - Kalite: 70.8
+      - Agent: 82.2
+      - Üretim hızı: 73 tok/s
+      - Girdi işleme hızı: 1925 tok/s
+      - Bellek: 8.5 GB
     - `embeddinggemma-2:270m-q8_0-text`: anlamsal arama.
+  - **Model bellekte sürekli tutulmaz.** Ollama'ya kısa bir `keep_alive` verilir (örneğin `"30s"`). İşler toplu yapılır ve bitince model bellekten atılır.
+    - Neden: Benchmark sırasında boş RAM 0.8 GB'a düştü, swap 2 GB'a çıktı. Bellek baskısı gerçek.
+  - Büyük toplu işler (ilk sınıflandırma gibi) makine boştayken veya şarjdayken çalışır. Kesin politika F6'da belirlenir.
+  - Model seçimi F6'da tekrar kontrol edilir: gerçek TR, NO ve EN maillerle, thinking kapalı, en az 3 çalıştırmanın ortalamasıyla. Tek çalıştırmalar 8–13 puan oynuyor.
   - Sağlayıcı olarak Ollama kullanılır. Ollama artık MLX varyantlarını da sunuyor.
   - Sağlayıcı yalnızca bir URL'dir. F6'da gerçek maillerle Ollama ve MLX karşılaştırılır.
 - **Çoklu hesap:** Şema hazır. Hesap başına bir senkron görevi ve birleşik bir gelen kutusu sorgusu eklenir.

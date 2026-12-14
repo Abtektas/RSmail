@@ -1,0 +1,46 @@
+#![allow(dead_code)]
+
+use rsmail_core::store::{Flags, MessageMeta, Store};
+use rsmail_core::{AccountId, FolderId};
+use tempfile::TempDir;
+
+pub struct Fixture {
+    pub dir: TempDir,
+    pub store: Store,
+    pub acct: AccountId,
+    pub all_mail: FolderId,
+}
+
+pub fn fixture() -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("mail.db")).unwrap();
+    let acct = store.ensure_account("user@example.com").unwrap();
+    let all_mail = store.ensure_special_folder(acct, "\\All").unwrap();
+    Fixture {
+        dir,
+        store,
+        acct,
+        all_mail,
+    }
+}
+
+pub fn meta(msgid: u64, thrid: u64, date: i64, flags: Flags, labels: &[&str]) -> MessageMeta {
+    MessageMeta {
+        gm_msgid: msgid,
+        gm_thrid: thrid,
+        uid: msgid as u32,
+        flags,
+        labels: labels.iter().map(|s| s.to_string()).collect(),
+        internal_date: date,
+        size: 1000,
+        modseq: 1,
+        subject: format!("Subject {msgid}"),
+        from: "Alice <alice@example.com>".into(),
+        to: vec!["user@example.com".into()],
+        cc: vec![],
+        message_id: Some(format!("<{msgid}@example.com>")),
+        in_reply_to: None,
+        references: vec![],
+        bodystructure: None,
+    }
+}

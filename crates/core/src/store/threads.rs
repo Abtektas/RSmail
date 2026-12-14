@@ -1,0 +1,185 @@
+//! The `threads` table: a per-thread summary cache of `messages`, kept in
+//! step inside the same transaction, so the list view reads one table.
+
+use crate::{AccountId, Result};
+use rusqlite::types::Value;
+use rusqlite::{Connection, Transaction, params, params_from_iter};
+
+/// Inbox tab. Gmail has five categories; we show two tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Category {
+    /// `primary`, and messages whose category is not known yet.
+    Primary,
+    /// Every non-primary category (promotions, social, updates, forums).
+    Promotions,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum View {
+    Inbox(Category),
+    Label(String),
+    Starred,
+    Sent,
+    Spam,
+    Trash,
+    All,
+}
+
+/// Keyset pagination cursor: the last row of the previous page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThreadCursor {
+    pub last_date: i64,
+    pub thrid: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadSummary {
+    pub thrid: u64,
+    pub last_date: i64,
+    pub subject: String,
+    /// Distinct senders, in order of their first message.
+    pub participants: String,
+    pub unread_count: u32,
+    pub message_count: u32,
+    /// Bit set of system labels on any message of the thread:
+    /// 1 `\Inbox`, 2 `\Sent`, 4 `\Starred`, 8 `\Important`, 16 `\Draft`.
+    pub label_mask: u32,
+    /// Snippet of the newest message that has one; `None` until a body
+    /// of the thread is downloaded.
+    pub snippet: Option<String>,
+    /// Some downloaded message of the thread has an attachment.
+    pub has_attachments: bool,
+}
+
+/// Recomputes the summary row of one thread; removes it if no message
+/// of the thread is left.
+pub(super) fn refresh(tx: &Transaction, acct: AccountId, thrid: i64) -> Result<()> {
+    tx.execute(
+        "DELETE FROM threads WHERE account_id = ?1 AND id = ?2",
+        params![acct, thrid],
+    )?;
+    tx.execute(
+        r#"INSERT INTO threads (id, account_id, last_date, subject, participants,
+                               unread_count, message_count, label_mask)
+           SELECT ?2, ?1, max(internal_date),
+             (SELECT subject FROM messages WHERE account_id = ?1 AND gm_thrid = ?2
+              ORDER BY internal_date, id LIMIT 1),
+             (SELECT coalesce(group_concat(from_addr, ', '), '') FROM
+                (SELECT from_addr, min(internal_date) AS d FROM messages
+                 WHERE account_id = ?1 AND gm_thrid = ?2 GROUP BY from_addr ORDER BY d)),
+             sum((flags & 1) = 0), count(*),
+             (SELECT coalesce(sum(DISTINCT CASE l.name
+                  WHEN '\Inbox' THEN 1 WHEN '\Sent' THEN 2 WHEN '\Starred' THEN 4
+                  WHEN '\Important' THEN 8 WHEN '\Draft' THEN 16 ELSE 0 END), 0)
+              FROM messages m JOIN message_labels ml ON ml.message_id = m.id
+              JOIN labels l ON l.id = ml.label_id
+              WHERE m.account_id = ?1 AND m.gm_thrid = ?2)
+           FROM messages WHERE account_id = ?1 AND gm_thrid = ?2
+           HAVING count(*) > 0"#,
+        params![acct, thrid],
+    )?;
+    Ok(())
+}
+
+const HAS_LABEL: &str =
+    "EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id
+                          WHERE ml.message_id = m.id AND l.name = ?)";
+
+fn in_folder(special_use: &str) -> String {
+    format!("m.folder_id IN (SELECT id FROM folders WHERE special_use = '{special_use}')")
+}
+
+/// SQL condition on message `m` for `view`; pushes its parameters.
+fn view_cond(view: &View, args: &mut Vec<Value>) -> String {
+    match view {
+        View::Inbox(Category::Primary) => {
+            args.push(Value::Text("\\Inbox".into()));
+            format!("{HAS_LABEL} AND coalesce(m.category, 'primary') = 'primary'")
+        }
+        View::Inbox(Category::Promotions) => {
+            args.push(Value::Text("\\Inbox".into()));
+            format!("{HAS_LABEL} AND m.category <> 'primary'")
+        }
+        View::Label(name) => {
+            args.push(Value::Text(name.clone()));
+            HAS_LABEL.to_string()
+        }
+        View::Sent => {
+            args.push(Value::Text("\\Sent".into()));
+            HAS_LABEL.to_string()
+        }
+        View::Starred => format!("(m.flags & 2) <> 0 AND {}", in_folder("\\All")),
+        View::Spam => in_folder("\\Junk"),
+        View::Trash => in_folder("\\Trash"),
+        View::All => in_folder("\\All"),
+    }
+}
+
+/// Conversations in `view` with an unread message in that view, as
+/// Gmail counts them (from `\Seen`).
+pub(super) fn unread(conn: &Connection, acct: AccountId, view: &View) -> Result<u32> {
+    let mut args: Vec<Value> = vec![Value::Integer(acct)];
+    let cond = view_cond(view, &mut args);
+    let sql = format!(
+        "SELECT count(DISTINCT m.gm_thrid) FROM messages m
+         WHERE m.account_id = ? AND (m.flags & 1) = 0 AND {cond}"
+    );
+    Ok(conn
+        .prepare_cached(&sql)?
+        .query_row(params_from_iter(args), |r| r.get(0))?)
+}
+
+pub(super) fn list(
+    conn: &Connection,
+    acct: AccountId,
+    view: &View,
+    after: Option<ThreadCursor>,
+    limit: u32,
+) -> Result<Vec<ThreadSummary>> {
+    // The view condition applies to the messages of a thread: a thread is
+    // listed when at least one of its messages matches.
+    let mut args: Vec<Value> = vec![Value::Integer(acct)];
+    let cond = view_cond(view, &mut args);
+    let keyset = match after {
+        Some(c) => {
+            args.push(Value::Integer(c.last_date));
+            args.push(Value::Integer(c.thrid as i64));
+            "AND (t.last_date, t.id) < (?, ?)"
+        }
+        None => "",
+    };
+    args.push(Value::Integer(limit.into()));
+    let sql = format!(
+        "SELECT t.id, t.last_date, t.subject, t.participants, t.unread_count,
+                t.message_count, t.label_mask,
+                (SELECT s.snippet FROM messages s
+                 WHERE s.account_id = t.account_id AND s.gm_thrid = t.id
+                   AND s.snippet IS NOT NULL
+                 ORDER BY s.internal_date DESC LIMIT 1),
+                EXISTS (SELECT 1 FROM messages a
+                        WHERE a.account_id = t.account_id AND a.gm_thrid = t.id
+                          AND a.has_attachments = 1)
+         FROM threads t
+         WHERE t.account_id = ?
+           AND EXISTS (SELECT 1 FROM messages m
+                       WHERE m.account_id = t.account_id AND m.gm_thrid = t.id AND {cond})
+           {keyset}
+         ORDER BY t.last_date DESC, t.id DESC
+         LIMIT ?"
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let rows = stmt.query_map(params_from_iter(args), |r| {
+        Ok(ThreadSummary {
+            thrid: r.get::<_, i64>(0)? as u64,
+            last_date: r.get(1)?,
+            subject: r.get(2)?,
+            participants: r.get(3)?,
+            unread_count: r.get(4)?,
+            message_count: r.get(5)?,
+            label_mask: r.get(6)?,
+            snippet: r.get(7)?,
+            has_attachments: r.get(8)?,
+        })
+    })?;
+    Ok(rows.collect::<std::result::Result<_, _>>()?)
+}

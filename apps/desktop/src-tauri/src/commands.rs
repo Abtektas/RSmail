@@ -1,0 +1,315 @@
+//! Tauri commands: thin wrappers around `MailService`. Errors reach the
+//! window as strings.
+
+use crate::dto;
+use crate::platform::macos::{sanitize_filename, set_quarantine};
+use crate::state::{AppState, Service};
+use rsmail_core::mime::{Disposition, PartInfo};
+use rsmail_core::service::{MailService, UndoToken, default_data_dir};
+use std::path::PathBuf;
+use std::sync::Arc;
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_opener::OpenerExt;
+
+pub type CmdResult<T> = Result<T, String>;
+
+pub fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+pub fn svc(state: &AppState) -> CmdResult<Arc<Service>> {
+    state.service().ok_or_else(|| "signed-out".to_owned())
+}
+
+/// `~/.config/mailclient/client_secret.json`, shared with `mailctl`.
+fn client_secret() -> Option<PathBuf> {
+    let p = PathBuf::from(std::env::var_os("HOME")?).join(".config/mailclient/client_secret.json");
+    p.exists().then_some(p)
+}
+
+#[tauri::command]
+pub fn account(state: State<'_, AppState>) -> Option<String> {
+    state.service().map(|s| s.email().to_owned())
+}
+
+/// Browser sign-in; "missing-client-secret" when there is no client file.
+#[tauri::command]
+pub async fn sign_in(app: AppHandle, state: State<'_, AppState>) -> CmdResult<String> {
+    let secret = client_secret().ok_or_else(|| "missing-client-secret".to_owned())?;
+    let svc = MailService::login(&default_data_dir().map_err(err)?, &secret)
+        .await
+        .map_err(err)?;
+    let email = svc.email().to_owned();
+    state.start(&app, svc);
+    Ok(email)
+}
+
+#[tauri::command]
+pub fn health(state: State<'_, AppState>) -> CmdResult<dto::Health> {
+    let mut h: dto::Health = svc(&state)?.health().map_err(err)?.into();
+    h.sync_busy = state.sync_busy();
+    Ok(h)
+}
+
+/// Unread conversations for the sidebar and the inbox tabs.
+#[tauri::command]
+pub fn unread_counts(state: State<'_, AppState>) -> CmdResult<dto::Counts> {
+    let svc = svc(&state)?;
+    let n = |v: dto::ViewName| svc.unread_threads(v.into()).map_err(err);
+    Ok(dto::Counts {
+        primary: n(dto::ViewName::Primary)?,
+        promotions: n(dto::ViewName::Promotions)?,
+        spam: n(dto::ViewName::Spam)?,
+    })
+}
+
+/// One keyset page of the thread list, newest first. Local only.
+#[tauri::command]
+pub fn list_threads(
+    state: State<'_, AppState>,
+    view: dto::ViewName,
+    cursor: Option<dto::Cursor>,
+    limit: u32,
+) -> CmdResult<Vec<dto::Thread>> {
+    let after = cursor.map(TryInto::try_into).transpose()?;
+    let rows = svc(&state)?
+        .list_threads(view.into(), after, limit.min(1000))
+        .map_err(err)?;
+    log_first_list();
+    Ok(rows.into_iter().map(Into::into).collect())
+}
+
+/// With `RSMAIL_TIMING` set, prints once how long after process start the
+/// first list page was served (acceptance: cold start < 1 s).
+fn log_first_list() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    if std::env::var_os("RSMAIL_TIMING").is_some() {
+        ONCE.call_once(|| {
+            if let Some(t) = crate::STARTED.get() {
+                eprintln!(
+                    "timing: first list page {} ms after start",
+                    t.elapsed().as_millis()
+                );
+            }
+        });
+    }
+}
+
+#[tauri::command]
+pub fn get_thread(state: State<'_, AppState>, thrid: String) -> CmdResult<dto::ThreadDetailDto> {
+    Ok(svc(&state)?
+        .get_thread(dto::parse_id(&thrid)?)
+        .map_err(err)?
+        .into())
+}
+
+/// Queues an action on the thread's messages in `scope`; the UI updates at
+/// once. Returns the undo token (op ids as strings).
+#[tauri::command]
+pub fn act(
+    state: State<'_, AppState>,
+    thrid: String,
+    scope: dto::ScopeName,
+    action: dto::ActionName,
+) -> CmdResult<Vec<String>> {
+    let token = svc(&state)?
+        .act(dto::parse_id(&thrid)?, scope.into(), action.into())
+        .map_err(err)?;
+    Ok(token.0.iter().map(i64::to_string).collect())
+}
+
+#[tauri::command]
+pub fn undo(state: State<'_, AppState>, token: Vec<String>) -> CmdResult<()> {
+    let ops = token
+        .iter()
+        .map(|s| s.parse().map_err(|_| format!("bad id {s:?}")))
+        .collect::<CmdResult<Vec<i64>>>()?;
+    svc(&state)?.undo(UndoToken(ops)).map_err(err)
+}
+
+/// Opening a thread marks its unread messages read.
+#[tauri::command]
+pub fn mark_read(state: State<'_, AppState>, thrid: String) -> CmdResult<()> {
+    svc(&state)?.mark_read(dto::parse_id(&thrid)?).map_err(err)
+}
+
+/// Makes the body local (downloading it if needed) and reports what the
+/// toolbar shows. The frame then loads `mail://localhost/msg/<id>.html`.
+#[tauri::command]
+pub async fn load_body(state: State<'_, AppState>, msgid: String) -> CmdResult<dto::BodyInfo> {
+    let svc = svc(&state)?;
+    let id = dto::parse_id(&msgid)?;
+    let parsed = match svc.cached_body(id).map_err(err)? {
+        Some(p) => p,
+        None => svc.get_message_body(id).await.map_err(err)?,
+    };
+    let rendered = svc
+        .render_message(id, false, false)
+        .map_err(err)?
+        .ok_or("body missing")?;
+    Ok(dto::BodyInfo {
+        remote_count: rendered.remote_count,
+        spam: svc.in_spam(id).map_err(err)?,
+        attachments: parsed
+            .parts
+            .iter()
+            .filter(|p| is_attachment(p))
+            .map(|p| dto::Attachment {
+                idx: p.idx,
+                name: part_name(p),
+                mime: p.mime.clone(),
+                size: p.size,
+            })
+            .collect(),
+    })
+}
+
+/// "Always show images" from this address or domain.
+#[tauri::command]
+pub fn allow_sender(state: State<'_, AppState>, sender: String) -> CmdResult<()> {
+    let sender = sender.trim();
+    if sender.is_empty() || sender.contains(char::is_whitespace) {
+        return Err("bad sender".into());
+    }
+    svc(&state)?.allow_sender(sender).map_err(err)
+}
+
+/// Opens a link from a mail in the default browser or mail app. Only
+/// `http`, `https` and `mailto`: the frame is untrusted.
+#[tauri::command]
+pub fn open_link(app: AppHandle, url: String) -> CmdResult<()> {
+    if !link_allowed(&url) {
+        return Err("link scheme not allowed".into());
+    }
+    app.opener().open_url(url, None::<&str>).map_err(err)
+}
+
+fn link_allowed(url: &str) -> bool {
+    let lower = url.trim_start().to_ascii_lowercase();
+    url.len() <= 4096
+        && !url.chars().any(char::is_control)
+        && ["http://", "https://", "mailto:"]
+            .iter()
+            .any(|p| lower.starts_with(p))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn open_link_allows_only_web_and_mail() {
+        use super::link_allowed;
+        assert!(link_allowed("https://dnb.no/x"));
+        assert!(link_allowed("HTTP://a.no"));
+        assert!(link_allowed("mailto:a@b.no"));
+        for bad in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "mail://localhost/att/1/2",
+            "smb://x/y",
+            "https://a.no/\nx",
+        ] {
+            assert!(!link_allowed(bad), "{bad}");
+        }
+    }
+}
+
+/// Parts listed under a message: real attachments, not images the HTML
+/// shows inline by `cid:`.
+fn is_attachment(p: &PartInfo) -> bool {
+    match p.disposition {
+        Disposition::Attachment => true,
+        _ => p.filename.is_some() && p.content_id.is_none(),
+    }
+}
+
+fn part_name(p: &PartInfo) -> String {
+    sanitize_filename(p.filename.as_deref().unwrap_or("attachment"))
+}
+
+/// Writes the part under the app cache (quarantined) and opens it: images
+/// and PDFs in Quick Look, the rest with the default app.
+#[tauri::command]
+pub fn open_attachment(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    msgid: String,
+    idx: u32,
+) -> CmdResult<()> {
+    let id = dto::parse_id(&msgid)?;
+    let (info, bytes) = svc(&state)?.attachment(id, idx).map_err(err)?;
+    let dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(err)?
+        .join("attachments")
+        .join(format!("{id}-{idx}"));
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    let path = dir.join(part_name(&info));
+    std::fs::write(&path, bytes).map_err(err)?;
+    set_quarantine(&path).map_err(err)?;
+    if info.mime.starts_with("image/") || info.mime == "application/pdf" {
+        std::process::Command::new("qlmanage")
+            .arg("-p")
+            .arg(&path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(err)?;
+        Ok(())
+    } else {
+        app.opener()
+            .open_path(path.to_string_lossy(), None::<&str>)
+            .map_err(err)
+    }
+}
+
+/// Save dialog, then write (quarantined). `None` when the user cancels.
+#[tauri::command]
+pub async fn save_attachment(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    msgid: String,
+    idx: u32,
+) -> CmdResult<Option<String>> {
+    let id = dto::parse_id(&msgid)?;
+    let (info, bytes) = svc(&state)?.attachment(id, idx).map_err(err)?;
+    let Some(target) = app
+        .dialog()
+        .file()
+        .set_file_name(part_name(&info))
+        .blocking_save_file()
+    else {
+        return Ok(None);
+    };
+    let path = target.into_path().map_err(err)?;
+    std::fs::write(&path, bytes).map_err(err)?;
+    set_quarantine(&path).map_err(err)?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+/// Local search only; never touches the network.
+#[tauri::command]
+pub fn search_local(state: State<'_, AppState>, q: String, limit: u32) -> CmdResult<Vec<dto::Hit>> {
+    let hits = svc(&state)?.search_local(&q, limit.min(200)).map_err(err)?;
+    Ok(hits.into_iter().map(Into::into).collect())
+}
+
+/// Extra hits from Gmail (`X-GM-RAW`), skipping threads already shown.
+#[tauri::command]
+pub async fn search_server(
+    state: State<'_, AppState>,
+    q: String,
+    limit: u32,
+    exclude: Vec<String>,
+) -> CmdResult<Vec<dto::Hit>> {
+    let exclude = exclude
+        .iter()
+        .map(|s| dto::parse_id(s))
+        .collect::<Result<Vec<_>, _>>()?;
+    let hits = svc(&state)?
+        .search_server(&q, limit.min(200), &exclude)
+        .await
+        .map_err(err)?;
+    Ok(hits.into_iter().map(Into::into).collect())
+}

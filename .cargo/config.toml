@@ -1,0 +1,4 @@
+# Sign mailctl and the desktop app on `cargo run` / `tauri dev`; see
+# scripts/codesign-run.sh.
+[target.'cfg(target_os = "macos")']
+runner = "scripts/codesign-run.sh"

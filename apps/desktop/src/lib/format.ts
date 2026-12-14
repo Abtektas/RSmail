@@ -1,0 +1,68 @@
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+const dayStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+
+/** List dates: today `09:05`, `Yesterday`, this year `9 Dec`, older `9 Dec 2025`. */
+export function formatListDate(unix: number, now: Date): string {
+  const d = new Date(unix * 1000);
+  const today = dayStart(now);
+  const day = dayStart(d);
+  if (day === today) {
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+  const yesterday = dayStart(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
+  if (day === yesterday) return 'Yesterday';
+  const short = `${d.getDate()} ${MONTHS[d.getMonth()]}`;
+  return d.getFullYear() === now.getFullYear() ? short : `${short} ${d.getFullYear()}`;
+}
+
+/** Full date for the thread view header. */
+export function formatFullDate(unix: number): string {
+  const d = new Date(unix * 1000);
+  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}, ${hm}`;
+}
+
+/** Display names of a comma-separated address list; quoted commas are kept. */
+export function senderNames(list: string): string {
+  const names: string[] = [];
+  let cur = '';
+  let quoted = false;
+  let angle = false;
+  const flush = () => {
+    const a = cur.trim();
+    cur = '';
+    if (!a) return;
+    const m = a.match(/^(.*?)\s*<([^>]*)>\s*$/);
+    const name = (m ? m[1] : a).trim().replace(/^"(.*)"$/, '$1').trim();
+    names.push(name || (m ? m[2].trim() : a));
+  };
+  for (const ch of list) {
+    if (ch === '"' && !angle) quoted = !quoted;
+    else if (ch === '<' && !quoted) angle = true;
+    else if (ch === '>' && !quoted) angle = false;
+    if (ch === ',' && !quoted && !angle) flush();
+    else cur += ch;
+  }
+  flush();
+  return names.join(', ');
+}
+
+/** The bare address of `Name <a@b>`, lower-cased. */
+export function senderAddress(from: string): string {
+  const m = from.match(/<([^>]+)>/);
+  return (m ? m[1] : from).trim().toLowerCase();
+}
+
+export function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+const EXECUTABLE = /\.(app|pkg|mpkg|command|sh|dmg|tool|terminal|workflow|scpt|jar)$/i;
+
+/** Files that can run code when opened: warn first. */
+export function isExecutable(name: string): boolean {
+  return EXECUTABLE.test(name.trim());
+}

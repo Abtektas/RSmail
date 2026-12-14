@@ -1,0 +1,198 @@
+//! Forward-only schema migrations, tracked in `PRAGMA user_version`.
+
+use crate::Result;
+use rusqlite::Connection;
+use std::path::Path;
+
+/// Migration `i` takes the schema from version `i` to `i + 1`.
+const MIGRATIONS: &[&str] = &[V1, V2, V3];
+
+pub const LATEST: i64 = MIGRATIONS.len() as i64;
+
+/// Op queue: the `ops` table comes from V1; this adds the drain index.
+/// `state` is one of `queued`, `running`, `failed`.
+const V3: &str = "CREATE INDEX ops_due ON ops(account_id, state, next_attempt_at);";
+
+/// Remote images fetched for allowed mails, by URL.
+const V2: &str = r#"
+CREATE TABLE remote_cache (
+    url        TEXT PRIMARY KEY,
+    mime       TEXT NOT NULL,
+    blob       TEXT NOT NULL,
+    fetched_at INTEGER NOT NULL
+);
+"#;
+
+const V1: &str = r#"
+CREATE TABLE accounts (
+    id           INTEGER PRIMARY KEY,
+    email        TEXT NOT NULL UNIQUE,
+    auth_kind    TEXT NOT NULL DEFAULT 'oauth_google',
+    capabilities TEXT,
+    created_at   INTEGER NOT NULL DEFAULT (unixepoch())
+);
+
+CREATE TABLE folders (
+    id                     INTEGER PRIMARY KEY,
+    account_id             INTEGER NOT NULL REFERENCES accounts(id),
+    path                   TEXT NOT NULL,
+    special_use            TEXT,
+    uidvalidity            INTEGER NOT NULL DEFAULT 0,
+    uidnext                INTEGER NOT NULL DEFAULT 0,
+    highestmodseq          INTEGER NOT NULL DEFAULT 0,
+    synced_min_uid         INTEGER,
+    last_full_reconcile_at INTEGER,
+    UNIQUE (account_id, path)
+);
+
+CREATE TABLE messages (
+    id              INTEGER PRIMARY KEY,
+    account_id      INTEGER NOT NULL REFERENCES accounts(id),
+    gm_msgid        INTEGER NOT NULL,
+    gm_thrid        INTEGER NOT NULL,
+    folder_id       INTEGER NOT NULL REFERENCES folders(id),
+    uid             INTEGER NOT NULL,
+    internal_date   INTEGER NOT NULL,
+    size            INTEGER NOT NULL,
+    flags           INTEGER NOT NULL,
+    modseq          INTEGER NOT NULL,
+    message_id_hdr  TEXT,
+    in_reply_to     TEXT,
+    references_hdr  TEXT,
+    subject         TEXT NOT NULL,
+    from_addr       TEXT NOT NULL,
+    to_json         TEXT NOT NULL,
+    cc_json         TEXT NOT NULL,
+    snippet         TEXT,
+    has_attachments INTEGER NOT NULL DEFAULT 0,
+    body_state      TEXT NOT NULL DEFAULT 'none'
+                    CHECK (body_state IN ('none', 'fetching', 'ready', 'failed')),
+    raw_blob        TEXT,
+    bodystructure   TEXT,
+    category        TEXT
+                    CHECK (category IN ('primary', 'promotions', 'social', 'updates', 'forums')),
+    UNIQUE (account_id, gm_msgid)
+);
+CREATE INDEX messages_thread ON messages(account_id, gm_thrid);
+CREATE INDEX messages_folder_uid ON messages(folder_id, uid);
+CREATE INDEX messages_body_state ON messages(account_id, body_state, internal_date);
+
+CREATE TABLE labels (
+    id          INTEGER PRIMARY KEY,
+    account_id  INTEGER NOT NULL REFERENCES accounts(id),
+    name        TEXT NOT NULL,
+    system_kind TEXT,
+    color       TEXT,
+    UNIQUE (account_id, name)
+);
+
+CREATE TABLE message_labels (
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    label_id   INTEGER NOT NULL REFERENCES labels(id) ON DELETE CASCADE,
+    PRIMARY KEY (message_id, label_id)
+) WITHOUT ROWID;
+CREATE INDEX message_labels_label ON message_labels(label_id, message_id);
+
+CREATE TABLE threads (
+    id            INTEGER NOT NULL,
+    account_id    INTEGER NOT NULL REFERENCES accounts(id),
+    last_date     INTEGER NOT NULL,
+    subject       TEXT NOT NULL,
+    participants  TEXT NOT NULL,
+    unread_count  INTEGER NOT NULL,
+    message_count INTEGER NOT NULL,
+    label_mask    INTEGER NOT NULL,
+    PRIMARY KEY (account_id, id)
+);
+CREATE INDEX threads_by_date ON threads(account_id, last_date DESC, id DESC);
+
+CREATE TABLE parts (
+    message_id  INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    idx         INTEGER NOT NULL,
+    mime        TEXT NOT NULL,
+    filename    TEXT,
+    size        INTEGER NOT NULL,
+    content_id  TEXT,
+    disposition TEXT,
+    blob        TEXT,
+    PRIMARY KEY (message_id, idx)
+);
+
+CREATE TABLE blobs (
+    hash     TEXT PRIMARY KEY,
+    size     INTEGER NOT NULL,
+    refcount INTEGER NOT NULL
+);
+
+CREATE TABLE ops (
+    id              INTEGER PRIMARY KEY,
+    account_id      INTEGER NOT NULL REFERENCES accounts(id),
+    kind            TEXT NOT NULL,
+    payload         TEXT NOT NULL,
+    state           TEXT NOT NULL,
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at INTEGER,
+    last_error      TEXT,
+    created_at      INTEGER NOT NULL DEFAULT (unixepoch())
+);
+
+CREATE TABLE drafts (
+    id           INTEGER PRIMARY KEY,
+    account_id   INTEGER NOT NULL REFERENCES accounts(id),
+    gm_msgid     INTEGER,
+    in_reply_to  TEXT,
+    subject      TEXT,
+    html         TEXT,
+    to_json      TEXT,
+    cc_json      TEXT,
+    bcc_json     TEXT,
+    updated_at   INTEGER NOT NULL,
+    server_state TEXT
+);
+
+-- Contentless: the indexed text is Turkish-normalised, so it is not a copy
+-- of any stored column. rowid = messages.id.
+CREATE VIRTUAL TABLE messages_fts USING fts5(
+    subject, from_addr, to_addrs, body_text,
+    content = '', contentless_delete = 1,
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+
+CREATE TABLE remote_content_allow (
+    account_id       INTEGER NOT NULL REFERENCES accounts(id),
+    sender_or_domain TEXT NOT NULL,
+    PRIMARY KEY (account_id, sender_or_domain)
+);
+
+CREATE TABLE kv (
+    key   TEXT PRIMARY KEY,
+    value TEXT
+);
+"#;
+
+/// Brings the schema up to [`LATEST`]. Before the first pending migration it
+/// writes a consistent copy of the database to `<path>.bak`.
+pub fn migrate(conn: &mut Connection, path: &Path) -> Result<()> {
+    let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if current >= LATEST {
+        return Ok(());
+    }
+    let mut bak = path.as_os_str().to_owned();
+    bak.push(".bak");
+    match std::fs::remove_file(&bak) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
+    let bak = bak
+        .to_str()
+        .ok_or_else(|| crate::CoreError::Parse("database path is not valid UTF-8".into()))?;
+    conn.execute("VACUUM INTO ?1", [bak])?;
+
+    for (i, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
+        let tx = super::write_tx(conn)?;
+        tx.execute_batch(sql)?;
+        tx.pragma_update(None, "user_version", i as i64 + 1)?;
+        tx.commit()?;
+    }
+    Ok(())
+}

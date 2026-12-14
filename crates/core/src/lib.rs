@@ -1,0 +1,30 @@
+//! Headless core of RSmail: Gmail sync, local storage and search.
+//! It has no UI or Tauri dependency.
+
+pub mod auth;
+pub mod blobs;
+pub mod error;
+pub mod events;
+pub mod gmail;
+pub mod lock;
+pub mod mime;
+pub mod ops;
+pub mod remote;
+pub mod render;
+pub mod search;
+pub mod service;
+pub mod store;
+pub mod sync;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
+
+pub use error::{AuthError, CoreError, Result};
+
+/// Crate version, for diagnostics.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Row id of an account in the local database.
+pub type AccountId = i64;
+
+/// Row id of an IMAP folder in the local database.
+pub type FolderId = i64;

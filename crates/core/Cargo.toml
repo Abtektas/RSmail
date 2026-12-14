@@ -1,0 +1,46 @@
+[package]
+name = "rsmail-core"
+description = "Headless Gmail sync and storage core for RSmail"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "rsmail_core"
+
+[features]
+# Exposes test doubles such as FakeImap to integration tests.
+testing = []
+
+[dependencies]
+ammonia = "4.2.6"
+apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
+async-imap = { version = "0.12.0", default-features = false, features = ["runtime-tokio"] }
+base64 = "0.23.1"
+bitflags = "2.13.2"
+futures-util = "0.3.34"
+getrandom = "0.4.4"
+keyring-core = "1.1.0"
+mail-parser = "1.0.4"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "form"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["net", "io-util", "time", "sync", "rt", "macros"] }
+tokio-rustls = "0.26.6"
+unicode-normalization = "0.1"
+webpki-roots = "1.0.12"
+zstd = "0.14.5"
+
+[dev-dependencies]
+base64 = "0.23.1"
+rsmail-core = { path = ".", features = ["testing"] }
+sha2 = "0.11.3"
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["test-util", "macros", "rt"] }
+url = "2.5.9"
+wiremock = "0.6.5"
