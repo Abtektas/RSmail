@@ -2,6 +2,10 @@
 
 use super::{Draft, DraftKind};
 
+/// Starts the quoted part of a reply or forward, so a reopened draft can
+/// keep the quote out of the editor. An HTML comment: invisible in mail.
+pub const QUOTE_MARK: &str = "<!--rsmail-quote-->";
+
 /// What prefill needs from the original message. The service fills it from
 /// the store and the raw message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +56,9 @@ pub fn addr_key(s: &str) -> String {
 pub fn reply(orig: &Original, me: &str, all: bool, tz_offset_secs: i32) -> Draft {
     let me = addr_key(me);
     let target = orig.reply_to.clone().unwrap_or_else(|| orig.from.clone());
+    // Replying to one's own message goes to the people it was sent to, as
+    // in Gmail.
+    let own = addr_key(&target) == me;
     let mut seen = vec![me];
     let mut take = |list: &mut Vec<String>, a: &String| {
         let k = addr_key(a);
@@ -62,7 +69,11 @@ pub fn reply(orig: &Original, me: &str, all: bool, tz_offset_secs: i32) -> Draft
     };
     let mut to = Vec::new();
     let mut cc = Vec::new();
-    take(&mut to, &target);
+    if own {
+        orig.to.iter().for_each(|a| take(&mut to, a));
+    } else {
+        take(&mut to, &target);
+    }
     if all {
         orig.to.iter().for_each(|a| take(&mut to, a));
         orig.cc.iter().for_each(|a| take(&mut cc, a));
@@ -84,7 +95,7 @@ pub fn reply(orig: &Original, me: &str, all: bool, tz_offset_secs: i32) -> Draft
         bcc: Vec::new(),
         subject: prefixed(&orig.subject, "Re:"),
         html: format!(
-            "<p></p><p>{}</p><blockquote class=\"gmail_quote\" \
+            "<p></p>{QUOTE_MARK}<p>{}</p><blockquote class=\"gmail_quote\" \
              style=\"margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex\">{}</blockquote>",
             escape(&on_line(orig, tz_offset_secs)),
             body_html(orig)
@@ -119,7 +130,7 @@ pub fn forward(orig: &Original, tz_offset_secs: i32) -> Draft {
         cc: Vec::new(),
         bcc: Vec::new(),
         subject: prefixed(&orig.subject, "Fwd:"),
-        html: format!("<p></p><p>{header}</p>{}", body_html(orig)),
+        html: format!("<p></p>{QUOTE_MARK}<p>{header}</p>{}", body_html(orig)),
         text: String::new(),
         in_reply_to: None,
         references: None,

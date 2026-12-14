@@ -1,6 +1,6 @@
 import { vi } from 'vitest';
 import type { DraftDto } from './api';
-import { AUTOSAVE_MS, DraftSession, MAX_SEND_BYTES, emptyDraft, isAddress, validate } from './compose';
+import { AUTOSAVE_MS, DraftSession, MAX_SEND_BYTES, emptyDraft, isAddress, splitQuote, validate } from './compose';
 import { cleanPastedHtml } from './editor';
 import { strings } from './strings';
 
@@ -62,4 +62,12 @@ test('paste_is_sanitized', () => {
   expect(cleanPastedHtml('<!-- x --><p><o:p></o:p><span style="color:red">b</span></p>')).toBe(
     '<p><span>b</span></p>',
   );
+});
+
+test('split_quote_at_mark', () => {
+  expect(splitQuote('<p>a</p><!--rsmail-quote--><p>q</p>')).toEqual({
+    typed: '<p>a</p>',
+    quote: '<!--rsmail-quote--><p>q</p>',
+  });
+  expect(splitQuote('<p>a</p>')).toEqual({ typed: '<p>a</p>', quote: '' });
 });

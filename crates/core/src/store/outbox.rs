@@ -85,8 +85,8 @@ impl Store {
                 draft_id: DraftId(draft),
                 message_id: mid,
                 raw_blob: BlobHash(blob),
-                rcpt: serde_json::from_str(&rcpt)
-                    .map_err(|e| CoreError::Parse(format!("outbox {id} rcpt: {e}")))?,
+                // Unreadable: empty, and `send_due` fails just this row.
+                rcpt: serde_json::from_str(&rcpt).unwrap_or_default(),
                 attempts,
             })
         })

@@ -103,3 +103,17 @@ test('opening_second_composer_keeps_first_as_draft', async () => {
   expect(saved).toContain('first');
   expect((screen.getByLabelText(strings.subject) as HTMLInputElement).value).toBe('second');
 });
+
+test('send_retrying_event_shows_banner', async () => {
+  render(Banner, { failures: true });
+  await flush();
+  handlers['send-retrying']({ payload: { draftId: '5', reason: '421 try later' } });
+  await flush();
+  expect(screen.getByText(strings.sendRetrying('421 try later'))).toBeTruthy();
+});
+
+test('reopened_draft_keeps_quote_out_of_editor', () => {
+  const quote = '<!--rsmail-quote--><p>On x wrote:</p><blockquote><table><tr><td>t</td></tr></table></blockquote>';
+  openComposer(d({ kind: 'reply', html: '<p>typed</p>' + quote }));
+  expect(get(composer)?.quote).toBe(quote);
+});

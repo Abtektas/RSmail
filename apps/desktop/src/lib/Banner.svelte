@@ -32,11 +32,15 @@
     const offSend = onEvent<{ draftId: string; reason: string }>('send-failed', (p) =>
       show(strings.sendFailed(p.reason)),
     ).catch(() => null);
+    const offRetry = onEvent<{ draftId: string; reason: string }>('send-retrying', (p) =>
+      show(strings.sendRetrying(p.reason)),
+    ).catch(() => null);
     return () => {
       clearTimeout(timer);
       unsub();
       off.then((f) => f?.());
       offSend.then((f) => f?.());
+      offRetry.then((f) => f?.());
     };
   });
 </script>

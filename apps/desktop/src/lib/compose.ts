@@ -38,6 +38,18 @@ export function encodedSize(d: DraftDto): number {
   return files + d.html.length * 2;
 }
 
+/** Starts the quoted original in a reply or forward (set by the core). */
+export const QUOTE_MARK = '<!--rsmail-quote-->';
+
+/**
+ * The typed part and the quoted original. The quote stays out of the
+ * editor, whose schema would strip its tables and images.
+ */
+export function splitQuote(html: string): { typed: string; quote: string } {
+  const i = html.indexOf(QUOTE_MARK);
+  return i < 0 ? { typed: html, quote: '' } : { typed: html.slice(0, i), quote: html.slice(i) };
+}
+
 /** Why the draft cannot be sent, or `null` if it can. */
 export function validate(d: DraftDto): string | null {
   const all = [...d.to, ...d.cc, ...d.bcc];

@@ -1,5 +1,5 @@
 use rsmail_core::compose::DraftKind;
-use rsmail_core::compose::prefill::{Original, forward, on_line, prefixed, reply};
+use rsmail_core::compose::prefill::{Original, QUOTE_MARK, forward, on_line, prefixed, reply};
 
 fn orig() -> Original {
     Original {
@@ -112,4 +112,23 @@ fn quote_falls_back_to_escaped_text() {
     o.text = Some("a < b\nikinci".into());
     let d = reply(&o, "burak@x.com", false, 0);
     assert!(d.html.contains("a &lt; b<br>ikinci"));
+}
+
+#[test]
+fn reply_to_own_message_goes_to_its_recipients() {
+    let mut o = orig();
+    o.from = "Burak <BURAK@x.com>".into();
+    let d = reply(&o, "burak@x.com", false, 0);
+    assert_eq!(d.to, ["Can <can@x.com>"], "own address never a recipient");
+    let d = reply(&o, "burak@x.com", true, 0);
+    assert_eq!(d.to, ["Can <can@x.com>"]);
+    assert_eq!(d.cc, ["deniz@x.com"]);
+}
+
+#[test]
+fn quote_is_marked_for_reopening() {
+    let d = reply(&orig(), "burak@x.com", false, 0);
+    assert!(d.html.starts_with(&format!("<p></p>{QUOTE_MARK}")));
+    let f = forward(&orig(), 0);
+    assert!(f.html.starts_with(&format!("<p></p>{QUOTE_MARK}")));
 }

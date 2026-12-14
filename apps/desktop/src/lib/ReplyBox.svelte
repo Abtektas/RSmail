@@ -1,10 +1,6 @@
 <script lang="ts" module>
   import type { AttachmentRef, DraftDto } from './api';
-
-  /** The quoted part of a fresh prefill: everything after the empty first paragraph. */
-  export function splitQuote(html: string): string {
-    return html.startsWith('<p></p>') ? html.slice('<p></p>'.length) : '';
-  }
+  import { splitQuote } from './compose';
 
   /**
    * Reply ↔ reply all ↔ forward: the new prefill (`pre`), keeping the draft id,
@@ -19,7 +15,7 @@
   ): { draft: DraftDto; quote: string } {
     const typed =
       oldQuote && latest.html.endsWith(oldQuote) ? latest.html.slice(0, -oldQuote.length) : latest.html;
-    const quote = splitQuote(pre.html);
+    const { quote } = splitQuote(pre.html);
     const own = latest.attachments.filter((a) => !oldPrefill.some((p) => p.blob === a.blob));
     return {
       draft: { ...pre, id: latest.id, html: typed + quote, attachments: [...own, ...pre.attachments] },
@@ -65,7 +61,7 @@
     try {
       const pre = await prefill(active);
       latest = pre;
-      current = { draft: pre, quote: splitQuote(pre.html), prefill: pre.attachments, n: 0, unsaved: false };
+      current = { draft: pre, quote: splitQuote(pre.html).quote, prefill: pre.attachments, n: 0, unsaved: false };
     } catch (e) {
       error = String(e);
     }

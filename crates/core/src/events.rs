@@ -42,6 +42,11 @@ pub enum CoreEvent {
         draft_id: i64,
         reason: String,
     },
+    /// A send failed for now and will be tried again; the mail is not out.
+    SendRetrying {
+        draft_id: i64,
+        reason: String,
+    },
     /// A queued send changed state (retry scheduled).
     OutboxChanged,
 }

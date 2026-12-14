@@ -1,5 +1,6 @@
 import { writable } from 'svelte/store';
 import { api, type DraftDto, type Id } from './api';
+import { splitQuote } from './compose';
 import { actionError } from './actions';
 import { strings } from './strings';
 import { SEND_UNDO_MS, showToast } from './toast';
@@ -11,8 +12,8 @@ import { SEND_UNDO_MS, showToast } from './toast';
 export const composer = writable<{ draft: DraftDto; quote: string; n: number } | null>(null);
 let opened = 0;
 
-export function openComposer(draft: DraftDto, quote = '') {
-  composer.set({ draft, quote, n: ++opened });
+export function openComposer(draft: DraftDto) {
+  composer.set({ draft, quote: splitQuote(draft.html).quote, n: ++opened });
 }
 
 export function closeComposer() {

@@ -214,3 +214,38 @@ async fn crash_in_sending_checks_sent_first() {
     assert_eq!(run(&mut e, 100).await, 1);
     assert_eq!(e.smtp.attempts(), 0, "already in Gmail: not sent again");
 }
+
+#[tokio::test]
+async fn missing_blob_fails_that_row_only() {
+    let mut e = env();
+    let (bad, _, _) = queue(&mut e, 100);
+    let (good, _, _) = queue(&mut e, 100);
+    // Lose the first row's raw message.
+    let conn = rusqlite::Connection::open(e.f.dir.path().join("mail.db")).unwrap();
+    conn.execute(
+        "UPDATE outbox SET raw_blob = ?1 WHERE draft_id = ?2",
+        rusqlite::params!["0".repeat(64), bad.0],
+    )
+    .unwrap();
+    assert_eq!(run(&mut e, 100).await, 1, "the other row still goes");
+    let ev = events(&mut e.rx);
+    assert!(ev.contains(&CoreEvent::Sent { draft_id: good.0 }));
+    assert!(
+        ev.iter()
+            .any(|x| matches!(x, CoreEvent::SendFailed { draft_id, .. } if *draft_id == bad.0))
+    );
+    assert_eq!(run(&mut e, 10_000).await, 0, "the bad row is not retried");
+}
+
+#[tokio::test]
+async fn transient_error_tells_the_user() {
+    let mut e = env();
+    let (draft, _, _) = queue(&mut e, 100);
+    e.smtp
+        .fail_next(SmtpError::Transient("421 try later".into()));
+    run(&mut e, 100).await;
+    assert!(events(&mut e.rx).contains(&CoreEvent::SendRetrying {
+        draft_id: draft.0,
+        reason: "421 try later".into(),
+    }));
+}

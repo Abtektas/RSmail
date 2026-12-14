@@ -57,27 +57,52 @@ pub async fn send_due(
                 }
             }
         }
-        let raw = blobs.get(&row.raw_blob)?;
+        // A broken row (lost raw message, unreadable recipients) fails on
+        // its own; it must not stop the other rows or the sync pass.
+        let raw = match blobs.get(&row.raw_blob) {
+            Ok(raw) if !row.rcpt.is_empty() => raw,
+            Ok(_) => {
+                fail(store, bus, &row, "no recipients stored")?;
+                continue;
+            }
+            Err(e) => {
+                fail(
+                    store,
+                    bus,
+                    &row,
+                    &format!("the message could not be read: {e}"),
+                )?;
+                continue;
+            }
+        };
         match smtp.send(from, &row.rcpt, &raw).await {
             Ok(()) => {
                 done(store, bus, acct, &row, now)?;
                 sent += 1;
             }
-            Err(SmtpError::Permanent(reason)) => {
-                store.fail_send(row.id, &reason)?;
-                bus.emit(CoreEvent::SendFailed {
-                    draft_id: row.draft_id.0,
-                    reason,
-                });
-            }
+            Err(SmtpError::Permanent(reason)) => fail(store, bus, &row, &reason)?,
             Err(e @ (SmtpError::Transient(_) | SmtpError::AfterData(_))) => {
                 let next = now + backoff(row.attempts + 1);
                 store.retry_send(row.id, &e.to_string(), next)?;
+                bus.emit(CoreEvent::SendRetrying {
+                    draft_id: row.draft_id.0,
+                    reason: e.to_string(),
+                });
                 bus.emit(CoreEvent::OutboxChanged);
             }
         }
     }
     Ok(sent)
+}
+
+/// The row will not be sent; its draft is the user's again.
+fn fail(store: &mut Store, bus: &EventBus, row: &OutboxRow, reason: &str) -> Result<()> {
+    store.fail_send(row.id, reason)?;
+    bus.emit(CoreEvent::SendFailed {
+        draft_id: row.draft_id.0,
+        reason: reason.to_owned(),
+    });
+    Ok(())
 }
 
 async fn in_gmail(imap: &mut impl ImapOps, row: &OutboxRow) -> Result<bool> {

@@ -75,7 +75,7 @@ export const strings = {
   newMail: 'New mail',
   sent: 'Message sent.',
   sendFailed: (reason: string) => `Couldn't send your message: ${reason}. It is back in Drafts.`,
-  notSentYet: 'Not sent yet. RSmail will keep trying.',
+  sendRetrying: (reason: string) => `Not sent yet (${reason}). RSmail will try again.`,
   noRecipients: 'Add at least one recipient.',
   badAddress: (a: string) => `“${a}” is not a valid address.`,
   tooLarge: 'This message is over 25 MB. Remove an attachment to send it.',

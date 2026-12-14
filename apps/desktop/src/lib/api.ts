@@ -149,6 +149,7 @@ export type EventName =
   | 'op-failed'
   | 'sent'
   | 'send-failed'
+  | 'send-retrying'
   | 'outbox-changed';
 
 /** The window's offset from UTC in seconds, for quote lines. */

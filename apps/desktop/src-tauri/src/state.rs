@@ -104,6 +104,10 @@ fn emit(app: &AppHandle, o: Outgoing) {
             "send-failed",
             json!({ "draftId": draft_id.to_string(), "reason": reason }),
         ),
+        Outgoing::SendRetrying { draft_id, reason } => app.emit(
+            "send-retrying",
+            json!({ "draftId": draft_id.to_string(), "reason": reason }),
+        ),
         Outgoing::OutboxChanged => app.emit("outbox-changed", json!({})),
     };
 }

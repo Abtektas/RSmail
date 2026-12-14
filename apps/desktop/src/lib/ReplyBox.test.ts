@@ -13,7 +13,7 @@ const flush = async () => {
   }
 };
 
-const QUOTE = '<p>On Mon, 14 Dec 2026 at 12:15, Ali wrote:</p><blockquote>orig text</blockquote>';
+const QUOTE = '<!--rsmail-quote--><p>On Mon, 14 Dec 2026 at 12:15, Ali wrote:</p><blockquote>orig text</blockquote>';
 const pre = (over: Partial<DraftDto>): DraftDto => ({
   ...emptyDraft(),
   kind: 'reply',
@@ -51,7 +51,7 @@ test('reply_all_and_forward_switch', async () => {
     );
   const newForward = vi
     .spyOn(api, 'newForward')
-    .mockResolvedValue(pre({ kind: 'forward', to: [], subject: 'Fwd: hi', html: '<p></p><p>fwd hdr</p>' }));
+    .mockResolvedValue(pre({ kind: 'forward', to: [], subject: 'Fwd: hi', html: '<p></p><!--rsmail-quote--><p>fwd hdr</p>' }));
   render(ReplyBox, { msgid: '42', mode: 'reply', onclose: vi.fn() });
   await flush();
   await fireEvent.click(screen.getByRole('button', { name: strings.replyAll }));
@@ -70,13 +70,13 @@ test('switch_keeps_typed_text_and_id', () => {
     kind: 'forward',
     to: [],
     subject: 'Fwd: hi',
-    html: '<p></p><p>fwd hdr</p>',
+    html: '<p></p><!--rsmail-quote--><p>fwd hdr</p>',
     attachments: [{ blob: 'f', name: 'orig.pdf', mime: 'application/pdf', size: 1 }],
   });
   const { draft, quote } = switchDraft(latest, QUOTE, [], fwd);
   expect(draft.id).toBe('9');
   expect(draft.kind).toBe('forward');
-  expect(draft.html).toBe('<p>my words</p><p>fwd hdr</p>');
-  expect(quote).toBe('<p>fwd hdr</p>');
+  expect(draft.html).toBe('<p>my words</p><!--rsmail-quote--><p>fwd hdr</p>');
+  expect(quote).toBe('<!--rsmail-quote--><p>fwd hdr</p>');
   expect(draft.attachments.map((a) => a.name)).toEqual(['orig.pdf']);
 });
