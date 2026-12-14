@@ -30,7 +30,7 @@ test('row_rejection_sets_action_error', async () => {
   actionError.set(null);
   vi.spyOn(api, 'act').mockRejectedValue(new Error('x'));
   expect(await performReporting('th', 'mail', 'mark_unread', 'Hello')).toBe(false);
-  expect(get(actionError)).toEqual({ text: 'Couldn\'t mark unread “Hello”. Restored.' });
+  expect(get(actionError)).toEqual({ text: 'Couldn\'t mark unread “Hello”. Nothing changed.' });
   expect(get(toastState)).toBeNull();
 });
 

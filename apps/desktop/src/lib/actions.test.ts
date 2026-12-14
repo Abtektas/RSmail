@@ -12,7 +12,7 @@ test('scopeOf_maps_views_to_folders', () => {
   for (const [view, scope] of cases) expect(scopeOf(view)).toBe(scope);
 });
 
-import { rowActions, menuActions, toolbarActions, undoable } from './actions';
+import { rowActions, menuActions, toolbarActions, undoable, failureText } from './actions';
 
 test('rowActions_per_scope', () => {
   expect(rowActions('mail', true)).toEqual(['archive', 'trash', 'mark_read']);
@@ -36,4 +36,11 @@ test('toolbarActions_per_scope', () => {
 test('undoable_only_for_move_actions', () => {
   for (const a of ['archive', 'trash', 'spam', 'restore', 'not_spam'] as const) expect(undoable(a)).toBe(true);
   for (const a of ['mark_read', 'mark_unread', 'delete_forever'] as const) expect(undoable(a)).toBe(false);
+});
+
+test('failed_restore_text_does_not_say_restored', () => {
+  // "Couldn't restore … Restored." read as if the restore had worked.
+  const text = failureText('restore', 'Hi');
+  expect(text).toContain('restore');
+  expect(text).not.toMatch(/restored/i);
 });
