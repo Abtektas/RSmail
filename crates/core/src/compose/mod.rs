@@ -70,3 +70,17 @@ pub struct Draft {
     pub attachments: Vec<AttachmentRef>,
     pub updated_at: i64,
 }
+
+impl Draft {
+    /// The start of the body as one line of plain text, at most `max`
+    /// characters, for draft lists.
+    pub fn preview(&self, max: usize) -> String {
+        let text = if self.text.trim().is_empty() {
+            html2text::from_read(self.html.as_bytes(), 10_000).unwrap_or_default()
+        } else {
+            self.text.clone()
+        };
+        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        line.chars().take(max).collect()
+    }
+}

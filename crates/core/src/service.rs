@@ -568,7 +568,9 @@ where
 
     // ---- Compose ----
 
-    pub fn save_draft(&self, draft: Draft) -> Result<DraftId> {
+    /// Saves (inserts or updates) a draft, stamped with the current time.
+    pub fn save_draft(&self, mut draft: Draft) -> Result<DraftId> {
+        draft.updated_at = unix_now();
         self.lock().save_draft(self.acct, &draft)
     }
 
