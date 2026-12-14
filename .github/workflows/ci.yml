@@ -29,6 +29,11 @@ jobs:
   secrets:
     name: secret scan (gitleaks)
     runs-on: ubuntu-latest
+    # gitleaks-action lists the PR's commits through the API on pull_request
+    # events; without pull-requests: read that call fails with 403.
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v7
         with:
