@@ -739,6 +739,23 @@ impl Store {
         Ok(())
     }
 
+    /// Marks the messages at `uids` in `folder` as having attachments,
+    /// as far as their body is not downloaded: a parsed body knows better.
+    pub fn mark_attachments_for_uids(&mut self, folder: FolderId, uids: &[u32]) -> Result<()> {
+        let tx = write_tx(&mut self.conn)?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "UPDATE messages SET has_attachments = 1
+                 WHERE folder_id = ?1 AND uid = ?2 AND body_state <> 'ready'",
+            )?;
+            for uid in uids {
+                stmt.execute(params![folder, uid])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Sets the category of the messages at `uids` in `folder`.
     pub fn set_category_for_uids(
         &mut self,

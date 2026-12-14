@@ -126,7 +126,7 @@ async fn categories_backfilled() {
     initial::run(&mut imap, &mut f.store, f.acct, 500)
         .await
         .unwrap();
-    initial::backfill_categories(&mut imap, &mut f.store, f.acct)
+    initial::backfill_from_search(&mut imap, &mut f.store, f.acct)
         .await
         .unwrap();
     let ids = |v| {
@@ -169,4 +169,28 @@ async fn spam_and_trash_synced_headers_only() {
     assert_eq!(count(&f, View::Trash), 2);
     assert_eq!(count(&f, View::All), 2);
     assert_eq!(imap.fetch_raw_calls(), 0);
+}
+
+#[tokio::test]
+async fn attachment_marker_known_before_the_body_downloads() {
+    // Bodies of old or very large mails may wait a long time; Gmail's own
+    // `has:attachment` gives the list marker meanwhile.
+    let mut f = fixture();
+    let mut imap = imap_with(3);
+    imap.set_search_result("has:attachment", &[2]);
+    initial::run(&mut imap, &mut f.store, f.acct, 500)
+        .await
+        .unwrap();
+    initial::backfill_from_search(&mut imap, &mut f.store, f.acct)
+        .await
+        .unwrap();
+    let marked: Vec<u64> = f
+        .store
+        .list_threads(f.acct, View::All, None, 50)
+        .unwrap()
+        .into_iter()
+        .filter(|t| t.has_attachments)
+        .map(|t| t.thrid)
+        .collect();
+    assert_eq!(marked, vec![2]);
 }

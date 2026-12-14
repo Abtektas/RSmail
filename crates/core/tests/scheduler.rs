@@ -161,8 +161,9 @@ async fn health_warning_after_5_min_of_failures() {
 async fn categories_after_initial_sync_deep_daily() {
     let r = start(mailbox(3), None);
     tokio::time::sleep(MIN).await;
-    // The initial sync ends with the category backfill: 5 X-GM-RAW searches.
-    assert_eq!(r.fake.search_raw_calls(), 5);
+    // The initial sync ends with the search backfill: 5 category searches
+    // and `has:attachment`.
+    assert_eq!(r.fake.search_raw_calls(), 6);
     assert!(
         r.fake
             .fetch_changed_calls()
@@ -171,10 +172,10 @@ async fn categories_after_initial_sync_deep_daily() {
         "no full flag scan right after the initial sync"
     );
     tokio::time::sleep(12 * 60 * MIN).await;
-    assert_eq!(r.fake.search_raw_calls(), 5);
+    assert_eq!(r.fake.search_raw_calls(), 6);
     tokio::time::sleep(12 * 60 * MIN).await;
     // A deep pass ends with the category backfill too.
-    assert_eq!(r.fake.search_raw_calls(), 10);
+    assert_eq!(r.fake.search_raw_calls(), 12);
     r.handle.shutdown().await;
 }
 

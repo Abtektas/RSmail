@@ -330,7 +330,7 @@ where
             if initial::step(conn, &mut self.store, self.acct, self.cfg.initial_window).await? {
                 // Headers were just fetched in full: only categories are
                 // missing, a deep reconcile can wait its turn.
-                initial::backfill_categories(conn, &mut self.store, self.acct).await?;
+                initial::backfill_from_search(conn, &mut self.store, self.acct).await?;
                 self.next_deep = Instant::now() + self.cfg.deep_every;
             }
             return Ok(true);

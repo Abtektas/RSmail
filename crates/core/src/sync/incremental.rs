@@ -210,7 +210,7 @@ pub async fn reconcile_until(
             ..Default::default()
         };
     }
-    initial::backfill_categories(imap, store, acct).await?;
+    initial::backfill_from_search(imap, store, acct).await?;
     *cur = ReconcileCursor::default();
     Ok((report.finish(store, acct)?, true))
 }

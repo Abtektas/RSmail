@@ -421,6 +421,9 @@ impl ImapOps for FakeImap {
                 Vec::new()
             });
         }
+        if gmail_query == "has:attachment" {
+            return Ok(Vec::new());
+        }
         let Some(cat) = gmail_query.strip_prefix("category:") else {
             return Err(CoreError::Imap(format!(
                 "fake does not support query {gmail_query:?}"
