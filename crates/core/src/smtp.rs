@@ -136,6 +136,14 @@ fn classify(code: Option<u16>, tls: bool, msg: String) -> SmtpError {
 mod tests {
     use super::*;
 
+    /// Exactly one rustls crypto provider must be compiled in: with two,
+    /// building any TLS config (SMTP and IMAP alike) panics at runtime.
+    #[test]
+    fn tls_configs_build() {
+        assert!(AsyncSmtpTransport::<Tokio1Executor>::relay(SMTP_HOST).is_ok());
+        let _ = tokio_rustls::rustls::ClientConfig::builder();
+    }
+
     #[test]
     fn classify_lettre_errors() {
         let c = |code, tls| classify(code, tls, "m".into());
