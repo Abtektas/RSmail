@@ -1,5 +1,6 @@
 //! Writing mail: drafts, reply and forward prefill, and the outgoing MIME.
 
+pub mod mime;
 pub mod prefill;
 
 use crate::blobs::BlobHash;
