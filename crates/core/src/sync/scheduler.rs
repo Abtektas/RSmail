@@ -326,6 +326,13 @@ where
             unix_now(),
         )
         .await?;
+        // A send still in its undo window stops the long steps below when
+        // the window ends; one queued later sets `dirty` and stops them too.
+        let send_at = self.store.next_send_at(self.acct)?;
+        let stop = {
+            let dirty = self.dirty.clone();
+            move || dirty.load(Ordering::SeqCst) || send_at.is_some_and(|at| unix_now() >= at)
+        };
         // User actions first: the pass below must not look at stale server
         // state for messages the user already moved.
         let sent = ops::drain(conn, &mut self.store, self.acct, &self.bus, unix_now()).await?;
@@ -344,12 +351,8 @@ where
             // minute or more, so a queued action or an IDLE change stops it
             // between steps; the next pass sends the action and goes on.
             let cur = self.deep.get_or_insert_with(ReconcileCursor::default);
-            let dirty = self.dirty.clone();
             let (report, done) =
-                incremental::reconcile_until(conn, &mut self.store, self.acct, cur, || {
-                    dirty.load(Ordering::SeqCst)
-                })
-                .await?;
+                incremental::reconcile_until(conn, &mut self.store, self.acct, cur, &stop).await?;
             self.publish(&report)?;
             if !done {
                 return Ok(true);
@@ -366,7 +369,6 @@ where
             }
             return Ok(true);
         }
-        let dirty = self.dirty.clone();
         let n = bodies::run_slice(
             conn,
             &mut self.store,
@@ -374,10 +376,10 @@ where
             self.acct,
             &mut self.budget,
             self.cfg.body_slice,
-            || dirty.load(Ordering::SeqCst),
+            &stop,
         )
         .await?;
-        Ok(n >= self.cfg.body_slice || self.dirty.load(Ordering::SeqCst))
+        Ok(n >= self.cfg.body_slice || stop())
     }
 
     fn publish(&self, report: &SyncReport) -> Result<()> {
@@ -396,6 +398,18 @@ where
     /// shut down.
     async fn after_error(&mut self, e: &CoreError, backoff: &mut Duration) -> bool {
         self.connected = false;
+        // No pass reaches the outbox now: say so for mail already due, or
+        // it waits unseen (it is in neither Drafts nor Sent).
+        for row in self
+            .store
+            .due_sends(self.acct, unix_now())
+            .unwrap_or_default()
+        {
+            self.bus.emit(CoreEvent::SendRetrying {
+                draft_id: row.draft_id.0,
+                reason: e.to_string(),
+            });
+        }
         if needs_sign_in(e) {
             self.bus.emit(CoreEvent::AuthRequired);
             self.emit_status();
