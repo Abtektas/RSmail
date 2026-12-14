@@ -2,6 +2,7 @@
   import { onMount, type Snippet } from 'svelte';
   import { actionError, failureText } from './actions';
   import { onEvent } from './api';
+  import { strings } from './strings';
 
   const SHOW_MS = 6000;
 
@@ -28,10 +29,14 @@
     const off = onEvent<{ kind: string; subject: string }>('op-failed', (p) =>
       show(failureText(p.kind, p.subject)),
     ).catch(() => null);
+    const offSend = onEvent<{ draftId: string; reason: string }>('send-failed', (p) =>
+      show(strings.sendFailed(p.reason)),
+    ).catch(() => null);
     return () => {
       clearTimeout(timer);
       unsub();
       off.then((f) => f?.());
+      offSend.then((f) => f?.());
     };
   });
 </script>

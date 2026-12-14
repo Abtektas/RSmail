@@ -13,11 +13,22 @@
     draft,
     onClose,
     onSent,
+    quote = '',
+    inline = false,
+    unsaved = false,
+    onchange,
   }: {
     draft: DraftDto;
     onClose: () => void;
     /** Called once the draft is queued, with the outbox id and draft id. */
     onSent?: (outboxId: Id, draftId: Id) => void;
+    /** The quoted original at the end of `draft.html`: kept out of the editor so its HTML goes out unchanged. */
+    quote?: string;
+    /** In the thread (reply box) instead of the bottom-right panel. */
+    inline?: boolean;
+    /** Save soon even if the user types nothing (e.g. after a reply mode switch). */
+    unsaved?: boolean;
+    onchange?: (d: DraftDto) => void;
   } = $props();
 
   // The panel edits its own copy; the session saves it.
@@ -34,17 +45,30 @@
   let editor: Editor | null = null;
   let unlistenDrop: (() => void) | null = null;
   let closed = false;
+  /** Sent, discarded or closed: nothing left to save on destroy. */
+  let done = false;
+  let showQuote = $state(false);
+  // svelte-ignore state_referenced_locally
+  const userHtml = quote && draft.html.endsWith(quote) ? draft.html.slice(0, -quote.length) : draft.html;
+  // svelte-ignore state_referenced_locally
+  const quoteText = quote
+    ? (new DOMParser().parseFromString(quote, 'text/html').body.textContent ?? '')
+    : '';
 
   const problem = $derived(validate(d));
 
   function patch(p: Partial<DraftDto>) {
     session.update(p);
     d = session.draft;
+    onchange?.(d);
   }
 
   onMount(() => {
     if (editorEl) {
-      editor = createEditor(editorEl, d.html, (html, text) => patch({ html, text }));
+      // With a quote the text part is left to the core (html2text of the whole body).
+      editor = createEditor(editorEl, userHtml, (html, text) =>
+        patch({ html: html + quote, text: quote ? '' : text }),
+      );
       editor.commands.focus('start');
     }
     api
@@ -53,7 +77,12 @@
       .catch(() => {});
   });
 
+  // svelte-ignore state_referenced_locally
+  if (unsaved) session.update({});
+
   onDestroy(() => {
+    // Replaced or unmounted while open: keep what was typed.
+    if (!done) void session.close().catch(() => {});
     closed = true;
     unlistenDrop?.();
     editor?.destroy();
@@ -89,6 +118,7 @@
     busy = true;
     try {
       await session.close();
+      done = true;
       onClose();
     } catch (e) {
       error = String(e);
@@ -105,6 +135,7 @@
       if (session.draft.id === null) await session.save();
       const id = session.draft.id as Id;
       const out = await api.send(id);
+      done = true;
       onSent?.(out, id);
       onClose();
     } catch (e) {
@@ -120,6 +151,7 @@
     try {
       await session.close();
       if (session.draft.id !== null) await api.discardDraft(session.draft.id);
+      done = true;
       onClose();
     } catch (e) {
       error = String(e);
@@ -143,10 +175,16 @@
   }
 </script>
 
-<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<section class="composer" role="dialog" aria-label={d.subject || strings.newMessage} {onkeydown}>
+<div
+  class="composer"
+  class:inline
+  role="dialog"
+  tabindex="-1"
+  aria-label={d.subject || strings.newMessage}
+  {onkeydown}
+>
   <header>
-    <span class="title">{d.subject || strings.newMessage}</span>
+    <span class="title">{inline ? '' : d.subject || strings.newMessage}</span>
     <button class="icon" aria-label={strings.closeComposer} title={strings.closeComposer} onclick={close}>×</button>
   </header>
 
@@ -165,6 +203,7 @@
     {/if}
     <input
       class="subject"
+      hidden={inline}
       placeholder={strings.subject}
       aria-label={strings.subject}
       value={d.subject}
@@ -215,6 +254,15 @@
 
   <div class="body" bind:this={editorEl}></div>
 
+  {#if quote}
+    <button class="link quote-toggle" onclick={() => (showQuote = !showQuote)}
+      >{showQuote ? strings.hideQuote : strings.showQuote}</button
+    >
+    {#if showQuote}
+      <div class="quote">{quoteText}</div>
+    {/if}
+  {/if}
+
   {#if d.attachments.length > 0}
     <ul class="files">
       {#each d.attachments as a, i (a.blob + i)}
@@ -237,7 +285,7 @@
     <span class="msg" class:warn={error !== null}>{error ?? problem ?? ''}</span>
     <button class="icon" aria-label={strings.discardDraft} title={strings.discardDraft} onclick={discard}>🗑</button>
   </footer>
-</section>
+</div>
 
 <style>
   .composer {
@@ -255,6 +303,37 @@
     border-bottom: 0;
     border-radius: 10px 10px 0 0;
     box-shadow: 0 8px 30px rgba(0, 0, 0, 0.18);
+  }
+  .composer.inline {
+    position: static;
+    width: auto;
+    height: auto;
+    min-height: 260px;
+    margin: 12px 0;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    box-shadow: none;
+  }
+  .composer.inline header {
+    padding: 2px 8px;
+    background: none;
+  }
+  .composer.inline .body {
+    min-height: 120px;
+  }
+  .quote-toggle {
+    align-self: flex-start;
+    margin: 0 12px;
+  }
+  .quote {
+    max-height: 160px;
+    overflow: auto;
+    margin: 4px 12px;
+    padding-left: 1ex;
+    border-left: 1px solid var(--line);
+    color: var(--ink2);
+    font-size: 13px;
+    white-space: pre-wrap;
   }
   header {
     display: flex;

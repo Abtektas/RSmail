@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { typingIn } from './keys';
   import { api, type Hit } from './api';
   import AnswerSlot from './AnswerSlot.svelte';
   import { formatListDate, senderNames } from './format';
@@ -23,7 +24,7 @@
 
   function onkeydown(e: KeyboardEvent) {
     if (!active || e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.target instanceof HTMLInputElement) return;
+    if (typingIn(e.target)) return;
     if (isNavKey(e.key)) {
       e.preventDefault();
       selected = nextIndex(selected, e.key, all.length);
