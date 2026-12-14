@@ -76,9 +76,31 @@ fn parse_inner(raw: &[u8]) -> ParsedMessage {
         out.text = Some(text.join("\n"));
     }
 
+    // Another rendering of the body (a Gmail emoji reaction, AMP HTML) sits
+    // next to the text and HTML in a multipart/alternative: not a part to
+    // list unless it is plainly a file.
+    let alternatives: Vec<u32> = msg
+        .root()
+        .parts()
+        .filter(|p| {
+            p.content_type()
+                .and_then(|ct| ct.subtype())
+                .is_some_and(|sub| sub.eq_ignore_ascii_case("alternative"))
+        })
+        .flat_map(|p| p.children().map(|c| c.id()).collect::<Vec<_>>())
+        .collect();
+
     // Parts of the top-level message only: a forwarded message is listed
     // as one `message/rfc822` part, not as its own pieces.
     for part in msg.root().parts() {
+        if alternatives.contains(&part.id())
+            && part.attachment_name().is_none()
+            && !part
+                .content_disposition()
+                .is_some_and(|d| d.ctype().eq_ignore_ascii_case("attachment"))
+        {
+            continue;
+        }
         if part.has_problems() {
             out.warnings
                 .push(format!("part {}: decoding problems", part.id()));
