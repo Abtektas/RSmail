@@ -13,6 +13,10 @@ use crate::{AccountId, FolderId, Result};
 
 /// Largest UID range per `CHANGEDSINCE` fetch.
 const CHANGED_CHUNK: u32 = 10_000;
+/// Largest UID range per full flag fetch of the deep reconcile. Every
+/// message in it is answered (10k dense UIDs took up to 7.5 s on a real
+/// mailbox), and new mail waits for the step in progress.
+const DEEP_CHUNK: u32 = 2_500;
 
 /// What a sync pass changed, as `gm_msgid`s.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -236,7 +240,7 @@ pub async fn reconcile_until(
             if progressed && stop() {
                 return Ok((report.finish(store, acct)?, false));
             }
-            let hi = cur.lo.saturating_add(CHANGED_CHUNK - 1).min(top);
+            let hi = cur.lo.saturating_add(DEEP_CHUNK - 1).min(top);
             let updates = imap.fetch_changed(0, cur.lo..=hi).await?;
             report
                 .changed
