@@ -304,20 +304,27 @@ ham mail ─ mail-parser ─► gövde seçimi (html > text) ─► ammonia temi
 - **MCP:** Ayrı bir `apps/mcp` ikilisi olur. Aynı `core` crate'ini kullanır ve SQLite'ı salt-okunur açar. Araçları: arama, thread okuma, ek listesi. İlk sürümde yazma işlemi yok.
 - **Local LLM:** `core::ai` modülü OpenAI uyumlu bir uç noktaya (Ollama veya LM Studio) bağlanır. Özetleme, sınıflandırma ve taslak önerisi yapar. Sonuçlar ayrı bir tabloda tutulur. Mail içeriği makineden çıkmaz.
   - LLM her zaman arka planda çalışır. Arayüz asla LLM'i beklemez.
-  - Başlangıç modelleri:
-    - `gemma4:e2b-mxfp8`: özet ve sınıflandırma, üründe thinking kapalı. Seçim kullanıcının M4 16 GB üzerindeki benchmark'ına dayanıyor (2026-12-10, 2 çalıştırmanın ortalaması):
-      - Kalite: 70.8
-      - Agent: 82.2
-      - Üretim hızı: 73 tok/s
-      - Girdi işleme hızı: 1925 tok/s
-      - Bellek: 8.5 GB
-    - `embeddinggemma-2:270m-q8_0-text`: anlamsal arama.
+  - Modeller (F6 değerlendirmesi, 2026-12-17). Ölçüm: 45 maskeli gerçek mail (15 TR, 15 NO, 15 EN). Altın bilgiler özetlerden önce yazıldı. Puanlama kör ve karışık sırayla yapıldı.
+    - **Özet, varsayılan:** `gemma4:e4b-it-q4_K_M`, thinking kapalı, en fazla 3 cümle, gönderen adı geçer.
+      - Kapsama 0.94 (%95 GA 0.89–0.97), 45 özette 1 hata.
+      - Özet başına ~3.5 s, çalışırken ~3.9 GB bellek, dosya 6.6 GB.
+    - **Özet, yedek:** `gemma4:e2b-it-q4_K_M`, en fazla 2 cümle. Düşük RAM veya pil modu için bir ayar.
+      - Kapsama 0.83 (GA 0.78–0.88), 3 hata.
+      - Özet başına 1.3–1.6 s, ~2.3 GB bellek.
+    - Model tek başına fark yaratmıyor: e4b 2 cümleyle 0.84, e2b 3 cümleyle 0.86 aldı. Kazancı ikisi birlikte getiriyor.
+    - Dil kodda algılanır ve prompt'ta adıyla yazılır. "Aynı dilde yaz" demek NO maillerinin ~%60'ında İngilizce özet verdi.
+    - Regex ile HTML temizliği kaliteyi düşürdü. Temizlik HTML yapısına göre Rust tarafında yapılır.
+    - **Sınıflandırma ve arama:** `embeddinggemma-2:270m-q8_0-text`, gövdenin ilk 1000 karakteri.
+      - 10 çok dilli aday ve TR/NO'ya özel modeller berabere kaldı veya kaybetti.
+      - Kategori = kNN oyu + aynı gönderen adresinin geçmiş etiket dağılımı (ağırlık 1). Geçmişe bakan testte doğruluk %85.0'dan %88.0'a çıktı.
+      - Alan adı, thread ve kişi sinyalleri katkı vermedi. LLM ile sınıflandırma yapılmaz.
+  - Özet yalnızca yeni gelen ve açılan maillere yapılır. 45 bin eski maili e4b ile özetlemek ~44 saat sürer.
   - **Model bellekte sürekli tutulmaz.** Ollama'ya kısa bir `keep_alive` verilir (örneğin `"30s"`). İşler toplu yapılır ve bitince model bellekten atılır.
     - Neden: Benchmark sırasında boş RAM 0.8 GB'a düştü, swap 2 GB'a çıktı. Bellek baskısı gerçek.
   - Büyük toplu işler (ilk sınıflandırma gibi) makine boştayken veya şarjdayken çalışır. Kesin politika F6'da belirlenir.
-  - Model seçimi F6'da tekrar kontrol edilir: gerçek TR, NO ve EN maillerle, thinking kapalı, en az 3 çalıştırmanın ortalamasıyla. Tek çalıştırmalar 8–13 puan oynuyor.
-  - Sağlayıcı olarak Ollama kullanılır. Ollama artık MLX varyantlarını da sunuyor.
-  - Sağlayıcı yalnızca bir URL'dir. F6'da gerçek maillerle Ollama ve MLX karşılaştırılır.
+  - Sağlayıcı olarak Ollama kullanılır. Sağlayıcı yalnızca bir URL'dir.
+    - llama-server daha yavaştı (özet başına 1.53 s, Ollama 1.30 s). LM Studio aynı motorları kullanıyor, bir şey katmıyor.
+    - Ollama'nın varsayılan sunucu ayarları en hızlısı çıktı. Flash attention, KV q8 ve ctx 4096 yavaşlattı.
 - **Çoklu hesap:** Şema hazır. Hesap başına bir senkron görevi ve birleşik bir gelen kutusu sorgusu eklenir.
 - **İkinci sağlayıcı:** `gmail` modülünden trait çıkarılır, genel IMAP uygulaması yazılır.
 
