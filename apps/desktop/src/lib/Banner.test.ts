@@ -18,8 +18,8 @@ let emit: (p: Failure) => void = () => {};
 
 beforeEach(() => {
   actionError.set(null);
-  onEvent.mockImplementation((_name: string, cb: (p: Failure) => void) => {
-    emit = cb;
+  onEvent.mockImplementation((name: string, cb: (p: Failure) => void) => {
+    if (name === 'op-failed') emit = cb;
     return Promise.resolve(() => {});
   });
 });

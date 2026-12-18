@@ -103,7 +103,57 @@ export interface Hit {
   hasAttachments: boolean;
 }
 
-export type EventName = 'threads-changed' | 'new-mail' | 'sync-status' | 'auth-required' | 'sync-busy' | 'op-failed';
+export type DraftKind = 'new' | 'reply' | 'reply_all' | 'forward';
+
+/** A file attached to a draft; `blob` names bytes already stored by the core. */
+export interface AttachmentRef {
+  blob: string;
+  name: string;
+  mime: string;
+  size: number;
+}
+
+export interface DraftDto {
+  /** `null` until first saved. */
+  id: Id | null;
+  kind: DraftKind;
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  html: string;
+  text: string;
+  inReplyTo: string | null;
+  references: string | null;
+  forwardOf: Id | null;
+  attachments: AttachmentRef[];
+  updatedAt: number;
+}
+
+export interface DraftSummary {
+  id: Id;
+  kind: DraftKind;
+  to: string[];
+  subject: string;
+  preview: string;
+  attachments: number;
+  updatedAt: number;
+}
+
+export type EventName =
+  | 'threads-changed'
+  | 'new-mail'
+  | 'sync-status'
+  | 'auth-required'
+  | 'sync-busy'
+  | 'op-failed'
+  | 'sent'
+  | 'send-failed'
+  | 'send-retrying'
+  | 'outbox-changed';
+
+/** The window's offset from UTC in seconds, for quote lines. */
+const tzOffset = () => -new Date().getTimezoneOffset() * 60;
 
 export const api = {
   account: () => invoke<string | null>('account'),
@@ -124,6 +174,26 @@ export const api = {
     invoke<Hit[]>('search_server', { q, limit, exclude }),
   openAttachment: (msgid: Id, idx: number) => invoke<void>('open_attachment', { msgid, idx }),
   saveAttachment: (msgid: Id, idx: number) => invoke<string | null>('save_attachment', { msgid, idx }),
+  saveDraft: (draft: DraftDto) => invoke<DraftDto>('save_draft', { draft }),
+  getDraft: (id: Id) => invoke<DraftDto | null>('get_draft', { id }),
+  listDrafts: () => invoke<DraftSummary[]>('list_drafts'),
+  discardDraft: (id: Id) => invoke<void>('discard_draft', { id }),
+  newReply: (msgid: Id, all: boolean) =>
+    invoke<DraftDto>('new_reply', { msgid, all, tzOffset: tzOffset() }),
+  newForward: (msgid: Id) => invoke<DraftDto>('new_forward', { msgid, tzOffset: tzOffset() }),
+  attachFiles: (paths: string[]) => invoke<AttachmentRef[]>('attach_files', { paths }),
+  pickAttachments: () => invoke<AttachmentRef[]>('pick_attachments'),
+  /** Queues the draft; returns the outbox id for `cancelSend`. */
+  send: (draftId: Id) => invoke<Id>('send', { draftId }),
+  cancelSend: (outboxId: Id) => invoke<boolean>('cancel_send', { outboxId }),
+  addressSuggestions: (prefix: string) => invoke<string[]>('address_suggestions', { prefix }),
+  /** Files dropped on the window, as paths (the bytes stay on disk). */
+  onFileDrop: async (cb: (paths: string[]) => void): Promise<UnlistenFn> => {
+    const { getCurrentWebview } = await import('@tauri-apps/api/webview');
+    return getCurrentWebview().onDragDropEvent((e) => {
+      if (e.payload.type === 'drop') cb(e.payload.paths);
+    });
+  },
 };
 
 export function onEvent<T>(name: EventName, cb: (payload: T) => void): Promise<UnlistenFn> {

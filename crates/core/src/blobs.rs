@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 const ZSTD_LEVEL: i32 = 3;
 
 /// Lowercase hex sha256 of the uncompressed bytes.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 pub struct BlobHash(pub String);
 
 /// Cloning shares the same directory; only [`BlobStore::new`] cleans up.
