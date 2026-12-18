@@ -116,14 +116,30 @@ fn sender_allow_matches_domain_and_address() {
     let mut f = fixture();
     f.store.allow_sender(f.acct, "shop.no").unwrap();
     f.store.allow_sender(f.acct, "Friend@Mail.com").unwrap();
-    assert!(
-        f.store
-            .sender_allowed(f.acct, "Shop News <news@shop.no>")
-            .unwrap()
-    );
+    assert!(f.store.sender_allowed(f.acct, "news@shop.no").unwrap());
     assert!(f.store.sender_allowed(f.acct, "friend@mail.com").unwrap());
     assert!(!f.store.sender_allowed(f.acct, "other@mail.com").unwrap());
     assert!(!f.store.sender_allowed(f.acct, "x@evilshop.no").unwrap());
+}
+
+#[test]
+fn sender_allow_never_reads_brackets_in_an_address() {
+    let mut f = fixture();
+    f.store.allow_sender(f.acct, "shop.no").unwrap();
+    f.store.allow_sender(f.acct, "friend@mail.com").unwrap();
+    // A quoted local part: the domain is evil.test.
+    for addr in [
+        "\"x<news@shop.no>\"@evil.test",
+        "\"x<friend@mail.com>\"@evil.test",
+        // What the parser makes of `<"x<news@shop.no>"@evil.test>`.
+        "\"x<news@shop.no",
+        // And of `<x@evil.test> <news@shop.no>`.
+        "x@evil.testnews@shop.no",
+    ] {
+        assert!(!f.store.sender_allowed(f.acct, addr).unwrap(), "{addr}");
+    }
+    // Not an address at all.
+    assert!(!f.store.sender_allowed(f.acct, "shop.no").unwrap());
 }
 
 #[test]
@@ -131,10 +147,46 @@ fn remote_cache_roundtrip() {
     let mut f = fixture();
     assert_eq!(f.store.remote_cached("https://a/b.png").unwrap(), None);
     f.store
-        .remote_cache_put("https://a/b.png", "image/png", &BlobHash("ab".into()))
+        .remote_cache_put("https://a/b.png", "image/png", &BlobHash("ab".into()), 2)
         .unwrap();
     assert_eq!(
         f.store.remote_cached("https://a/b.png").unwrap(),
         Some(("image/png".to_owned(), BlobHash("ab".into())))
     );
+}
+
+#[test]
+fn remote_cache_trim_drops_oldest_and_frees_unused_blobs() {
+    let mut f = fixture();
+    let h = |c: char| BlobHash(c.to_string().repeat(64));
+    for (url, blob) in [
+        ("https://a/1", 'a'),
+        ("https://a/2", 'b'),
+        ("https://a/3", 'b'),
+    ] {
+        f.store
+            .remote_cache_put(url, "image/png", &h(blob), 40)
+            .unwrap();
+    }
+    f.store
+        .remote_cache_put("https://a/4", "image/png", &h('c'), 40)
+        .unwrap();
+    // Under the limit: nothing goes.
+    assert_eq!(f.store.remote_cache_trim(160).unwrap(), vec![]);
+    // 160 bytes, limit 100: 1 and 2 go; blob b is still used by 3.
+    assert_eq!(f.store.remote_cache_trim(100).unwrap(), vec![h('a')]);
+    assert_eq!(f.store.remote_cached("https://a/1").unwrap(), None);
+    assert_eq!(f.store.remote_cached("https://a/2").unwrap(), None);
+    assert!(f.store.remote_cached("https://a/3").unwrap().is_some());
+    assert!(f.store.remote_cached("https://a/4").unwrap().is_some());
+    // A blob a message also uses is never handed back for deletion.
+    rusqlite::Connection::open(f.dir.path().join("mail.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO blobs (hash, size, refcount) VALUES (?1, 40, 1)",
+            [&h('c').0],
+        )
+        .unwrap();
+    assert_eq!(f.store.remote_cache_trim(0).unwrap(), vec![h('b')]);
+    assert_eq!(f.store.remote_cached("https://a/4").unwrap(), None);
 }

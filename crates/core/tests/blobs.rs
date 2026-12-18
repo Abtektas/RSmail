@@ -70,6 +70,16 @@ fn crash_leaves_no_partial_file() {
 }
 
 #[test]
+fn remove_deletes_the_file_and_tolerates_a_missing_one() {
+    let (d, s) = store();
+    let h = s.put(b"abc").unwrap();
+    s.remove(&h).unwrap();
+    assert!(!s.exists(&h));
+    assert!(files_under(d.path()).is_empty());
+    s.remove(&h).unwrap();
+}
+
+#[test]
 fn rejects_non_hash_paths() {
     let (_d, s) = store();
     let evil = BlobHash("../../etc/passwd".into());

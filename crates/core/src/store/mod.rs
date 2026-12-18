@@ -917,13 +917,61 @@ impl Store {
             .optional()?)
     }
 
-    pub fn remote_cache_put(&mut self, url: &str, mime: &str, h: &BlobHash) -> Result<()> {
+    /// `size` is the image's length in bytes, counted by
+    /// [`Store::remote_cache_trim`].
+    pub fn remote_cache_put(
+        &mut self,
+        url: &str,
+        mime: &str,
+        h: &BlobHash,
+        size: u64,
+    ) -> Result<()> {
         self.conn.execute(
-            "INSERT OR REPLACE INTO remote_cache (url, mime, blob, fetched_at)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![url, mime, h.0, crate::sync::unix_now()],
+            "INSERT OR REPLACE INTO remote_cache (url, mime, blob, fetched_at, size)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![url, mime, h.0, crate::sync::unix_now(), size as i64],
         )?;
         Ok(())
+    }
+
+    /// Drops the oldest cached remote images until the rest add up to at
+    /// most `max_bytes`. Returns the blobs that no cached image and no
+    /// message uses any more, for the caller to delete.
+    pub fn remote_cache_trim(&mut self, max_bytes: u64) -> Result<Vec<BlobHash>> {
+        let max = i64::try_from(max_bytes).unwrap_or(i64::MAX);
+        let tx = write_tx(&mut self.conn)?;
+        let mut total: i64 =
+            tx.query_row("SELECT COALESCE(SUM(size), 0) FROM remote_cache", [], |r| {
+                r.get(0)
+            })?;
+        let mut unused = Vec::new();
+        if total > max {
+            let oldest_first: Vec<(String, String, i64)> = {
+                let mut stmt = tx.prepare(
+                    "SELECT url, blob, size FROM remote_cache ORDER BY fetched_at, rowid",
+                )?;
+                stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                    .collect::<std::result::Result<_, _>>()?
+            };
+            for (url, blob, size) in oldest_first {
+                if total <= max {
+                    break;
+                }
+                tx.execute("DELETE FROM remote_cache WHERE url = ?1", [&url])?;
+                total -= size;
+                let used: bool = tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM remote_cache WHERE blob = ?1)
+                         OR EXISTS (SELECT 1 FROM blobs WHERE hash = ?1)",
+                    [&blob],
+                    |r| r.get(0),
+                )?;
+                if !used {
+                    unused.push(BlobHash(blob));
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(unused)
     }
 
     /// "Always show images" for an address or a whole domain.
@@ -936,18 +984,20 @@ impl Store {
         Ok(())
     }
 
-    /// Whether `from` (a `From:` value) or its domain is allowed.
-    pub fn sender_allowed(&self, acct: AccountId, from: &str) -> Result<bool> {
-        let addr = match (from.rfind('<'), from.rfind('>')) {
-            (Some(a), Some(b)) if a < b => &from[a + 1..b],
-            _ => from,
+    /// Whether `addr` or its domain is allowed. `addr` is the bare address
+    /// of a parsed `From:` mailbox, never the stored `Name <addr>` display
+    /// string: a quoted local part or a display name can hold `<`, `>` and
+    /// an allowed address. A value with no `@` is not an address.
+    pub fn sender_allowed(&self, acct: AccountId, addr: &str) -> Result<bool> {
+        let addr = addr.trim().to_lowercase();
+        // A real address has one `@` and no angle brackets. Anything else is a
+        // header the parser read loosely, which could end in an allowed domain.
+        if addr.contains(['<', '>']) || addr.matches('@').count() != 1 {
+            return Ok(false);
         }
-        .trim()
-        .to_lowercase();
-        let domain = addr
-            .rsplit_once('@')
-            .map(|(_, d)| d.to_owned())
-            .unwrap_or_default();
+        let Some(domain) = addr.rsplit_once('@').map(|(_, d)| d.to_owned()) else {
+            return Ok(false);
+        };
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM remote_content_allow
                             WHERE account_id = ?1 AND sender_or_domain IN (?2, ?3))",

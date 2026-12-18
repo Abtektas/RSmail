@@ -30,6 +30,10 @@ use tokio::sync::{Notify, broadcast};
 const CLIENT_SECRET_KEY: &str = "client_secret_path";
 /// Longest wait for one on-demand IMAP step (connect, or select + fetch).
 const ON_DEMAND_TIMEOUT: Duration = Duration::from_secs(20);
+/// Most bytes of remote images kept in the cache; the oldest go first.
+const REMOTE_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
+/// Remote image requests of one mail served at once; the rest wait.
+const REMOTE_IMAGES_AT_ONCE: usize = 6;
 
 type BoxFuture<S> = Pin<Box<dyn Future<Output = Result<S>> + Send>>;
 
@@ -86,8 +90,9 @@ pub struct MailService<S> {
     cfg: SchedulerConfig,
     remote: RemoteFetcher,
     /// Messages last rendered with remote images allowed; only these may
-    /// load `mail://localhost/remote/…`.
-    remote_ok: std::sync::Mutex<std::collections::HashSet<u64>>,
+    /// load `mail://localhost/remote/…`, at most
+    /// [`REMOTE_IMAGES_AT_ONCE`] at a time.
+    remote_ok: std::sync::Mutex<std::collections::HashMap<u64, Arc<tokio::sync::Semaphore>>>,
     /// Tells the sync worker that an action is waiting.
     ops_queued: Arc<Notify>,
 }
@@ -369,9 +374,38 @@ where
         Ok(st.folder_special_use(folder)?.as_deref() == Some(SpecialUse::Junk.attr()))
     }
 
+    /// Whether this mail may load remote content without asking: its `From:`
+    /// address is on the allow list and Gmail authenticated that domain for
+    /// this message, since anyone can write any `From:`. A mailbox with no
+    /// address, or a mail the parser cannot read, is not trusted.
+    fn sender_trusted(&self, gm_msgid: u64) -> Result<bool> {
+        let Some(h) = self.lock().raw_blob(self.acct, gm_msgid)? else {
+            return Ok(false);
+        };
+        let raw = self.blobs.get(&h)?;
+        let addr = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            mail_parser::MessageParser::default()
+                .parse_headers(&raw[..])
+                .and_then(|m| {
+                    m.from()
+                        .and_then(|l| l.mailboxes().next())
+                        .and_then(|mb| mb.address().map(str::to_owned))
+                })
+        }))
+        .ok()
+        .flatten();
+        let Some(addr) = addr else {
+            return Ok(false);
+        };
+        Ok(
+            self.lock().sender_allowed(self.acct, &addr)?
+                && mime::sender_authenticated(&raw, &addr),
+        )
+    }
+
     /// The mail as a safe document; `None` until its body is downloaded.
     /// Remote images load when the user asked (`show_images`) or always
-    /// allows the sender, never in spam.
+    /// allows the sender and Gmail authenticated it, never in spam.
     pub fn render_message(
         &self,
         gm_msgid: u64,
@@ -381,9 +415,7 @@ where
         let Some(parsed) = self.cached_body(gm_msgid)? else {
             return Ok(None);
         };
-        let from = self.get_message(gm_msgid)?.from;
-        let allowed = (show_images || self.lock().sender_allowed(self.acct, &from)?)
-            && !self.in_spam(gm_msgid)?;
+        let allowed = (show_images || self.sender_trusted(gm_msgid)?) && !self.in_spam(gm_msgid)?;
         let remote = if allowed {
             RemotePolicy::Allow
         } else {
@@ -391,7 +423,8 @@ where
         };
         let mut ok = self.remote_ok.lock().unwrap();
         if allowed {
-            ok.insert(gm_msgid);
+            ok.entry(gm_msgid)
+                .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(REMOTE_IMAGES_AT_ONCE)));
         } else {
             ok.remove(&gm_msgid);
         }
@@ -430,9 +463,18 @@ where
         if self.in_spam(gm_msgid)? {
             return Err(CoreError::Refused("remote content in spam".into()));
         }
-        if !self.remote_ok.lock().unwrap().contains(&gm_msgid) {
-            return Err(CoreError::Refused("remote images not allowed".into()));
-        }
+        let gate = self
+            .remote_ok
+            .lock()
+            .unwrap()
+            .get(&gm_msgid)
+            .cloned()
+            .ok_or_else(|| CoreError::Refused("remote images not allowed".into()))?;
+        // Bounds the memory one mail's images take at once.
+        let _permit = gate
+            .acquire()
+            .await
+            .map_err(|_| CoreError::Refused("remote images not allowed".into()))?;
         let parsed = self.cached_body(gm_msgid)?.ok_or(CoreError::NotFound)?;
         let url = render::remote_urls(&parsed)
             .into_iter()
@@ -440,11 +482,24 @@ where
             .ok_or(CoreError::NotFound)?;
         let cached = self.lock().remote_cached(&url)?;
         if let Some((mime, h)) = cached {
-            return Ok((mime, self.blobs.get(&h)?));
+            match self.blobs.get(&h) {
+                Ok(bytes) => return Ok((mime, bytes)),
+                // Its blob went in a trim meanwhile: fetch it again.
+                Err(CoreError::NotFound) => {}
+                Err(e) => return Err(e),
+            }
         }
         let (mime, bytes) = self.remote.fetch_image(&url).await?;
         let h = self.blobs.put(&bytes)?;
-        self.lock().remote_cache_put(&url, &mime, &h)?;
+        let unused = {
+            let mut st = self.lock();
+            st.remote_cache_put(&url, &mime, &h, bytes.len() as u64)?;
+            st.remote_cache_trim(REMOTE_CACHE_MAX_BYTES)?
+        };
+        for u in unused {
+            // Best effort: a blob left behind is only wasted space.
+            let _ = self.blobs.remove(&u);
+        }
         Ok((mime, bytes))
     }
 
