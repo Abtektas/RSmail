@@ -162,3 +162,100 @@ pub fn part_bytes(raw: &[u8], idx: u32) -> Option<Vec<u8>> {
     .ok()
     .flatten()
 }
+
+/// Whether Gmail authenticated the domain of `from` (a `From:` value) for
+/// this message; the `From:` header alone is only the sender's claim.
+///
+/// Only the topmost `Authentication-Results` is read, the one Gmail adds on
+/// receipt above every header the sender wrote, and only if it names
+/// `mx.google.com`. It must show a DMARC pass for that domain, or a DKIM
+/// pass signed by that domain or a parent of it.
+pub fn sender_authenticated(raw: &[u8], from: &str) -> bool {
+    catch_unwind(AssertUnwindSafe(|| sender_authenticated_inner(raw, from))).unwrap_or(false)
+}
+
+fn sender_authenticated_inner(raw: &[u8], from: &str) -> bool {
+    let addr = match (from.rfind('<'), from.rfind('>')) {
+        (Some(a), Some(b)) if a < b => &from[a + 1..b],
+        _ => from,
+    };
+    let domain = match addr.trim().rsplit_once('@') {
+        Some((_, d)) if !d.is_empty() => d.to_ascii_lowercase(),
+        _ => return false,
+    };
+    let Some(msg) = MessageParser::default().parse_headers(raw) else {
+        return false;
+    };
+    let Some(header) = msg.headers().all("Authentication-Results").next() else {
+        return false;
+    };
+    let Some(value) = std::str::from_utf8(header.raw_value())
+        .ok()
+        .and_then(strip_comments)
+    else {
+        return false;
+    };
+    let mut results = value.split(';');
+    let authserv = results.next().unwrap_or_default().split_whitespace().next();
+    if !authserv.is_some_and(|id| id.eq_ignore_ascii_case("mx.google.com")) {
+        return false;
+    }
+    results.any(|res| {
+        let mut words = res.split_whitespace();
+        let Some((method, result)) = words.next().and_then(|w| w.split_once('=')) else {
+            return false;
+        };
+        let props: Vec<(&str, &str)> = words.filter_map(|w| w.split_once('=')).collect();
+        let prop = |name: &str| {
+            props
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.to_ascii_lowercase())
+        };
+        if !result.eq_ignore_ascii_case("pass") {
+            return false;
+        }
+        if method.eq_ignore_ascii_case("dmarc") {
+            prop("header.from").is_some_and(|d| d == domain)
+        } else if method.eq_ignore_ascii_case("dkim") {
+            prop("header.d")
+                .or_else(|| prop("header.i"))
+                .map(|v| v.rsplit_once('@').map_or(v.clone(), |(_, d)| d.to_owned()))
+                .is_some_and(|d| {
+                    !d.is_empty() && (d == domain || domain.ends_with(&format!(".{d}")))
+                })
+        } else {
+            false
+        }
+    })
+}
+
+/// An `Authentication-Results` value without its comments and quoted
+/// strings. `None` when it cannot be read safely: a backslash, a quote
+/// inside a comment, or unbalanced parentheses or quotes. Gmail echoes
+/// sender-chosen addresses in its comments, so a quote there could close a
+/// comment early and slip in a result of the sender's own.
+fn strip_comments(value: &str) -> Option<String> {
+    let mut out = String::with_capacity(value.len());
+    let mut depth = 0u32;
+    let mut quoted = false;
+    for c in value.chars() {
+        match c {
+            '\\' => return None,
+            '"' if depth > 0 => return None,
+            '"' => quoted = !quoted,
+            _ if quoted => {}
+            '(' => {
+                depth += 1;
+                out.push(' ');
+            }
+            ')' => {
+                depth = depth.checked_sub(1)?;
+                out.push(' ');
+            }
+            _ if depth > 0 => {}
+            _ => out.push(c),
+        }
+    }
+    (depth == 0 && !quoted).then_some(out)
+}
