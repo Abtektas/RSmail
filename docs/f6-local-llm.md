@@ -6,6 +6,8 @@ Status: requested on 2026-12-22, not started. **Decided:** on the Mac, Apple's o
 
 Summarise mail with a model that runs on the Mac: Apple's own model, or a very small one that ships with RSmail and only summarises. The user should not have to install or run anything else.
 
+A summary is **one or two sentences**: a quick overview of who wants what, so the user can decide whether to open the mail. It does not have to hold every detail.
+
 This changes the earlier plan, in which Ollama is the provider.
 
 ## Rules that stay
@@ -40,7 +42,12 @@ The figures for B and D are from the evaluation of 2026-12-17, which ran both mo
 
 ## Proposed order
 
-1. **Measure.** Run the 45-message evaluation set through Apple's model. Nothing is built before this. Gate: at least as good as E2B (coverage 0.83, at most 3 errors), in each language.
+1. **Measure.** Run the 45-message evaluation set through Apple's model. Nothing is built before this. Gate, checked for each language:
+   - The main point is right: who writes, and what they want or report. Proposed limit: 41 of 45.
+   - Nothing is invented or wrong: at most 3 of 45, as with E2B.
+   - At most two sentences, in the right language.
+
+   Coverage of all facts, the main figure of the first evaluation, is recorded but no longer decides.
 2. **First version with A.** `core::ai` with one provider, the summary table, a summary above an opened message, a setting to turn it off. No summary on a Mac without the model.
 3. **Then decide on B for the Mac.** Only if Apple's model misses the gate or too many Macs lack it. The model file is downloaded on request and is not part of the app bundle.
 4. **C only as an experiment,** if B turns out too heavy. Llama.cpp and the summary table from the earlier steps can be reused.
@@ -63,7 +70,7 @@ Gemma 4 E2B is large for a feature that only summarises, so smaller models are m
 | Gemma 4 E2B | about 3.4 GB | Apache 2.0 | yes, in our evaluation | coverage 0.83, 3 errors in 45 |
 
 - **First candidate: EuroLLM 1.7B**, then Gemma 3 1B. Same 45 messages and same gate as for Apple's model. The smallest one that passes is used; if none does, Gemma 4 E2B.
-- A smaller model is expected to miss or invent more. A wrong summary is worse than none, so the gate is not lowered to save space.
+- Missing details are fine in an overview, which helps the small models. A wrong summary is worse than none, so the limit on errors is not raised to save space.
 - Left out: Tiny Aya 3.35B (non-commercial licence), Salamandra 2B (lists only Nynorsk, no Turkish), Borealis 1B (Norwegian only).
 - The GPU is used where possible, otherwise the CPU. Speed on a CPU is not measured.
 
