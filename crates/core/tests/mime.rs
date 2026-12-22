@@ -125,3 +125,77 @@ fn gmail_reaction_part_is_not_an_attachment() {
     assert!(p.parts.is_empty(), "{:?}", p.parts);
     assert!(p.text.unwrap().contains("reacted"));
 }
+
+/// A mail from `from` whose topmost header is `auth` (Gmail's own
+/// `Authentication-Results`), then `forged` headers the sender wrote.
+fn with_auth(auth: &str, forged: &str) -> Vec<u8> {
+    format!(
+        "Authentication-Results: {auth}\r\n{forged}From: Shop <news@shop.no>\r\nSubject: Hi\r\n\r\nBody\r\n"
+    )
+    .into_bytes()
+}
+
+#[test]
+fn sender_authenticated_by_gmail_dmarc_or_dkim() {
+    let dmarc = with_auth(
+        "mx.google.com;\r\n       spf=pass (google.com: domain of b@mail.shop.no designates 192.0.2.1 as permitted sender) smtp.mailfrom=b@mail.shop.no;\r\n       dmarc=pass (p=NONE sp=NONE dis=NONE) header.from=shop.no",
+        "",
+    );
+    assert!(mime::sender_authenticated(&dmarc, "Shop <news@shop.no>"));
+    assert!(mime::sender_authenticated(&dmarc, "NEWS@Shop.NO"));
+    assert!(!mime::sender_authenticated(&dmarc, "x@other.no"));
+
+    let dkim = with_auth(
+        "mx.google.com;\r\n       dkim=pass header.i=@shop.no header.s=s1 header.b=\"Ab/c+dE1\"",
+        "",
+    );
+    assert!(mime::sender_authenticated(&dkim, "news@shop.no"));
+    // Signed by a parent domain of the sender.
+    assert!(mime::sender_authenticated(&dkim, "news@mail.shop.no"));
+    assert!(!mime::sender_authenticated(&dkim, "news@evilshop.no"));
+    assert!(!mime::sender_authenticated(&dkim, "no-domain"));
+}
+
+#[test]
+fn sender_not_authenticated_by_spoofed_mail() {
+    let shop = "Shop <news@shop.no>";
+    // No Authentication-Results at all.
+    assert!(!mime::sender_authenticated(
+        b"From: Shop <news@shop.no>\r\n\r\nBody\r\n",
+        shop
+    ));
+    // Gmail failed it; the sender's own pass below is not read.
+    let forged = with_auth(
+        "mx.google.com; dkim=pass header.i=@evil.example header.s=s header.b=abc; dmarc=fail (p=NONE sp=NONE dis=NONE) header.from=shop.no",
+        "Authentication-Results: mx.google.com; dmarc=pass header.from=shop.no\r\n",
+    );
+    assert!(!mime::sender_authenticated(&forged, shop));
+    // Not Gmail's own result.
+    let other = with_auth("mx.evil.example; dmarc=pass header.from=shop.no", "");
+    assert!(!mime::sender_authenticated(&other, shop));
+    // DKIM by a child domain or a lookalike is not the sender's domain.
+    let child = with_auth(
+        "mx.google.com; dkim=pass header.i=@x.shop.no; dkim=pass header.d=shop.no.evil.example",
+        "",
+    );
+    assert!(!mime::sender_authenticated(&child, shop));
+    // A result inside a comment does not count.
+    let comment = with_auth(
+        "mx.google.com; spf=pass (dmarc=pass header.from=shop.no; dkim=pass header.i=@shop.no) smtp.mailfrom=a@evil.example",
+        "",
+    );
+    assert!(!mime::sender_authenticated(&comment, shop));
+    // A quoted address echoed into a comment could close it early and
+    // smuggle a result in: such a value is not trusted at all.
+    let smuggled = with_auth(
+        "mx.google.com; spf=pass (google.com: domain of \"x) ; dmarc=pass header.from=shop.no (y\"@evil.example designates 192.0.2.1 as permitted sender) smtp.mailfrom=\"x) ; dmarc=pass header.from=shop.no (y\"@evil.example; dmarc=fail header.from=shop.no",
+        "",
+    );
+    assert!(!mime::sender_authenticated(&smuggled, shop));
+    // A quoted pvalue outside a comment cannot add a result either.
+    let quoted = with_auth(
+        "mx.google.com; spf=pass smtp.mailfrom=\"a;dmarc=pass header.from=shop.no\"@evil.example",
+        "",
+    );
+    assert!(!mime::sender_authenticated(&quoted, shop));
+}

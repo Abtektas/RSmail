@@ -5,9 +5,26 @@ use rusqlite::Connection;
 use std::path::Path;
 
 /// Migration `i` takes the schema from version `i` to `i + 1`.
-const MIGRATIONS: &[&str] = &[V1, V2, V3];
+const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5];
 
 pub const LATEST: i64 = MIGRATIONS.len() as i64;
+
+/// The sender as separate fields, set only when `From:` clearly names one
+/// address. Older rows stay NULL: `from_addr` cannot be split reliably, so
+/// they show as that text until their headers are fetched again.
+const V5: &str = r#"
+ALTER TABLE messages ADD COLUMN from_name TEXT;
+ALTER TABLE messages ADD COLUMN from_email TEXT;
+"#;
+
+/// The size of each cached remote image, so the cache can be kept under a
+/// total. Rows cached before have size 0; they are the oldest, so they go
+/// first once the cache is full. The index finds whether an evicted
+/// image's blob is still used.
+const V4: &str = r#"
+ALTER TABLE remote_cache ADD COLUMN size INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX remote_cache_blob ON remote_cache(blob);
+"#;
 
 /// Op queue: the `ops` table comes from V1; this adds the drain index.
 /// `state` is one of `queued`, `running`, `failed`.

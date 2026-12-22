@@ -48,6 +48,8 @@ fn main() {
                 modseq: 1,
                 subject: "Hostile canary".into(),
                 from: "Attacker <evil@example.com>".into(),
+                from_name: Some("Attacker".into()),
+                from_email: Some("evil@example.com".into()),
                 to: vec!["canary@example.invalid".into()],
                 cc: vec![],
                 message_id: None,

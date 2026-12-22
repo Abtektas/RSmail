@@ -32,7 +32,7 @@ test('body_error_shows_retry', async () => {
     messages: [
       {
         msgid: '9',
-        from: 'Ann <ann@x.no>',
+        from: { name: 'Ann', address: 'ann@x.no', raw: '' },
         to: [],
         cc: [],
         date: 1,
@@ -58,7 +58,7 @@ test('spam_hides_show_images', async () => {
     thrid: '8',
     subject: 'Win',
     scope: 'mail',
-    messages: [{ msgid: '10', from: 'X <x@spam.example>', to: [], cc: [], date: 1, snippet: null, hasAttachments: false }],
+    messages: [{ msgid: '10', from: { name: 'X', address: 'x@spam.example', raw: '' }, to: [], cc: [], date: 1, snippet: null, hasAttachments: false }],
   });
   loadBody.mockReset();
   loadBody.mockResolvedValue({ remoteCount: 3, spam: true, attachments: [] });
@@ -73,7 +73,7 @@ function thread(id: string, unread: boolean, scope = 'mail') {
     thrid: id,
     subject: 'Hi',
     scope,
-    messages: [{ msgid: id + 'm', from: 'A <a@x.no>', to: [], cc: [], date: 1, snippet: null, hasAttachments: false, unread }],
+    messages: [{ msgid: id + 'm', from: { name: 'A', address: 'a@x.no', raw: '' }, to: [], cc: [], date: 1, snippet: null, hasAttachments: false, unread }],
   };
 }
 
