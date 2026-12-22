@@ -2,7 +2,7 @@ mod common;
 
 use common::{fixture, meta};
 use rsmail_core::blobs::BlobStore;
-use rsmail_core::events::{CoreEvent, EventBus};
+use rsmail_core::events::{CoreEvent, EventBus, SyncProblem};
 use rsmail_core::gmail::SpecialUse;
 use rsmail_core::store::{Action, Category, Flags, Scope, Store, View};
 use rsmail_core::sync::scheduler::Outbound;
@@ -10,7 +10,7 @@ use rsmail_core::sync::scheduler::{Scheduler, SchedulerConfig, SchedulerHandle};
 use rsmail_core::testing::{FakeImap, FakeSmtp};
 use rsmail_core::{AuthError, CoreError};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::sync::broadcast::Receiver;
@@ -22,6 +22,8 @@ struct Run {
     handle: SchedulerHandle,
     rx: Receiver<CoreEvent>,
     connects: Arc<AtomicUsize>,
+    /// Set to let connects succeed that `fail` made fail.
+    healed: Arc<AtomicBool>,
     ops_queued: Arc<Notify>,
     db: std::path::PathBuf,
     smtp: FakeSmtp,
@@ -42,10 +44,12 @@ fn start(fake: FakeImap, fail: Option<fn() -> CoreError>) -> Run {
     let bus = EventBus::new();
     let rx = bus.subscribe();
     let connects = Arc::new(AtomicUsize::new(0));
-    let (c, shared) = (connects.clone(), fake.clone());
+    let healed = Arc::new(AtomicBool::new(false));
+    let (c, h, shared) = (connects.clone(), healed.clone(), fake.clone());
     let connect = move || {
         c.fetch_add(1, Ordering::SeqCst);
         let conn = shared.clone();
+        let fail = fail.filter(|_| !h.load(Ordering::SeqCst));
         async move {
             match fail {
                 Some(e) => Err(e()),
@@ -74,6 +78,7 @@ fn start(fake: FakeImap, fail: Option<fn() -> CoreError>) -> Run {
         handle,
         rx,
         connects,
+        healed,
         ops_queued,
         db,
         smtp,
@@ -87,6 +92,17 @@ fn drain(rx: &mut Receiver<CoreEvent>) -> Vec<CoreEvent> {
         out.push(e);
     }
     out
+}
+
+/// The `problem` of every status, oldest first.
+fn problems(events: &[CoreEvent]) -> Vec<Option<SyncProblem>> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            CoreEvent::SyncStatus(h) => Some(h.problem.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 fn new_mail(events: &[CoreEvent]) -> Vec<u64> {
@@ -314,6 +330,9 @@ async fn auth_required_emitted_on_invalid_grant_and_loop_pauses() {
     tokio::time::sleep(30 * MIN).await;
     let events = drain(&mut r.rx);
     assert!(events.iter().any(|e| matches!(e, CoreEvent::AuthRequired)));
+    let told = problems(&events);
+    assert!(!told.is_empty());
+    assert!(told.iter().all(|p| *p == Some(SyncProblem::SignedOut)));
     let paused_at = r.connects.load(Ordering::SeqCst);
     assert!(paused_at <= 2, "no retry loop: {paused_at} connects");
     r.handle.wake_now();
@@ -530,6 +549,24 @@ async fn due_send_while_offline_tells_the_user() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(told, "no word on the queued mail within 4 s");
+    r.handle.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn status_names_a_keychain_error_until_sync_works() {
+    let mut r = start(
+        mailbox(1),
+        Some(|| CoreError::Auth(AuthError::Keychain("locked".into()))),
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        problems(&drain(&mut r.rx)),
+        [Some(SyncProblem::Keychain("locked".into()))],
+        "the first failure says why"
+    );
+    r.healed.store(true, Ordering::SeqCst);
+    tokio::time::sleep(MIN).await;
+    assert_eq!(problems(&drain(&mut r.rx)).last(), Some(&None));
     r.handle.shutdown().await;
 }
 

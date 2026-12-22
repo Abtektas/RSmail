@@ -82,16 +82,20 @@ export class DraftSession {
     this.dirty = true;
     this.timer ??= setTimeout(() => {
       this.timer = null;
-      void this.save();
+      // The draft stays dirty: the next change or `close` saves again.
+      this.save().catch(() => {});
     }, AUTOSAVE_MS);
   }
 
-  /** Saves now if anything changed; saves run one at a time. */
+  /** Saves now if anything changed; saves run one at a time. A failed save does not block the next. */
   save(): Promise<void> {
-    this.saving = this.saving.then(async () => {
+    this.saving = this.saving.catch(() => {}).then(async () => {
       if (!this.dirty && this.draft.id !== null) return;
       this.dirty = false;
-      const saved = await this.saveFn(this.draft);
+      const saved = await this.saveFn(this.draft).catch((e) => {
+        this.dirty = true;
+        throw e;
+      });
       // Keep edits made while the save was in flight.
       this.draft = { ...this.draft, id: saved.id, updatedAt: saved.updatedAt };
     });

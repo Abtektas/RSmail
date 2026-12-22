@@ -22,7 +22,7 @@
   let view = $state<View>('primary');
   let counts = $state<Counts | null>(null);
   let health = $state<Health | null>(null);
-  let signedOut = $state(false);
+  const problem = $derived(health?.problem);
   let syncBusy = $state(false);
   let query = $state('');
   let changed = $state(0);
@@ -59,7 +59,6 @@
 
   onMount(() => {
     const offs = [
-      onEvent('auth-required', () => (signedOut = true)),
       onEvent<{ busy: boolean }>('sync-busy', (p) => (syncBusy = p.busy)),
       onEvent<Health>('sync-status', (h) => (health = h)),
       onEvent('threads-changed', () => {
@@ -75,10 +74,13 @@
       }),
     ];
     const unsubComposer = composer.subscribe(() => void countDrafts());
-    api.account().then((a) => {
-      email = a;
-      refresh();
-    });
+    // Listen first: what happens before is in `health`, the rest is an event.
+    Promise.allSettled(offs)
+      .then(() => api.account())
+      .then((a) => {
+        email = a;
+        refresh();
+      });
     const tick = setInterval(() => (health = health && { ...health }), 30_000);
     return () => {
       clearInterval(tick);
@@ -90,7 +92,6 @@
   async function signInAgain() {
     try {
       email = await api.signIn();
-      signedOut = false;
       refresh();
     } catch {
       // The banner stays; the user can try again.
@@ -141,8 +142,10 @@
       }}
     />
     <section>
-      {#if signedOut}
+      {#if problem?.kind === 'signed_out'}
         <Banner>{strings.signedOut}<button onclick={signInAgain}>{strings.signInAgain}</button></Banner>
+      {:else if problem?.kind === 'keychain'}
+        <Banner>{strings.keychainFailed(problem.detail)}</Banner>
       {/if}
       {#if syncBusy}
         <Banner>{strings.syncBusy}</Banner>

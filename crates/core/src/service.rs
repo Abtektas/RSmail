@@ -618,6 +618,7 @@ where
             pending_bodies: st.pending_bodies(self.acct)?,
             pending_ops,
             failed_ops,
+            problem: None,
         })
     }
 

@@ -3,7 +3,7 @@
 
 use rsmail_core::blobs::BlobHash;
 use rsmail_core::compose::{AttachmentRef, Draft, DraftId, DraftKind};
-use rsmail_core::events::SyncHealth;
+use rsmail_core::events::{SyncHealth, SyncProblem};
 use rsmail_core::search::{SearchHit, Segment};
 use rsmail_core::service::ThreadDetail;
 use rsmail_core::store::{
@@ -111,6 +111,26 @@ pub struct Health {
     pub sync_busy: bool,
     pub pending_ops: u32,
     pub failed_ops: u32,
+    pub problem: Option<Problem>,
+}
+
+/// Why sync fails: `{ kind, detail? }`.
+#[derive(Serialize, Clone)]
+#[serde(tag = "kind", content = "detail", rename_all = "snake_case")]
+pub enum Problem {
+    SignedOut,
+    Keychain(String),
+    Failed,
+}
+
+impl From<SyncProblem> for Problem {
+    fn from(p: SyncProblem) -> Self {
+        match p {
+            SyncProblem::SignedOut => Problem::SignedOut,
+            SyncProblem::Keychain(reason) => Problem::Keychain(reason),
+            SyncProblem::Failed => Problem::Failed,
+        }
+    }
 }
 
 impl From<SyncHealth> for Health {
@@ -123,6 +143,7 @@ impl From<SyncHealth> for Health {
             sync_busy: false,
             pending_ops: h.pending_ops,
             failed_ops: h.failed_ops,
+            problem: h.problem.map(Into::into),
         }
     }
 }
@@ -406,6 +427,19 @@ impl From<Draft> for DraftSummaryDto {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn problem_reaches_the_window_as_kind_and_detail() {
+        let json = |p| serde_json::to_value(super::Problem::from(p)).unwrap();
+        assert_eq!(
+            json(super::SyncProblem::SignedOut),
+            serde_json::json!({ "kind": "signed_out" })
+        );
+        assert_eq!(
+            json(super::SyncProblem::Keychain("locked".into())),
+            serde_json::json!({ "kind": "keychain", "detail": "locked" })
+        );
+    }
+
     use super::*;
 
     const ACTIONS: [(&str, ActionName, Action); 8] = [

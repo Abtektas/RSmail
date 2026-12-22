@@ -15,7 +15,9 @@ function span(unix: number, nowSec: number): string | null {
  * minutes leave out the time the Mac slept.
  */
 export function healthStatus(health: Health, nowSec: number): string {
-  if (health.lastSuccessAt === null) return strings.initialSync;
+  if (health.problem?.kind === 'signed_out') return strings.notSignedIn;
+  if (health.problem?.kind === 'keychain') return strings.keychainStatus;
+  if (health.lastSuccessAt === null) return health.problem ? strings.initialSyncFailed : strings.initialSync;
   const since = span(health.lastSuccessAt, nowSec);
   if (health.warning) return strings.notSynced(since ?? '1 min');
   if (!health.connected) return strings.offline;
