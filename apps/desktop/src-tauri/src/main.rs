@@ -4,6 +4,7 @@
 mod commands;
 mod dto;
 mod events;
+mod notify;
 mod platform;
 mod scheme;
 mod settings;
@@ -19,7 +20,7 @@ pub static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLoc
 
 fn main() {
     STARTED.get_or_init(std::time::Instant::now);
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(
             // No JS opener: links open only through `commands::open_link`,
             // after the user confirms them.
@@ -66,6 +67,8 @@ fn main() {
         })
         .setup(|app| {
             platform::macos::prevent_app_nap();
+            let handle = app.handle().clone();
+            platform::macos::on_wake(move || handle.state::<AppState>().wake());
             tray::hide_after_fullscreen(app.handle());
             tray::setup(app.handle())?;
             // Signed in before: open the mailbox and sync. Otherwise the
@@ -107,13 +110,17 @@ fn main() {
             commands::send,
             commands::cancel_send,
             commands::address_suggestions,
+            commands::thread_open,
+            commands::take_target,
         ])
         .build(tauri::generate_context!())
-        .expect("error while running RSmail")
-        .run(|app, event| {
-            // A click on the Dock icon.
-            if let RunEvent::Reopen { .. } = event {
-                tray::show_window(app);
-            }
-        });
+        .expect("error while running RSmail");
+    // Before the app launches: `setup` runs too late for the first click.
+    notify::setup(app.handle());
+    app.run(|app, event| {
+        // A click on the Dock icon.
+        if let RunEvent::Reopen { .. } = event {
+            tray::show_window(app);
+        }
+    });
 }

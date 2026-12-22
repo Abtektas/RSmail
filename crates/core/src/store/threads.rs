@@ -54,6 +54,17 @@ pub struct ThreadSummary {
     pub has_attachments: bool,
 }
 
+/// What a notification needs to know about a new Inbox message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboxMessage {
+    pub thrid: u64,
+    pub from: Sender,
+    pub subject: String,
+    pub unread: bool,
+    /// The tab its conversation is listed in.
+    pub category: Category,
+}
+
 /// Recomputes the summary row of one thread; removes it if no message
 /// of the thread is left.
 pub(super) fn refresh(tx: &Transaction, acct: AccountId, thrid: i64) -> Result<()> {
@@ -200,4 +211,66 @@ pub(super) fn list(
         })
     })?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)
+}
+
+/// Those of `gm_msgids` that are in the Inbox, oldest first.
+pub(super) fn inbox_messages(
+    conn: &Connection,
+    acct: AccountId,
+    gm_msgids: &[u64],
+) -> Result<Vec<InboxMessage>> {
+    let sql = format!(
+        "SELECT m.internal_date, m.gm_thrid, m.from_name, m.from_email, m.from_addr, m.subject,
+                (m.flags & 1) = 0, {THREAD_CATEGORY} = 'promotions'
+         FROM messages m WHERE m.account_id = ? AND m.gm_msgid = ? AND {HAS_LABEL}"
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let mut found = Vec::new();
+    for id in gm_msgids {
+        let rows = stmt.query_map(params![acct, *id as i64, "\\Inbox"], |r| {
+            let message = InboxMessage {
+                thrid: r.get::<_, i64>(1)? as u64,
+                from: Sender {
+                    name: r.get(2)?,
+                    address: r.get(3)?,
+                    raw: r.get(4)?,
+                },
+                subject: r.get(5)?,
+                unread: r.get(6)?,
+                category: if r.get(7)? {
+                    Category::Promotions
+                } else {
+                    Category::Primary
+                },
+            };
+            Ok((r.get::<_, i64>(0)?, message))
+        })?;
+        for row in rows {
+            found.push(row?);
+        }
+    }
+    found.sort_by_key(|(date, _)| *date);
+    Ok(found.into_iter().map(|(_, m)| m).collect())
+}
+
+/// Those of `thrids` that have an unread message in `view`.
+pub(super) fn unread_of(
+    conn: &Connection,
+    acct: AccountId,
+    view: &View,
+    thrids: &[u64],
+) -> Result<Vec<u64>> {
+    let mut out = Vec::new();
+    for id in thrids {
+        let mut args = vec![Value::Integer(acct), Value::Integer(*id as i64)];
+        let cond = view_cond(view, &mut args);
+        let sql = format!(
+            "SELECT 1 FROM messages m
+             WHERE m.account_id = ? AND m.gm_thrid = ? AND (m.flags & 1) = 0 AND {cond}"
+        );
+        if conn.prepare_cached(&sql)?.exists(params_from_iter(args))? {
+            out.push(*id);
+        }
+    }
+    Ok(out)
 }

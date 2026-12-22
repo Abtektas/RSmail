@@ -2,6 +2,7 @@
 //! window as strings.
 
 use crate::dto;
+use crate::notify::Target;
 use crate::platform::macos::{sanitize_filename, set_quarantine};
 use crate::state::{AppState, Service};
 use rsmail_core::mime::{Disposition, PartInfo};
@@ -514,4 +515,25 @@ pub fn cancel_send(state: State<'_, AppState>, outbox_id: String) -> CmdResult<b
 #[tauri::command]
 pub fn address_suggestions(state: State<'_, AppState>, prefix: String) -> CmdResult<Vec<String>> {
     svc(&state)?.address_suggestions(&prefix, 8).map_err(err)
+}
+
+/// The thread the window shows now: its new mail needs no notification.
+#[tauri::command]
+pub fn thread_open(state: State<'_, AppState>, thrid: Option<String>) -> CmdResult<()> {
+    let thrid = thrid.as_deref().map(dto::parse_id).transpose()?;
+    state.set_open_thread(thrid);
+    Ok(())
+}
+
+/// What the last clicked notification opens; each click is handed out once.
+/// A thread that no longer exists opens the Primary tab.
+#[tauri::command]
+pub fn take_target(state: State<'_, AppState>) -> CmdResult<Option<dto::Target>> {
+    let svc = svc(&state)?;
+    Ok(state.take_target().map(|target| match target {
+        Target::Thread(id) if svc.get_thread(id).is_ok() => dto::Target::Thread {
+            thrid: id.to_string(),
+        },
+        _ => dto::Target::Primary,
+    }))
 }

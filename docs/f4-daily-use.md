@@ -66,7 +66,7 @@ A new message has no category when `NewMail` is emitted. `messages.category` is 
 - Title: sender name (or address). Body: subject, or "(no subject)". With "Show sender and subject" off: title "RSmail", body "New mail".
 - Identifier: `gm_thrid`, so a second message in a thread replaces the first. More than 3 threads at once: one summary; its click opens the Primary tab.
 - A thread read or removed elsewhere has its delivered notification withdrawn.
-- No notification for a thread that is open in a focused window.
+- No notification for a thread that is open in a focused window. The open thread shows the new message by itself, and marks it read only while the window has the focus.
 - Also notify, once, for: a send that failed for good; a sign-in that expired. Neither names a recipient or subject.
 - Click: show and focus the window, leave search and Drafts, open the thread. An open composer stays as it is. A thread that no longer exists opens the Primary tab.
 - A click that launches the app: the target is kept in `AppState` until the frontend asks for it.

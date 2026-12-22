@@ -19,8 +19,8 @@ use crate::render::{self, RemotePolicy, RenderOpts, Rendered};
 use crate::search::{SearchHit, parse_query};
 use crate::smtp::{GmailSmtp, NoSmtp, SmtpSender};
 use crate::store::{
-    Action, Applied, BodyState, MessageSummary, OpId, OutboxId, Scope, Store, ThreadCursor,
-    ThreadSummary, View,
+    Action, Applied, BodyState, InboxMessage, MessageSummary, OpId, OutboxId, Scope, Store,
+    ThreadCursor, ThreadSummary, View,
 };
 use crate::sync::incremental::{self, SyncReport};
 use crate::sync::scheduler::{
@@ -297,6 +297,17 @@ where
 
     pub fn unread_threads(&self, view: View) -> Result<u32> {
         self.lock().unread_threads(self.acct, view)
+    }
+
+    /// The headers of new mail ([`CoreEvent::NewMail`]), oldest first.
+    /// Messages that have left the Inbox are left out.
+    pub fn inbox_messages(&self, gm_msgids: &[u64]) -> Result<Vec<InboxMessage>> {
+        self.lock().inbox_messages(self.acct, gm_msgids)
+    }
+
+    /// Those of `thrids` that have an unread message in `view`.
+    pub fn unread_of(&self, view: View, thrids: &[u64]) -> Result<Vec<u64>> {
+        self.lock().unread_of(self.acct, view, thrids)
     }
 
     pub fn get_thread(&self, thrid: u64) -> Result<ThreadDetail> {
