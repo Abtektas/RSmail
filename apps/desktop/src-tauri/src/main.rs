@@ -61,7 +61,10 @@ fn main() {
                 && window.label() == "main"
             {
                 api.prevent_close();
-                let _ = window.hide();
+                tray::hide_window(window);
+            }
+            if let WindowEvent::Resized(_) | WindowEvent::Moved(_) = event {
+                tray::finish_hiding(window);
             }
         })
         .setup(|app| {
