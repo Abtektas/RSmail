@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { actionError } from './actions';
   import { api, onEvent, type DraftSummary } from './api';
   import { composer, openSaved, panelOf } from './composeStore';
   import { confirm } from './ConfirmDialog.svelte';
@@ -47,7 +48,7 @@
     // An open panel has to go too, or it would save the draft again.
     const open = panelOf(d.id);
     if (open) await open.discard();
-    else await api.discardDraft(d.id);
+    else await api.discardDraft(d.id, d.rev).catch((e) => actionError.set({ text: String(e) }));
     await load();
   }
 </script>

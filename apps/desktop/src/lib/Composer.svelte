@@ -68,8 +68,6 @@
   const jobs = new Set<Promise<void>>();
   /** Gmail has a newer version that could not be shown yet. */
   let stale = false;
-  /** The draft was sent or deleted in Gmail; from here it could go out twice. */
-  let removed = $state(false);
   let split: Promise<void> = Promise.resolve();
 
   /** Gone after the first edit of the text: by then it is simplified. */
@@ -114,8 +112,14 @@
 
   async function tellSplit(old: Id) {
     // Not known counts as still there.
-    if ((await api.getDraft(old).catch(() => undefined)) === null) removed = true;
+    if ((await api.getDraft(old).catch(() => undefined)) === null) markRemoved();
     else showToast(strings.draftSplit, null);
+  }
+
+  /** Sent or deleted in Gmail: from here it could go out twice. */
+  function markRemoved() {
+    session.markRemoved();
+    d = session.draft;
   }
 
   /** Shows what went wrong, also when another panel has taken this one's place. */
@@ -135,6 +139,7 @@
       stale = true;
       return false;
     }
+    if (fresh?.removed && session.draft.id === id) markRemoved();
     if (fresh?.rev === rev || session.draft.id !== id || session.draft.rev !== rev) return false;
     stale = !idle();
     if (stale) return false;
@@ -142,7 +147,6 @@
       // The text stays here; it is saved again only if it is edited or sent.
       session.detach();
       d = session.draft;
-      removed = true;
       error = null;
       return false;
     }
@@ -180,6 +184,7 @@
   /** Saves and lets go of the draft, for another panel to go on with it. */
   export async function release(): Promise<DraftDto> {
     await settle();
+    await split;
     if (error !== null) {
       // The other panel would not show that a file is missing.
       const e = error;
@@ -290,17 +295,17 @@
       await settle();
       if (failed()) return;
       await split;
-      if (removed) {
+      const again = session.draft.removed;
+      if (again) {
         const ok = await confirm({ title: strings.sendRemovedTitle, body: strings.sendRemovedBody, ok: strings.send });
         if (!ok) {
           busy = false;
           return;
         }
-        removed = false;
       }
       if (session.draft.id === null) await session.save();
       const id = session.draft.id as Id;
-      const out = await api.send(id, session.draft.rev);
+      const out = await api.send(id, session.draft.rev, again);
       onSent?.(out, id);
       leave();
     } catch (e) {
@@ -326,11 +331,13 @@
     busy = true;
     try {
       await settle();
-      if (session.draft.id !== null) await api.discardDraft(session.draft.id);
+      if (session.draft.id !== null) await api.discardDraft(session.draft.id, session.draft.rev);
       leave();
     } catch (e) {
       fail(String(e));
       busy = false;
+      // Refused because Gmail has a newer version? Show that one.
+      if (await reload()) showToast(strings.draftNotDiscarded, null);
     }
   }
 
@@ -446,7 +453,7 @@
     {/if}
   </div>
 
-  {#if removed}
+  {#if d.removed}
     <p class="notice">{strings.draftRemoved}</p>
   {/if}
   {#if simplifies}

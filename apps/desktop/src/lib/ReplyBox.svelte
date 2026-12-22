@@ -4,7 +4,7 @@
 
   /**
    * Reply ↔ reply all ↔ forward: the new prefill (`pre`), keeping the draft id,
-   * the typed text and the files the user attached. `oldQuote` and
+   * the typed text, the sender and the files the user attached. `oldQuote` and
    * `oldPrefill` are what the previous mode brought in.
    */
   export function switchDraft(
@@ -18,7 +18,15 @@
     const { quote } = splitQuote(pre.html);
     const own = latest.attachments.filter((a) => !oldPrefill.some((p) => p.blob === a.blob));
     return {
-      draft: { ...pre, id: latest.id, rev: latest.rev, html: typed + quote, attachments: [...own, ...pre.attachments] },
+      draft: {
+        ...pre,
+        id: latest.id,
+        rev: latest.rev,
+        from: latest.from,
+        removed: latest.removed,
+        html: typed + quote,
+        attachments: [...own, ...pre.attachments],
+      },
       quote,
     };
   }

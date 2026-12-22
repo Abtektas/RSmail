@@ -1,12 +1,14 @@
 //! Local drafts. The UI autosaves them; `draft_sync` keeps what Gmail has.
 
 use super::Store;
+use crate::compose::mime::ComposeError;
 use crate::compose::{AttachmentRef, Draft, DraftId, DraftKind, SavedDraft};
 use crate::{AccountId, CoreError, Result};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 const COLS: &str = "id, kind, to_json, cc_json, bcc_json, subject, html, text, in_reply_to,
-                    \"references\", forward_of, attachments_json, updated_at, rev, from_addr";
+                    \"references\", forward_of, attachments_json, updated_at, rev, from_addr,
+                    removed";
 
 fn bad(e: serde_json::Error) -> CoreError {
     CoreError::Parse(format!("draft: {e}"))
@@ -40,6 +42,7 @@ fn to_draft(r: &Row<'_>) -> rusqlite::Result<RawDraft> {
         updated_at: r.get(12)?,
         rev: r.get(13)?,
         from: r.get(14)?,
+        removed: r.get(15)?,
     };
     Ok((draft, [r.get(2)?, r.get(3)?, r.get(4)?], r.get(11)?))
 }
@@ -68,12 +71,14 @@ fn encoded_size(d: &Draft) -> u64 {
     files + d.html.len() as u64
 }
 
-/// Whether two drafts hold the same mail (IDs, times and revisions aside).
+/// Whether two drafts hold the same mail (IDs, times, revisions and the
+/// `removed` mark aside).
 fn same_content(a: &Draft, b: &Draft) -> bool {
     let bare = |d: &Draft| Draft {
         id: None,
         updated_at: 0,
         rev: 0,
+        removed: false,
         ..d.clone()
     };
     bare(a) == bare(b)
@@ -95,8 +100,9 @@ pub(super) fn insert(tx: &Connection, acct: AccountId, d: &Draft) -> Result<Draf
         params![LAST_ID_KEY, id.0.to_string()],
     )?;
     tx.execute(
-        "INSERT INTO drafts(id, account_id, updated_at, created_at) VALUES (?1, ?2, ?3, ?3)",
-        params![id.0, acct, d.updated_at],
+        "INSERT INTO drafts(id, account_id, updated_at, created_at, removed)
+         VALUES (?1, ?2, ?3, ?3, ?4)",
+        params![id.0, acct, d.updated_at, d.removed],
     )?;
     write_content(tx, id, d)?;
     Ok(id)
@@ -152,6 +158,8 @@ impl Store {
             Some(id) => read(&tx, acct, id)?,
             None => None,
         };
+        // Its row went when the draft was sent or deleted.
+        let removed = d.id.is_some() && current.is_none();
         let saved = match current {
             Some(cur) if same_content(&cur, d) => SavedDraft {
                 id: cur.id.expect("read by id"),
@@ -164,7 +172,13 @@ impl Store {
                         tx.execute("UPDATE drafts SET rev = rev + 1 WHERE id = ?1", [id.0])?;
                         id
                     }
-                    None => insert(&tx, acct, d)?,
+                    None => {
+                        let d = Draft {
+                            removed: d.removed || removed,
+                            ..d.clone()
+                        };
+                        insert(&tx, acct, &d)?
+                    }
                 };
                 let after = (encoded_size(d) <= UPLOAD_ON_CLOSE_BYTES)
                     .then_some(d.updated_at + UPLOAD_DELAY_SECS);
@@ -199,9 +213,13 @@ impl Store {
         rows.map(|r| finish(r?)).collect()
     }
 
-    /// Deletes a draft. Its Gmail copy, if any, is due for Trash.
-    pub fn delete_draft(&mut self, acct: AccountId, id: DraftId) -> Result<()> {
+    /// Deletes a draft. Its Gmail copy, if any, is due for Trash. `rev` is
+    /// the revision the user saw: a newer one is not deleted.
+    pub fn delete_draft(&mut self, acct: AccountId, id: DraftId, rev: i64) -> Result<()> {
         let tx = super::write_tx(&mut self.conn)?;
+        if read(&tx, acct, id)?.is_some_and(|d| d.rev != rev) {
+            return Err(ComposeError::Changed.into());
+        }
         super::draft_sync::trash_copies(&tx, acct, id)?;
         tx.execute(
             "DELETE FROM drafts WHERE id = ?1 AND account_id = ?2",

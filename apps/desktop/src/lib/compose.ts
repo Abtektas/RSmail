@@ -23,6 +23,7 @@ export function emptyDraft(): DraftDto {
     updatedAt: 0,
     rev: 0,
     from: null,
+    removed: false,
   };
 }
 
@@ -140,7 +141,12 @@ export class DraftSession {
 
   /** The saved draft is gone (sent or deleted in Gmail): the next save makes a new one. */
   detach() {
-    this.draft = { ...this.draft, id: null, rev: 0 };
+    this.draft = { ...this.draft, id: null, rev: 0, removed: true };
+  }
+
+  /** Gmail's copy was sent or deleted; the draft itself is still saved here. */
+  markRemoved() {
+    this.draft = { ...this.draft, removed: true };
   }
 
   /** Stops the timer and saves pending changes, also those made while it saves. */

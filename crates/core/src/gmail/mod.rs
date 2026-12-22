@@ -136,3 +136,11 @@ pub trait Idle {
         max: std::time::Duration,
     ) -> impl Future<Output = Result<IdleOutcome>> + Send;
 }
+
+/// Whether `id` can go into a search command as it is.
+pub(crate) fn check_message_id(id: &str) -> crate::Result<()> {
+    if !id.is_ascii() || id.contains(['\r', '\n', '"', '\\']) {
+        return Err(crate::CoreError::Imap("bad Message-ID".into()));
+    }
+    Ok(())
+}

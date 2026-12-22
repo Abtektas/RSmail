@@ -51,7 +51,7 @@ export function showSendToast(outboxId: Id, draftId: Id) {
 /** Queues a saved draft and shows the send toast. */
 export async function sendDraft(draftId: Id, rev: number): Promise<void> {
   try {
-    showSendToast(await api.send(draftId, rev), draftId);
+    showSendToast(await api.send(draftId, rev, false), draftId);
   } catch (e) {
     actionError.set({ text: String(e) });
   }

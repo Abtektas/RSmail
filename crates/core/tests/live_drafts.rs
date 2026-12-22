@@ -403,7 +403,9 @@ async fn probe_6_engine() {
             .unwrap();
     }
     assert_ne!(copies[0], copies[1]);
-    store.delete_draft(acct, draft.id.unwrap()).unwrap();
+    let id = draft.id.unwrap();
+    let rev = store.get_draft(acct, id).unwrap().unwrap().rev;
+    store.delete_draft(acct, id, rev).unwrap();
     drafts::empty_trash_list(&mut imap, &mut store, acct, later)
         .await
         .unwrap();

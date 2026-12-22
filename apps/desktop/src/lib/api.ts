@@ -148,6 +148,8 @@ export interface DraftDto {
   rev: number;
   /** Sender, if it is not the account address. */
   from: string | null;
+  /** Sent or deleted in Gmail: it may have gone out already. */
+  removed: boolean;
 }
 
 export interface DraftSummary {
@@ -158,6 +160,7 @@ export interface DraftSummary {
   preview: string;
   attachments: number;
   updatedAt: number;
+  rev: number;
   /** Gmail has the latest content. */
   synced: boolean;
   /** Why Gmail refused it. */
@@ -207,14 +210,16 @@ export const api = {
   draftOfMessage: (msgid: Id) => invoke<DraftDto | null>('draft_of_message', { msgid }),
   /** Stores a pasted image. The bytes travel as they are, not as JSON. */
   addInlineImage: (bytes: Uint8Array) => invoke<AttachmentRef>('add_inline_image', bytes),
-  discardDraft: (id: Id) => invoke<void>('discard_draft', { id }),
+  /** Refused if Gmail's version replaced revision `rev`. */
+  discardDraft: (id: Id, rev: number) => invoke<void>('discard_draft', { id, rev }),
   newReply: (msgid: Id, all: boolean) =>
     invoke<DraftDto>('new_reply', { msgid, all, tzOffset: tzOffset() }),
   newForward: (msgid: Id) => invoke<DraftDto>('new_forward', { msgid, tzOffset: tzOffset() }),
   attachFiles: (paths: string[]) => invoke<AttachmentRef[]>('attach_files', { paths }),
   pickAttachments: () => invoke<AttachmentRef[]>('pick_attachments'),
   /** Queues revision `rev` of the draft; returns the outbox id for `cancelSend`. */
-  send: (draftId: Id, rev: number) => invoke<Id>('send', { draftId, rev }),
+  /** `again`: the user confirmed sending a draft that was sent or deleted in Gmail. */
+  send: (draftId: Id, rev: number, again: boolean) => invoke<Id>('send', { draftId, rev, again }),
   cancelSend: (outboxId: Id) => invoke<boolean>('cancel_send', { outboxId }),
   addressSuggestions: (prefix: string) => invoke<string[]>('address_suggestions', { prefix }),
   /** Files dropped on the window, as paths (the bytes stay on disk). */

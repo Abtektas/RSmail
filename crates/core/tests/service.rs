@@ -505,7 +505,7 @@ async fn send_goes_out_on_next_pass_after_window() {
     let svc = service(&dir, &fake).with_smtp(Arc::new(smtp.clone()));
     let id = svc.save_draft(hello()).unwrap().id;
     let t0 = now();
-    svc.send(id, 1).unwrap();
+    svc.send(id, 1, false).unwrap();
     assert!(svc.list_drafts().unwrap().is_empty(), "hidden while queued");
     assert_eq!(svc.send_due(t0 + 5).await.unwrap(), 0);
     assert!(smtp.sent().is_empty());
@@ -524,7 +524,7 @@ async fn cancel_send_brings_draft_back() {
     let smtp = FakeSmtp::new();
     let svc = service(&dir, &fake).with_smtp(Arc::new(smtp.clone()));
     let id = svc.save_draft(hello()).unwrap().id;
-    let out = svc.send(id, 1).unwrap();
+    let out = svc.send(id, 1, false).unwrap();
     assert!(svc.cancel_send(out).unwrap());
     assert_eq!(svc.send_due(now() + 60).await.unwrap(), 0);
     assert!(smtp.sent().is_empty());
@@ -536,7 +536,7 @@ async fn send_rejects_bad_draft_before_queueing() {
     let dir = tempfile::tempdir().unwrap();
     let svc = service(&dir, &mailbox());
     let id = svc.save_draft(Draft::default()).unwrap().id;
-    assert!(matches!(svc.send(id, 1), Err(CoreError::Compose(_))));
+    assert!(matches!(svc.send(id, 1, false), Err(CoreError::Compose(_))));
     assert_eq!(svc.list_drafts().unwrap().len(), 1);
 }
 
@@ -669,7 +669,7 @@ async fn sent_mail_uses_the_name_of_earlier_sent_mail() {
     let svc = service(&dir, &fake).with_smtp(Arc::new(smtp.clone()));
     let from = async |t: i64| {
         let id = svc.save_draft(hello()).unwrap().id;
-        svc.send(id, 1).unwrap();
+        svc.send(id, 1, false).unwrap();
         assert_eq!(svc.send_due(t).await.unwrap(), 1);
         let sent = smtp.sent().pop().unwrap();
         assert_eq!(sent.from, "user@example.com", "envelope stays bare");
@@ -744,7 +744,7 @@ async fn forward_keeps_cid_images() {
 
     d.to = vec!["bob@example.com".into()];
     let id = svc.save_draft(d).unwrap().id;
-    svc.send(id, 1).unwrap();
+    svc.send(id, 1, false).unwrap();
     assert_eq!(svc.send_due(now() + 60).await.unwrap(), 1);
     let out = rsmail_core::mime::parse(&smtp.sent()[0].raw);
     assert!(out.html.unwrap().contains("cid:logo%2B1@x"));

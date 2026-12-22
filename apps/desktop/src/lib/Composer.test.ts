@@ -77,7 +77,7 @@ test('send_saves_then_queues', async () => {
   await fireEvent.click(screen.getByRole('button', { name: strings.send }));
   await flush();
   expect(api.saveDraft).toHaveBeenCalled();
-  expect(send).toHaveBeenCalledWith('7', 0);
+  expect(send).toHaveBeenCalledWith('7', 0, false);
   expect(onSent).toHaveBeenCalledWith('42', '7');
   expect(onClose).toHaveBeenCalled();
 });
@@ -100,7 +100,7 @@ test('discard_asks_confirm', async () => {
   await flush();
   await fireEvent.click(screen.getByText(strings.discard));
   await flush();
-  expect(discard).toHaveBeenCalledWith('9');
+  expect(discard).toHaveBeenCalledWith('9', 0);
   expect(onClose).toHaveBeenCalled();
 });
 
@@ -277,7 +277,7 @@ test('send_of_a_changed_draft_shows_the_new_version', async () => {
   await flush();
   await fireEvent.click(screen.getByRole('button', { name: strings.send }));
   await flush();
-  expect(send).toHaveBeenCalledWith('9', 3);
+  expect(send).toHaveBeenCalledWith('9', 3, false);
   expect(onreload).toHaveBeenCalledWith(fresh, null);
 });
 
@@ -310,7 +310,7 @@ test('draft_deleted_in_gmail_stays_in_the_panel', async () => {
   await fireEvent.click(screen.getAllByRole('button', { name: strings.send }).at(-1)!);
   await flush();
   expect(api.saveDraft).toHaveBeenCalledWith(expect.objectContaining({ id: null, rev: 0, html: '<p>one</p>' }));
-  expect(send).toHaveBeenCalledWith('7', 0);
+  expect(send).toHaveBeenCalledWith('7', 0, true);
 });
 
 const paste = (el: Element, files: File[], data: Record<string, string> = {}) =>
@@ -460,4 +460,62 @@ test('release_reports_a_file_that_failed', async () => {
   await fireEvent.click(screen.getByRole('button', { name: strings.attach }));
   await expect(component.release()).rejects.toBe('gone');
   await expect(component.release()).resolves.toMatchObject({ id: '9' });
+});
+
+test('edits_to_a_draft_sent_from_the_phone_ask_before_sending', async () => {
+  // Not uploaded yet when it was sent there: the row stays, at the same revision.
+  vi.spyOn(api, 'getDraft').mockResolvedValue(saved({ removed: true }));
+  const send = vi.spyOn(api, 'send').mockResolvedValue('1');
+  render(Composer, { draft: saved(), onClose: vi.fn(), onreload: vi.fn() });
+  render(ConfirmDialog);
+  await flush();
+  await emit('drafts-changed');
+  expect(screen.getByText(strings.draftRemoved)).toBeTruthy();
+  await fireEvent.click(screen.getByRole('button', { name: strings.send }));
+  await flush();
+  expect(send).not.toHaveBeenCalled();
+  await fireEvent.click(screen.getAllByRole('button', { name: strings.send }).at(-1)!);
+  await flush();
+  expect(send).toHaveBeenCalledWith('9', 3, true);
+});
+
+test('removed_draft_opened_later_still_asks', async () => {
+  const send = vi.spyOn(api, 'send').mockResolvedValue('1');
+  render(ConfirmDialog);
+  render(Composer, { draft: saved({ removed: true }), onClose: vi.fn() });
+  await flush();
+  await fireEvent.click(screen.getByRole('button', { name: strings.send }));
+  await flush();
+  expect(screen.getByText(strings.sendRemovedTitle)).toBeTruthy();
+  expect(send).not.toHaveBeenCalled();
+});
+
+test('send_refused_as_removed_shows_the_notice', async () => {
+  // Sent from the phone just before the click: the core knows first.
+  vi.spyOn(api, 'send').mockRejectedValue('sent in Gmail');
+  vi.spyOn(api, 'getDraft').mockResolvedValue(saved({ removed: true }));
+  render(Composer, { draft: saved(), onClose: vi.fn(), onreload: vi.fn() });
+  await flush();
+  await fireEvent.click(screen.getByRole('button', { name: strings.send }));
+  await flush();
+  expect(screen.getByText(strings.draftRemoved)).toBeTruthy();
+});
+
+test('discard_does_not_take_a_newer_gmail_version', async () => {
+  const fresh = saved({ rev: 4, html: '<p>phone</p>' });
+  vi.spyOn(api, 'getDraft').mockResolvedValue(fresh);
+  const discard = vi.spyOn(api, 'discardDraft').mockRejectedValue('changed in Gmail');
+  const onreload = vi.fn();
+  const onClose = vi.fn();
+  render(ConfirmDialog);
+  render(Composer, { draft: saved(), onClose, onreload });
+  await flush();
+  await fireEvent.click(screen.getByRole('button', { name: strings.discardDraft }));
+  await flush();
+  await fireEvent.click(screen.getByText(strings.discard));
+  await flush();
+  // The core compares it: only the version on screen may go.
+  expect(discard).toHaveBeenCalledWith('9', 3);
+  expect(onreload).toHaveBeenCalledWith(fresh, null);
+  expect(onClose).not.toHaveBeenCalled();
 });

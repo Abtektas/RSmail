@@ -24,6 +24,7 @@ const row = (id: string, subject: string, updatedAt: number): DraftSummary => ({
   preview: `about ${subject}`,
   attachments: 0,
   updatedAt,
+  rev: 1,
   synced: true,
   syncError: null,
 });
@@ -54,7 +55,7 @@ test('drafts_view_lists_and_reopens', async () => {
   expect(screen.getByText(strings.discardTitle)).toBeTruthy();
   await fireEvent.click(screen.getByText(strings.discard));
   await flush();
-  expect(discard).toHaveBeenCalledWith('2');
+  expect(discard).toHaveBeenCalledWith('2', 1);
 });
 
 test('drafts_view_shows_what_gmail_lacks', async () => {

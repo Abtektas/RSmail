@@ -409,9 +409,9 @@ pub fn add_inline_image(
 }
 
 #[tauri::command]
-pub fn discard_draft(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+pub fn discard_draft(state: State<'_, AppState>, id: String, rev: i64) -> CmdResult<()> {
     svc(&state)?
-        .discard_draft(dto::parse_draft_id(&id)?)
+        .discard_draft(dto::parse_draft_id(&id)?, rev)
         .map_err(err)
 }
 
@@ -487,11 +487,18 @@ pub async fn pick_attachments(
 }
 
 /// Queues the draft; it goes out after the undo window. `rev` is the
-/// revision the window shows. Returns the outbox id for `cancel_send`.
+/// revision the window shows; `again` says the user confirmed sending a
+/// draft that was sent or deleted in Gmail. Returns the outbox id for
+/// `cancel_send`.
 #[tauri::command]
-pub fn send(state: State<'_, AppState>, draft_id: String, rev: i64) -> CmdResult<String> {
+pub fn send(
+    state: State<'_, AppState>,
+    draft_id: String,
+    rev: i64,
+    again: bool,
+) -> CmdResult<String> {
     let out = svc(&state)?
-        .send(dto::parse_draft_id(&draft_id)?, rev)
+        .send(dto::parse_draft_id(&draft_id)?, rev, again)
         .map_err(err)?;
     Ok(out.0.to_string())
 }

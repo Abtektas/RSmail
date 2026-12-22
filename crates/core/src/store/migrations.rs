@@ -5,9 +5,13 @@ use rusqlite::Connection;
 use std::path::Path;
 
 /// Migration `i` takes the schema from version `i` to `i + 1`.
-const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8];
+const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9];
 
 pub const LATEST: i64 = MIGRATIONS.len() as i64;
+
+/// Set when Gmail's copy of a draft was sent or deleted there while the
+/// draft had edits Gmail did not: sending it could send the mail twice.
+const V9: &str = "ALTER TABLE drafts ADD COLUMN removed INTEGER NOT NULL DEFAULT 0;";
 
 /// Draft sync with Gmail. `rev` counts content changes and `synced_rev` is
 /// the last one Gmail has, so drafts from before start as not synced.
@@ -365,6 +369,11 @@ mod tests {
             upgraded(&[V1, V2, V3, V4, V5, V6, V7], 7),
             fresh,
             "main at 7"
+        );
+        assert_eq!(
+            upgraded(&[V1, V2, V3, V4, V5, V6, V7, V8], 8),
+            fresh,
+            "main at 8"
         );
         assert_eq!(upgraded(&[V1, V2, V3, V6], 4), fresh, "early compose");
         assert_eq!(

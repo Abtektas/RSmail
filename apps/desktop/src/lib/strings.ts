@@ -101,6 +101,7 @@ export const strings = {
   gmailRefused: (reason: string) => `Not in Gmail: ${reason}`,
   draftSplit: 'This draft was also changed in Gmail. Both versions are in Drafts.',
   draftReloaded: 'This draft was changed in Gmail. Check it, then send it.',
+  draftNotDiscarded: 'This draft was changed in Gmail, so it was not discarded.',
   draftRemoved: 'This draft was sent or deleted in Gmail. The text is kept here until you close it.',
   sendRemovedTitle: 'Send this again?',
   sendRemovedBody: 'This draft was sent or deleted in Gmail. If it was sent, it will go out twice.',

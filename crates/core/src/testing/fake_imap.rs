@@ -694,6 +694,7 @@ impl ImapOps for FakeImap {
     }
 
     async fn search_message_id(&mut self, id: &str) -> Result<Vec<u32>> {
+        crate::gmail::check_message_id(id)?;
         let name = self.selected()?;
         let mut s = self.lock();
         s.tick()?;

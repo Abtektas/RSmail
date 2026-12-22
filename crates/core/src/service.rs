@@ -727,9 +727,10 @@ where
         self.lock().list_drafts(self.acct)
     }
 
-    /// Deletes a draft; its Gmail copy goes to Trash.
-    pub fn discard_draft(&self, id: DraftId) -> Result<()> {
-        self.lock().delete_draft(self.acct, id)?;
+    /// Deletes a draft; its Gmail copy goes to Trash. `rev` is the revision
+    /// the user saw: a newer one from Gmail is not deleted.
+    pub fn discard_draft(&self, id: DraftId, rev: i64) -> Result<()> {
+        self.lock().delete_draft(self.acct, id, rev)?;
         self.draft_saved.notify_one();
         Ok(())
     }
@@ -836,19 +837,27 @@ where
     /// A draft that cannot be sent (no recipient, bad address, too large)
     /// fails here, before anything is queued, as does one already queued.
     /// `rev` is the revision the user saw: if Gmail's version replaced it,
-    /// nothing is queued.
-    pub fn send(&self, id: DraftId, rev: i64) -> Result<OutboxId> {
+    /// nothing is queued. `again` says the user knows that the draft was sent
+    /// or deleted in Gmail and wants to send it all the same.
+    pub fn send(&self, id: DraftId, rev: i64, again: bool) -> Result<OutboxId> {
         let draft = self.get_draft(id)?.ok_or(CoreError::NotFound)?;
         if draft.rev != rev {
             return Err(ComposeError::Changed.into());
+        }
+        if draft.removed && !again {
+            return Err(ComposeError::Removed.into());
         }
         let now = unix_now();
         let from = self.lock().sender_address(self.acct, &self.email)?;
         let built = build(&draft, &from, &self.blobs, now)?;
         let raw = self.blobs.put(&built.raw)?;
-        let out =
-            self.lock()
-                .enqueue_send(self.acct, id, rev, &built, &raw, now + UNDO_SEND_SECS)?;
+        let out = {
+            let mut store = self.lock();
+            if again {
+                store.allow_send(self.acct, id)?;
+            }
+            store.enqueue_send(self.acct, id, rev, &built, &raw, now + UNDO_SEND_SECS)?
+        };
         // The worker sets its timer for the end of the window.
         self.ops_queued.notify_one();
         self.bus.emit(CoreEvent::OutboxChanged);

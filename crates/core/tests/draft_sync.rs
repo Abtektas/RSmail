@@ -73,6 +73,11 @@ impl Env {
         assert_eq!(self.save(&d), id);
     }
 
+    fn discard(&mut self, id: DraftId) {
+        let rev = self.get(id).unwrap().rev;
+        self.f.store.delete_draft(self.f.acct, id, rev).unwrap();
+    }
+
     /// The draft steps of one sync pass.
     async fn try_sync(&mut self) -> rsmail_core::Result<()> {
         let (imap, st, acct) = (&mut self.imap, &mut self.f.store, self.f.acct);
@@ -272,7 +277,7 @@ async fn discard_during_a_cut_off_upload_leaves_nothing_in_drafts() {
     let id = e.save(&text("s", "one"));
     e.imap.lose_append_answer();
     assert!(e.try_sync().await.is_err());
-    e.f.store.delete_draft(e.f.acct, id).unwrap();
+    e.discard(id);
     e.sync().await;
     assert!(e.imap.drafts().is_empty());
     assert_eq!(e.imap.msgids_in(SpecialUse::Trash).len(), 1);
@@ -402,6 +407,59 @@ async fn draft_deleted_in_gmail_goes_here_unless_edited() {
     assert!(e.get(clean).is_none());
     assert_eq!(e.bodies(), ["<p>two</p>"]);
     assert_eq!(e.remote_bodies(), ["<p>two</p>"], "uploaded as a new draft");
+
+    // It may have been sent there, so it does not go out unasked: not now,
+    // and not after another edit.
+    assert!(e.get(dirty).unwrap().removed);
+    e.edit(dirty, "three");
+    e.sync().await;
+    let d = e.get(dirty).unwrap();
+    assert!(d.removed);
+    let built = build(&d, ME, &e.blobs, 0).unwrap();
+    let raw = e.blobs.put(&built.raw).unwrap();
+    let (st, acct) = (&mut e.f.store, e.f.acct);
+    let refused = st.enqueue_send(acct, dirty, d.rev, &built, &raw, 0);
+    assert!(matches!(
+        refused,
+        Err(CoreError::Compose(ComposeError::Removed))
+    ));
+    st.allow_send(acct, dirty).unwrap();
+    st.enqueue_send(acct, dirty, d.rev, &built, &raw, 0)
+        .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn text_of_a_draft_that_is_gone_is_saved_with_the_warning() {
+    let mut e = env().await;
+    let id = e.save(&text("s", "one"));
+    e.sync().await;
+    let open = e.get(id).unwrap(); // in a panel
+    for (msgid, _) in e.imap.drafts() {
+        e.imap.remove_draft(msgid);
+    }
+    e.sync().await;
+    assert!(e.get(id).is_none());
+    let saved = e.save(&Draft {
+        html: "<p>typed on</p>".into(),
+        ..open
+    });
+    assert_ne!(saved, id);
+    assert!(e.get(saved).unwrap().removed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_the_revision_on_screen_can_be_discarded() {
+    let mut e = env().await;
+    let id = e.save(&text("s", "one"));
+    e.edit(id, "two");
+    let st = &mut e.f.store;
+    assert!(matches!(
+        st.delete_draft(e.f.acct, id, 1),
+        Err(CoreError::Compose(ComposeError::Changed))
+    ));
+    assert!(e.get(id).is_some());
+    e.discard(id);
+    assert!(e.get(id).is_none());
 }
 
 #[tokio::test(start_paused = true)]
@@ -635,7 +693,7 @@ async fn discarded_draft_that_gmail_saved_again_stays_gone() {
     let raw = e.raw(&with_image(&e, WEB));
     let msgid = e.imap.drafts()[0].0;
     e.imap.edit_draft(msgid, &raw);
-    e.f.store.delete_draft(e.f.acct, id).unwrap();
+    e.discard(id);
     e.sync().await;
     assert!(e.imap.drafts().is_empty());
     assert!(e.bodies().is_empty());
@@ -650,7 +708,7 @@ async fn copy_saved_again_during_a_pass_stays_gone() {
     let raw = e.raw(&with_image(&e, WEB));
     let msgid = e.imap.drafts()[0].0;
     e.imap.edit_draft(msgid, &raw);
-    e.f.store.delete_draft(e.f.acct, id).unwrap();
+    e.discard(id);
     let (imap, st, acct) = (&mut e.imap, &mut e.f.store, e.f.acct);
     drafts::empty_trash_list(imap, st, acct, LATER - 60)
         .await
@@ -670,7 +728,7 @@ async fn discarded_draft_that_was_edited_in_gmail_comes_back() {
     let raw = e.raw(&text("s", "one and more"));
     let msgid = e.imap.drafts()[0].0;
     e.imap.edit_draft(msgid, &raw);
-    e.f.store.delete_draft(e.f.acct, id).unwrap();
+    e.discard(id);
     e.sync().await;
     assert_eq!(
         e.bodies(),
@@ -684,7 +742,7 @@ async fn discard_moves_the_gmail_copy_to_trash() {
     let mut e = env().await;
     let id = e.save(&text("s", "one"));
     e.sync().await;
-    e.f.store.delete_draft(e.f.acct, id).unwrap();
+    e.discard(id);
     e.imap.fail_command("MOVE", CoreError::Throttled);
     e.sync().await;
     assert_eq!(e.imap.drafts().len(), 1);
@@ -704,7 +762,7 @@ async fn message_that_is_no_draft_any_more_is_not_removed() {
     let id = e.save(&text("s", "one"));
     e.sync().await;
     let uid = e.imap.drafts().len() as u32;
-    e.f.store.delete_draft(e.f.acct, id).unwrap();
+    e.discard(id);
     // Sent from the phone: same message, no `\Draft`.
     e.imap.set_labels(uid, &["\\Sent"]);
     e.sync().await;
@@ -791,6 +849,20 @@ async fn draft_from_another_own_address_keeps_it() {
         ..copy.clone()
     };
     assert_ne!(digest(&own), digest(&copy));
+}
+
+/// The upload is looked up by its Message-ID, and IMAP takes only ASCII there.
+#[tokio::test(start_paused = true)]
+async fn draft_from_a_non_ascii_domain_does_not_stop_the_sync() {
+    let mut e = env().await;
+    for from in ["Ben <ben@şirket.com.tr>", "Ben <ben@a\"b.example>"] {
+        let id = e.save(&Draft {
+            from: Some(from.into()),
+            ..text("s", "one")
+        });
+        e.sync().await;
+        assert!(e.f.store.draft_sync(e.f.acct, id).unwrap().synced, "{from}");
+    }
 }
 
 #[tokio::test(start_paused = true)]

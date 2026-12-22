@@ -25,8 +25,10 @@ pub enum ComposeError {
     MissingAttachment(String),
     #[error("this mail is already being sent")]
     AlreadyQueued,
-    #[error("this draft was changed in Gmail; check it, then send it")]
+    #[error("this draft was changed in Gmail; check the new version first")]
     Changed,
+    #[error("this draft was sent or deleted in Gmail; it may have gone out already")]
+    Removed,
 }
 
 /// A message ready for SMTP.
@@ -103,7 +105,16 @@ fn message<'a>(
 ) -> Result<(MessageBuilder<'a>, String)> {
     let from = draft.from.as_deref().unwrap_or(from);
     let from = parse_address(from).ok_or_else(|| ComposeError::BadAddress(from.to_owned()))?;
-    let domain = from.1.rsplit_once('@').map_or("localhost", |(_, d)| d);
+    // The ID is searched for over IMAP, which takes plain ASCII only.
+    let domain = from
+        .1
+        .rsplit_once('@')
+        .map(|(_, d)| d)
+        .filter(|d| {
+            d.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+        })
+        .unwrap_or("localhost");
     let id = format!("{}@{domain}", random_hex());
     let text = if draft.text.trim().is_empty() {
         html_to_text(&draft.html, 78).map_err(|e| CoreError::Parse(format!("html to text: {e}")))?
