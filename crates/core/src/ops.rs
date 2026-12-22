@@ -52,6 +52,7 @@ pub async fn drain(
             Err((id, reason)) => {
                 if store.start_op(id)? {
                     store.fail_op_row(id, &reason)?;
+                    tracing::warn!(op = id, "action not readable");
                     report.failed += 1;
                 }
                 continue;
@@ -69,6 +70,7 @@ pub async fn drain(
                 Class::Permanent => {
                     let mut threads = store.revert_messages(acct, &op.messages)?;
                     store.fail_op_row(op.id, &e.to_string())?;
+                    log_failure(&op, &e.class());
                     if op.kind == OpKind::DeleteForever {
                         // Its rows are gone locally and cannot be reverted:
                         // fetch what Gmail still has back in.
@@ -136,8 +138,15 @@ fn classify(e: &CoreError) -> Class {
 }
 
 fn requeue(store: &mut Store, op: &Op, e: &CoreError, now: i64) -> Result<()> {
-    let delay = 1i64 << (op.attempts + 1).min(9);
-    store.retry_op(op.id, &e.to_string(), now + delay.min(BACKOFF_MAX_SECS))
+    let delay = (1i64 << (op.attempts + 1).min(9)).min(BACKOFF_MAX_SECS);
+    tracing::warn!(
+        op = op.id,
+        kind = kind_name(op.kind),
+        class = e.class(),
+        retry_in_s = delay,
+        "action failed for now"
+    );
+    store.retry_op(op.id, &e.to_string(), now + delay)
 }
 
 /// Reads the flags and labels of an ended op's messages back from Gmail.
@@ -213,10 +222,16 @@ fn settle(
     }
     let threads = store.revert_messages(acct, &out.missing)?;
     store.fail_op_row(op.id, "message not found in Gmail")?;
+    log_failure(op, "not_found");
     report.failed += 1;
     report.threads.extend(&threads);
     announce_failure(store, acct, bus, op, &threads);
     Ok(())
+}
+
+fn log_failure(op: &Op, class: &str) {
+    let kind = kind_name(op.kind);
+    tracing::warn!(op = op.id, kind, class, "action failed for good");
 }
 
 fn announce_failure(store: &Store, acct: AccountId, bus: &EventBus, op: &Op, threads: &[u64]) {

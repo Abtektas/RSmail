@@ -135,8 +135,12 @@ pub(crate) async fn categorise_new(
         let (Some(&(lo, _)), Some(&(hi, _))) = (left.first(), left.last()) else {
             break;
         };
-        let Ok(uids) = imap.search_raw_in(lo..=hi, &format!("category:{c}")).await else {
-            break;
+        let uids = match imap.search_raw_in(lo..=hi, &format!("category:{c}")).await {
+            Ok(uids) => uids,
+            Err(e) => {
+                tracing::warn!(class = e.class(), "category search failed");
+                break;
+            }
         };
         let (hits, rest): (Vec<_>, Vec<_>) =
             left.into_iter().partition(|(uid, _)| uids.contains(uid));

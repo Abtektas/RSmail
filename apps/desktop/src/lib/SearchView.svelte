@@ -7,12 +7,13 @@
   import { isNavKey, nextIndex } from './listNav';
   import { run, type SearchState } from './searchFlow';
   import { strings } from './strings';
+  import { today } from './today';
 
   let { query, active, onopen }: { query: string; active: boolean; onopen: (h: Hit) => void } = $props();
 
   let result = $state<SearchState | null>(null);
   let selected = $state(-1);
-  const now = new Date();
+  const now = $derived(new Date($today));
 
   $effect(() => {
     const q = query;

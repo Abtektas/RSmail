@@ -127,3 +127,21 @@ test('discard_goes_to_the_panel_that_was_open_at_the_click', async () => {
   expect(seen.discard).toHaveBeenCalled();
   expect(fresh.discard).not.toHaveBeenCalled();
 });
+
+test('dates_follow_the_day_when_the_window_comes_back', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-22T23:59:00'));
+  const at = new Date('2026-12-22T21:05:00').getTime() / 1000;
+  const list = vi.spyOn(api, 'listDrafts').mockResolvedValue([row('1', 'mine', at)]);
+  render(DraftsView);
+  await flush();
+  expect(screen.getByText('21:05')).toBeTruthy();
+
+  vi.setSystemTime(new Date('2026-12-23T08:00:00'));
+  document.dispatchEvent(new Event('visibilitychange'));
+  await flush();
+  expect(screen.getByText('Yesterday')).toBeTruthy();
+  // Only the date changed: nothing was read again.
+  expect(list).toHaveBeenCalledTimes(1);
+  vi.useRealTimers();
+});
