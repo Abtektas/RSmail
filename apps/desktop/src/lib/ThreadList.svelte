@@ -9,6 +9,7 @@
   import { formatListDate, senderName } from './format';
   import { isInboxView, isNavKey, nextAfterRemoval, nextIndex, removesRow, reselect } from './listNav';
   import { strings } from './strings';
+  import { today } from './today';
 
   const PAGE = 100;
   const ROW = 44;
@@ -36,7 +37,7 @@
   let loading = false;
   let selected = $state(-1);
   let scroller = $state<HTMLDivElement | null>(null);
-  let now = $state(new Date());
+  const now = $derived(new Date($today));
   let generation = 0;
 
   const virtualizer = createVirtualizer<HTMLDivElement, HTMLDivElement>({
@@ -98,7 +99,6 @@
       if (gen !== generation) return;
       rows = fresh;
       done = fresh.length < n;
-      now = new Date();
       selected = reselect(fresh, keep, selected);
     });
   }

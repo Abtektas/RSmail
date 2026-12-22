@@ -13,6 +13,7 @@ pub mod ops;
 pub mod outbox;
 pub mod remote;
 pub mod render;
+pub mod repair;
 pub mod search;
 pub mod service;
 pub mod smtp;
