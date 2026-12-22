@@ -2,7 +2,7 @@
 
 use rsmail_core::events::CoreEvent;
 use rsmail_core::service::{MailService, default_data_dir};
-use rsmail_core::store::{Category, Flags, View};
+use rsmail_core::store::{Category, Flags, Sender, View};
 use rsmail_core::{AuthError, CoreError, Result};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -123,7 +123,7 @@ async fn run(args: &[String]) -> std::result::Result<(), Failure> {
                     "{} {:>20} {unread} {:<28} {}{count}",
                     fmt_date(t.last_date),
                     t.thrid,
-                    clip(&t.participants, 28),
+                    clip(&names(&t.participants), 28),
                     t.subject
                 );
             }
@@ -137,7 +137,7 @@ async fn run(args: &[String]) -> std::result::Result<(), Failure> {
             let thread = svc.get_thread(thrid)?;
             println!("{}\n", thread.subject);
             for m in thread.messages {
-                println!("From: {}", m.from);
+                println!("From: {}", m.from.raw);
                 if !m.to.is_empty() {
                     println!("To:   {}", m.to.join(", "));
                 }
@@ -175,7 +175,12 @@ async fn run(args: &[String]) -> std::result::Result<(), Failure> {
             let limit = limit(rest)?;
             let print = |h: &rsmail_core::search::SearchHit| {
                 let subject: String = h.subject.iter().map(|s| s.text.as_str()).collect();
-                println!("{} {:<28} {}", fmt_date(h.date), clip(&h.from, 28), subject);
+                println!(
+                    "{} {:<28} {}",
+                    fmt_date(h.date),
+                    clip(&h.from.raw, 28),
+                    subject
+                );
             };
             let local = svc.search_local(q, limit)?;
             local.iter().for_each(print);
@@ -227,7 +232,7 @@ async fn sync(svc: &MailService<rsmail_core::gmail::GmailSession>, once: bool) -
                 Ok(CoreEvent::NewMail(ids)) => {
                     for id in ids {
                         if let Ok(m) = svc.get_message(id) {
-                            println!("new: {} | {}", clip(&m.from, 28), m.subject);
+                            println!("new: {} | {}", clip(&m.from.raw, 28), m.subject);
                         }
                     }
                 }
@@ -246,6 +251,11 @@ async fn sync(svc: &MailService<rsmail_core::gmail::GmailSession>, once: bool) -
     }
     handle.shutdown().await;
     Ok(())
+}
+
+fn names(senders: &[Sender]) -> String {
+    let names: Vec<&str> = senders.iter().map(|s| s.raw.as_str()).collect();
+    names.join(", ")
 }
 
 fn clip(s: &str, n: usize) -> String {

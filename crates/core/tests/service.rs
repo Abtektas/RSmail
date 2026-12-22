@@ -256,6 +256,12 @@ mod reader {
                 "From: \"x<news@shop.no>\"@evil.test",
             ),
             (31, "Shop <news@shop.no>", "From: \"Shop <news@shop.no>\""),
+            // The parser reads an allowed address out of this one.
+            (
+                32,
+                "",
+                "From: =?utf-8?q?Shop_\"?= <news@shop.no>,\" <x@evil.test>",
+            ),
         ];
         for (id, stored, header) in hostile {
             let mut m = meta(id, id, id as i64, Flags::empty(), &["\\Inbox"]);
