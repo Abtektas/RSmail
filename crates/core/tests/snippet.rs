@@ -7,7 +7,7 @@ use rsmail_core::CoreError;
 use rsmail_core::blobs::{BlobHash, BlobStore};
 use rsmail_core::events::{CoreEvent, EventBus};
 use rsmail_core::mime;
-use rsmail_core::repair::rebuild_snippets;
+use rsmail_core::repair::rebuild_body_text;
 use rsmail_core::service::MailService;
 use rsmail_core::store::{Flags, Store, View};
 use rsmail_core::testing::FakeImap;
@@ -136,9 +136,9 @@ fn a_tag_across_the_limit_leaves_no_piece_behind() {
 const TAGGED: &[u8] =
     b"Subject: s\r\n\r\n<html><body><p>Hello <strong>there</strong></p></body></html>\r\n";
 
-/// Stores `TAGGED` as the body of message 1, then puts back the snippet an
-/// older build would have kept for it.
-fn store_old_snippet(store: &mut Store, db: &std::path::Path, blobs: &BlobStore) {
+/// Stores `TAGGED` as the body of message 1, then puts back the snippet and
+/// the search entry an older build would have made of it.
+fn store_old_body(store: &mut Store, db: &std::path::Path, blobs: &BlobStore) {
     let hash = blobs.put(TAGGED).unwrap();
     let size = TAGGED.len() as u64;
     store
@@ -148,6 +148,8 @@ fn store_old_snippet(store: &mut Store, db: &std::path::Path, blobs: &BlobStore)
         .unwrap()
         .execute("UPDATE messages SET snippet = '<html><body><p>Hel'", [])
         .unwrap();
+    let text = mime::parse(TAGGED).text.unwrap();
+    store.set_body_text(1, 1, &text).unwrap();
 }
 
 fn snippet_in(store: &Store) -> String {
@@ -156,23 +158,85 @@ fn snippet_in(store: &Store) -> String {
 }
 
 #[test]
-fn old_snippets_are_rebuilt_from_the_raw_message_once() {
+fn old_body_text_is_rebuilt_from_the_raw_message_once() {
     let mut f = fixture();
     let m = meta(1, 1, 100, Flags::empty(), &["\\Inbox"]);
     f.store.upsert_messages(f.acct, f.all_mail, &[m]).unwrap();
     let db = f.dir.path().join("mail.db");
     let blobs = BlobStore::new(f.dir.path().join("blobs"));
-    store_old_snippet(&mut f.store, &db, &blobs);
+    store_old_body(&mut f.store, &db, &blobs);
+    assert_eq!(f.store.search(f.acct, "strong", 10).unwrap(), [1]);
     let bus = EventBus::new();
     let mut events = bus.subscribe();
 
-    rebuild_snippets(&mut f.store, &blobs, &bus).unwrap();
+    rebuild_body_text(&mut f.store, &blobs, &bus).unwrap();
     assert_eq!(snippet_in(&f.store), "Hello there");
+    assert!(f.store.search(f.acct, "strong", 10).unwrap().is_empty());
+    assert_eq!(f.store.search(f.acct, "\"hello there\"", 10).unwrap(), [1]);
+    assert_eq!(f.store.search(f.acct, "subject:subject", 10).unwrap(), [1]);
     assert!(matches!(events.try_recv(), Ok(CoreEvent::ThreadsChanged(ids)) if ids == [1]));
 
-    store_old_snippet(&mut f.store, &db, &blobs);
-    rebuild_snippets(&mut f.store, &blobs, &bus).unwrap();
+    store_old_body(&mut f.store, &db, &blobs);
+    rebuild_body_text(&mut f.store, &blobs, &bus).unwrap();
     assert_eq!(snippet_in(&f.store), "<html><body><p>Hel");
+}
+
+#[test]
+fn a_database_with_repaired_snippets_still_gets_its_index_repaired() {
+    let mut f = fixture();
+    let m = meta(1, 1, 100, Flags::empty(), &["\\Inbox"]);
+    f.store.upsert_messages(f.acct, f.all_mail, &[m]).unwrap();
+    let blobs = BlobStore::new(f.dir.path().join("blobs"));
+    store_old_body(&mut f.store, &f.dir.path().join("mail.db"), &blobs);
+    // The mark of the build that repaired snippets only.
+    f.store.kv_set("snippets_rebuilt", "1").unwrap();
+
+    rebuild_body_text(&mut f.store, &blobs, &EventBus::new()).unwrap();
+    assert_eq!(snippet_in(&f.store), "Hello there");
+    assert!(f.store.search(f.acct, "strong", 10).unwrap().is_empty());
+}
+
+#[test]
+fn a_repair_that_was_cut_off_starts_over() {
+    let mut f = fixture();
+    // More than one transaction, so that some are done when the run stops.
+    let last = 50;
+    let metas: Vec<_> = (1..=last)
+        .map(|i| meta(i, i, i as i64, Flags::empty(), &["\\Inbox"]))
+        .collect();
+    f.store.upsert_messages(f.acct, f.all_mail, &metas).unwrap();
+    let blobs = BlobStore::new(f.dir.path().join("blobs"));
+    let hash = blobs.put(TAGGED).unwrap();
+    let parsed = mime::parse(TAGGED);
+    let text = parsed.text.clone().unwrap();
+    for i in 1..=last {
+        f.store
+            .store_body(f.acct, i, &hash, TAGGED.len() as u64, &parsed)
+            .unwrap();
+        f.store.set_body_text(f.acct, i, &text).unwrap();
+    }
+    let db = rusqlite::Connection::open(f.dir.path().join("mail.db")).unwrap();
+    db.execute("UPDATE messages SET snippet = '<p>Hel'", [])
+        .unwrap();
+    db.execute_batch(&format!(
+        "CREATE TRIGGER stop BEFORE UPDATE OF snippet ON messages
+         WHEN old.gm_msgid = {last} BEGIN SELECT RAISE(ABORT, 'stop'); END"
+    ))
+    .unwrap();
+    let tagged = |store: &Store| store.search(1, "strong", 1000).unwrap().len();
+
+    rebuild_body_text(&mut f.store, &blobs, &EventBus::new()).unwrap_err();
+    let left = tagged(&f.store);
+    assert!(left > 0 && left < last as usize, "{left} left");
+
+    db.execute_batch("DROP TRIGGER stop").unwrap();
+    rebuild_body_text(&mut f.store, &blobs, &EventBus::new()).unwrap();
+    assert_eq!(tagged(&f.store), 0);
+    assert_eq!(snippet_in(&f.store), "Hello there");
+    assert_eq!(
+        f.store.search(1, "hello", 1000).unwrap().len(),
+        last as usize
+    );
 }
 
 #[test]
@@ -181,14 +245,14 @@ fn a_missing_blob_keeps_the_old_snippet() {
     let m = meta(1, 1, 100, Flags::empty(), &["\\Inbox"]);
     f.store.upsert_messages(f.acct, f.all_mail, &[m]).unwrap();
     let db = f.dir.path().join("mail.db");
-    store_old_snippet(
+    store_old_body(
         &mut f.store,
         &db,
         &BlobStore::new(f.dir.path().join("blobs")),
     );
 
     let elsewhere = BlobStore::new(f.dir.path().join("empty"));
-    rebuild_snippets(&mut f.store, &elsewhere, &EventBus::new()).unwrap();
+    rebuild_body_text(&mut f.store, &elsewhere, &EventBus::new()).unwrap();
     assert_eq!(snippet_in(&f.store), "<html><body><p>Hel");
 }
 
@@ -207,7 +271,7 @@ async fn starting_the_sync_repairs_old_snippets() {
     svc.sync_once().await.unwrap();
     let db = dir.path().join("mail.db");
     let mut store = Store::open(&db).unwrap();
-    store_old_snippet(&mut store, &db, &BlobStore::new(dir.path().join("blobs")));
+    store_old_body(&mut store, &db, &BlobStore::new(dir.path().join("blobs")));
 
     let handle = svc.start_sync().unwrap();
     for _ in 0..200 {
