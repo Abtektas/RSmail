@@ -62,6 +62,14 @@ impl BlobStore {
         self.path(h).is_ok_and(|p| p.is_file())
     }
 
+    /// Deletes a blob. One that is already gone is not an error.
+    pub fn remove(&self, h: &BlobHash) -> Result<()> {
+        match std::fs::remove_file(self.path(h)?) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
     /// `<root>/ab/cd/<hash>`. Rejects anything that is not a sha256 hex
     /// string, so a hash can never escape the root.
     fn path(&self, h: &BlobHash) -> Result<PathBuf> {

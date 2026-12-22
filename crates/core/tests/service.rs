@@ -214,18 +214,99 @@ mod reader {
         assert!(svc.cached_body(20).unwrap().is_some());
     }
 
+    /// The newsletter with Gmail's own `Authentication-Results` on top,
+    /// then `forged` headers the sender wrote.
+    fn authenticated_newsletter(dmarc: &str, forged: &str) -> Vec<u8> {
+        let mut raw = format!(
+            "Authentication-Results: mx.google.com;\r\n       dmarc={dmarc} (p=NONE sp=NONE dis=NONE) header.from=example.com\r\n{forged}"
+        )
+        .into_bytes();
+        raw.extend(corpus("newsletter.eml"));
+        raw
+    }
+
     #[tokio::test]
     async fn allowed_sender_renders_remote() {
         let dir = tempfile::tempdir().unwrap();
-        let fake = reader_box();
+        let mut fake = reader_box();
+        fake.set_raw(20, authenticated_newsletter("pass", ""));
         let svc = service(&dir, &fake);
         svc.sync_once().await.unwrap();
         svc.get_message_body(20).await.unwrap();
         let r = svc.render_message(20, false, false).unwrap().unwrap();
         assert!(r.remote_count > 0 && r.remote_urls.is_empty());
-        svc.allow_sender("shop.no").unwrap();
+        // The `From:` of newsletter.eml.
+        svc.allow_sender("example.com").unwrap();
         let r = svc.render_message(20, false, false).unwrap().unwrap();
         assert!(!r.remote_urls.is_empty());
+    }
+
+    /// `<` and `>` in a quoted local part or a bare display name must not
+    /// pass for an allowed sender.
+    #[tokio::test]
+    async fn hostile_from_never_matches_allowed_sender() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut fake = reader_box();
+        let news = String::from_utf8(corpus("newsletter.eml")).unwrap();
+        let hostile = [
+            // What sync stores for these, as `format_mailbox` writes it.
+            (
+                30,
+                "\"x<news@shop.no>\"@evil.test",
+                "From: \"x<news@shop.no>\"@evil.test",
+            ),
+            (31, "Shop <news@shop.no>", "From: \"Shop <news@shop.no>\""),
+        ];
+        for (id, stored, header) in hostile {
+            let mut m = meta(id, id, id as i64, Flags::empty(), &["\\Inbox"]);
+            m.from = stored.into();
+            fake.add(m);
+            fake.set_raw(
+                id as u32,
+                news.replacen("From: Sender <sender@example.com>", header, 1)
+                    .into_bytes(),
+            );
+        }
+        let svc = service(&dir, &fake);
+        svc.sync_once().await.unwrap();
+        svc.allow_sender("shop.no").unwrap();
+        svc.allow_sender("news@shop.no").unwrap();
+        for (id, _, header) in hostile {
+            svc.get_message_body(id).await.unwrap();
+            let r = svc.render_message(id, false, false).unwrap().unwrap();
+            assert!(r.remote_count > 0 && r.remote_urls.is_empty(), "{header}");
+        }
+    }
+
+    #[tokio::test]
+    async fn allowed_sender_spoofed_stays_blocked() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut fake = reader_box();
+        // 20 claims the allowed sender with no authentication; 23 failed
+        // Gmail's DMARC check and forges a pass of its own below it.
+        let mut spoof = meta(23, 23, 23, Flags::empty(), &["\\Inbox"]);
+        spoof.from = "Shop <news@shop.no>".into();
+        fake.add(spoof);
+        fake.set_raw(
+            23,
+            authenticated_newsletter(
+                "fail",
+                "Authentication-Results: mx.google.com; dmarc=pass header.from=example.com\r\n",
+            ),
+        );
+        let svc = service(&dir, &fake);
+        svc.sync_once().await.unwrap();
+        // The `From:` of newsletter.eml, so only authentication can block.
+        svc.allow_sender("example.com").unwrap();
+        for id in [20, 23] {
+            svc.get_message_body(id).await.unwrap();
+            let r = svc.render_message(id, false, false).unwrap().unwrap();
+            assert!(r.remote_count > 0 && r.remote_urls.is_empty(), "{id}");
+            assert!(
+                matches!(svc.remote_image(id, 0).await, Err(CoreError::Refused(_))),
+                "{id}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -259,7 +340,7 @@ mod reader {
             .unwrap();
         Store::open(&svc.db_path())
             .unwrap()
-            .remote_cache_put(&url, "image/gif", &h)
+            .remote_cache_put(&url, "image/gif", &h, 6)
             .unwrap();
         assert!(matches!(
             svc.remote_image(20, 0).await,
