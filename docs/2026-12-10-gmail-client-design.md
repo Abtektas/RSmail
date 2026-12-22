@@ -350,7 +350,7 @@ ham mail ─ mail-parser ─► gövde seçimi (html > text) ─► ammonia temi
 
 - **Kategoriler:**
   - `messages` tablosuna `category` alanı eklenir. Değerleri: `primary`, `promotions`, `social`, `updates`, `forums`.
-  - Primary sekmesi yalnızca `primary` kategorisini gösterir. "Promotions" sekmesi diğer tüm kategorileri toplar.
+  - Promotions sekmesi yalnızca `promotions` kategorisini gösterir. Primary sekmesi diğer tüm kategorileri (`primary`, `updates`, `social`, `forums`) toplar; Gmail de kapalı bir sekmenin maillerini Primary'de gösterir.
   - İlk senkronda kategoriler tüm All Mail için bir kez `X-GM-RAW "category:X"` aramasıyla doldurulur. Derin uzlaştırma bunu günde bir kez tazeler, böylece Gmail'de sekme değiştiren mailler de güncellenir.
   - Uygulamadan sekme değiştirmek MVP'de yok.
 - **İşlemlerin kapsamı:** Arşivleme, silme, etiketleme ve okundu işaretleme thread düzeyinde çalışır (Gmail davranışı). Op, o anda thread'deki tüm `gm_msgid`'leri taşır. Yıldız mail düzeyindedir.

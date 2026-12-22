@@ -5,12 +5,14 @@ use crate::{AccountId, Result};
 use rusqlite::types::Value;
 use rusqlite::{Connection, Transaction, params, params_from_iter};
 
-/// Inbox tab. Gmail has five categories; we show two tabs.
+/// Inbox tab. Gmail has five categories; we show two tabs. As in Gmail,
+/// mail of a category without its own tab is listed in Primary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Category {
-    /// `primary`, and messages whose category is not known yet.
+    /// Everything but `promotions`: `primary`, `updates`, `social`,
+    /// `forums`, and messages whose category is not known yet.
     Primary,
-    /// Every non-primary category (promotions, social, updates, forums).
+    /// Only `promotions`.
     Promotions,
 }
 
@@ -104,11 +106,11 @@ fn view_cond(view: &View, args: &mut Vec<Value>) -> String {
     match view {
         View::Inbox(Category::Primary) => {
             args.push(Value::Text("\\Inbox".into()));
-            format!("{HAS_LABEL} AND {THREAD_CATEGORY} = 'primary'")
+            format!("{HAS_LABEL} AND {THREAD_CATEGORY} <> 'promotions'")
         }
         View::Inbox(Category::Promotions) => {
             args.push(Value::Text("\\Inbox".into()));
-            format!("{HAS_LABEL} AND {THREAD_CATEGORY} <> 'primary'")
+            format!("{HAS_LABEL} AND {THREAD_CATEGORY} = 'promotions'")
         }
         View::Label(name) => {
             args.push(Value::Text(name.clone()));
