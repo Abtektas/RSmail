@@ -350,7 +350,7 @@ raw message ─ mail-parser ─► body choice (html > text) ─► ammonia sani
 
 - **Categories:**
   - A `category` field is added to the `messages` table. Values: `primary`, `promotions`, `social`, `updates`, `forums`.
-  - The Primary tab shows only the `primary` category. The "Promotions" tab collects all other categories.
+  - The Promotions tab shows only the `promotions` category. The Primary tab collects all other categories (`primary`, `updates`, `social`, `forums`); Gmail also shows the mail of a turned-off tab in Primary.
   - On the first sync, categories are filled once for all of All Mail with an `X-GM-RAW "category:X"` search. Deep reconciliation refreshes this once a day, so messages that changed tabs in Gmail are updated too.
   - Changing tabs from the app is not in the MVP.
 - **Scope of actions:** archive, delete, labelling and mark as read work at thread level (Gmail behaviour). The op carries all `gm_msgid`s in the thread at that moment. Star is per message.
