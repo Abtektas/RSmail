@@ -274,7 +274,7 @@ pub fn highlight(text: &str, q: &Query) -> Vec<Segment> {
 pub struct SearchHit {
     pub thrid: u64,
     pub gm_msgid: u64,
-    pub from: String,
+    pub from: crate::store::Sender,
     pub date: i64,
     pub subject: Vec<Segment>,
     pub snippet: Vec<Segment>,

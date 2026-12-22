@@ -50,13 +50,28 @@ pub struct MessageMeta {
     pub size: u32,
     pub modseq: u64,
     pub subject: String,
+    /// Display string: `Name <addr>`, or the header text when
+    /// `from_email` is `None`. Never parse an address out of it.
     pub from: String,
+    pub from_name: Option<String>,
+    /// Set only when `From:` clearly names one address.
+    pub from_email: Option<String>,
     pub to: Vec<String>,
     pub cc: Vec<String>,
     pub message_id: Option<String>,
     pub in_reply_to: Option<String>,
     pub references: Vec<String>,
     pub bodystructure: Option<String>,
+}
+
+/// Who a message is from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Sender {
+    pub name: Option<String>,
+    /// `None` when `From:` did not clearly name one address.
+    pub address: Option<String>,
+    /// Display string, shown when there is no `address`.
+    pub raw: String,
 }
 
 /// Download state of a message body.
@@ -93,7 +108,7 @@ impl BodyState {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MessageSummary {
     pub gm_msgid: u64,
-    pub from: String,
+    pub from: Sender,
     pub to: Vec<String>,
     pub cc: Vec<String>,
     pub subject: String,
@@ -608,7 +623,7 @@ impl Store {
     pub fn thread_messages(&self, acct: AccountId, thrid: u64) -> Result<Vec<MessageSummary>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT id, gm_msgid, from_addr, to_json, cc_json, subject, internal_date, flags,
-                    snippet, has_attachments, body_state
+                    snippet, has_attachments, body_state, from_name, from_email
              FROM messages WHERE account_id = ?1 AND gm_thrid = ?2 ORDER BY internal_date, id",
         )?;
         let rows = stmt.query_map(params![acct, thrid as i64], |r| {
@@ -616,7 +631,11 @@ impl Store {
                 r.get::<_, i64>(0)?,
                 MessageSummary {
                     gm_msgid: r.get::<_, i64>(1)? as u64,
-                    from: r.get(2)?,
+                    from: Sender {
+                        name: r.get(11)?,
+                        address: r.get(12)?,
+                        raw: r.get(2)?,
+                    },
                     to: parse_list(&r.get::<_, String>(3)?),
                     cc: parse_list(&r.get::<_, String>(4)?),
                     subject: r.get(5)?,
@@ -921,13 +940,61 @@ impl Store {
             .optional()?)
     }
 
-    pub fn remote_cache_put(&mut self, url: &str, mime: &str, h: &BlobHash) -> Result<()> {
+    /// `size` is the image's length in bytes, counted by
+    /// [`Store::remote_cache_trim`].
+    pub fn remote_cache_put(
+        &mut self,
+        url: &str,
+        mime: &str,
+        h: &BlobHash,
+        size: u64,
+    ) -> Result<()> {
         self.conn.execute(
-            "INSERT OR REPLACE INTO remote_cache (url, mime, blob, fetched_at)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![url, mime, h.0, crate::sync::unix_now()],
+            "INSERT OR REPLACE INTO remote_cache (url, mime, blob, fetched_at, size)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![url, mime, h.0, crate::sync::unix_now(), size as i64],
         )?;
         Ok(())
+    }
+
+    /// Drops the oldest cached remote images until the rest add up to at
+    /// most `max_bytes`. Returns the blobs that no cached image and no
+    /// message uses any more, for the caller to delete.
+    pub fn remote_cache_trim(&mut self, max_bytes: u64) -> Result<Vec<BlobHash>> {
+        let max = i64::try_from(max_bytes).unwrap_or(i64::MAX);
+        let tx = write_tx(&mut self.conn)?;
+        let mut total: i64 =
+            tx.query_row("SELECT COALESCE(SUM(size), 0) FROM remote_cache", [], |r| {
+                r.get(0)
+            })?;
+        let mut unused = Vec::new();
+        if total > max {
+            let oldest_first: Vec<(String, String, i64)> = {
+                let mut stmt = tx.prepare(
+                    "SELECT url, blob, size FROM remote_cache ORDER BY fetched_at, rowid",
+                )?;
+                stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                    .collect::<std::result::Result<_, _>>()?
+            };
+            for (url, blob, size) in oldest_first {
+                if total <= max {
+                    break;
+                }
+                tx.execute("DELETE FROM remote_cache WHERE url = ?1", [&url])?;
+                total -= size;
+                let used: bool = tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM remote_cache WHERE blob = ?1)
+                         OR EXISTS (SELECT 1 FROM blobs WHERE hash = ?1)",
+                    [&blob],
+                    |r| r.get(0),
+                )?;
+                if !used {
+                    unused.push(BlobHash(blob));
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(unused)
     }
 
     /// "Always show images" for an address or a whole domain.
@@ -940,18 +1007,20 @@ impl Store {
         Ok(())
     }
 
-    /// Whether `from` (a `From:` value) or its domain is allowed.
-    pub fn sender_allowed(&self, acct: AccountId, from: &str) -> Result<bool> {
-        let addr = match (from.rfind('<'), from.rfind('>')) {
-            (Some(a), Some(b)) if a < b => &from[a + 1..b],
-            _ => from,
+    /// Whether `addr` or its domain is allowed. `addr` is the bare address
+    /// of a parsed `From:` mailbox, never the stored `Name <addr>` display
+    /// string: a quoted local part or a display name can hold `<`, `>` and
+    /// an allowed address. A value with no `@` is not an address.
+    pub fn sender_allowed(&self, acct: AccountId, addr: &str) -> Result<bool> {
+        let addr = addr.trim().to_lowercase();
+        // A real address has one `@` and no angle brackets. Anything else is a
+        // header the parser read loosely, which could end in an allowed domain.
+        if addr.contains(['<', '>']) || addr.matches('@').count() != 1 {
+            return Ok(false);
         }
-        .trim()
-        .to_lowercase();
-        let domain = addr
-            .rsplit_once('@')
-            .map(|(_, d)| d.to_owned())
-            .unwrap_or_default();
+        let Some(domain) = addr.rsplit_once('@').map(|(_, d)| d.to_owned()) else {
+            return Ok(false);
+        };
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM remote_content_allow
                             WHERE account_id = ?1 AND sender_or_domain IN (?2, ?3))",
@@ -980,8 +1049,8 @@ impl Store {
     }
 }
 
-const HIT_COLS: &str =
-    "m.gm_thrid, m.gm_msgid, m.from_addr, m.internal_date, m.subject, m.snippet, m.has_attachments";
+const HIT_COLS: &str = "m.gm_thrid, m.gm_msgid, m.from_addr, m.internal_date, m.subject, m.snippet, m.has_attachments, \
+     m.from_name, m.from_email";
 
 fn hit_row(r: &rusqlite::Row, q: &Query) -> rusqlite::Result<SearchHit> {
     let subject: String = r.get(4)?;
@@ -989,7 +1058,11 @@ fn hit_row(r: &rusqlite::Row, q: &Query) -> rusqlite::Result<SearchHit> {
     Ok(SearchHit {
         thrid: r.get::<_, i64>(0)? as u64,
         gm_msgid: r.get::<_, i64>(1)? as u64,
-        from: r.get(2)?,
+        from: Sender {
+            name: r.get(7)?,
+            address: r.get(8)?,
+            raw: r.get(2)?,
+        },
         date: r.get(3)?,
         subject: highlight(&subject, q),
         snippet: snippet.map(|s| highlight(&s, q)).unwrap_or_default(),
@@ -1044,7 +1117,8 @@ fn upsert_one(
         // state and the location change.
         tx.execute(
             "UPDATE messages SET gm_thrid = ?2, folder_id = ?3, uid = ?4, flags = ?5,
-                modseq = ?6, bodystructure = coalesce(?7, bodystructure)
+                modseq = ?6, bodystructure = coalesce(?7, bodystructure),
+                from_name = coalesce(from_name, ?8), from_email = coalesce(from_email, ?9)
              WHERE id = ?1",
             params![
                 id,
@@ -1053,7 +1127,9 @@ fn upsert_one(
                 m.uid,
                 m.flags.bits(),
                 m.modseq as i64,
-                m.bodystructure
+                m.bodystructure,
+                m.from_name,
+                m.from_email
             ],
         )?;
         return Ok((id, Some(old_thrid)));
@@ -1061,8 +1137,8 @@ fn upsert_one(
     tx.execute(
         "INSERT INTO messages (account_id, gm_msgid, gm_thrid, folder_id, uid, internal_date,
             size, flags, modseq, message_id_hdr, in_reply_to, references_hdr, subject,
-            from_addr, to_json, cc_json, bodystructure)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            from_addr, to_json, cc_json, bodystructure, from_name, from_email)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
         params![
             acct,
             m.gm_msgid as i64,
@@ -1081,6 +1157,8 @@ fn upsert_one(
             json_list(&m.to),
             json_list(&m.cc),
             m.bodystructure,
+            m.from_name,
+            m.from_email,
         ],
     )?;
     let id = tx.last_insert_rowid();
