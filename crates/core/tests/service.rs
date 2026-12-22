@@ -440,6 +440,23 @@ async fn undo_after_the_op_finished() {
 }
 
 #[tokio::test]
+async fn sync_once_sends_an_action_left_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = mailbox();
+    let svc = service(&dir, &fake);
+    svc.sync_once().await.unwrap();
+    let token = svc.act(2, Scope::Mail, Action::Archive).unwrap();
+    // A run that was killed while it sent the action.
+    Store::open(&svc.db_path())
+        .unwrap()
+        .start_op(token.0[0])
+        .unwrap();
+    svc.sync_once().await.unwrap();
+    assert_eq!(fake.write_calls().len(), 1);
+    assert_eq!(svc.health().unwrap().pending_ops, 0);
+}
+
+#[tokio::test]
 async fn mark_read_queues_seen() {
     let dir = tempfile::tempdir().unwrap();
     let fake = mailbox();
@@ -632,4 +649,108 @@ async fn attach_files_reads_into_blobs() {
         svc.attach_files(vec![dir.path().join("missing.bin")])
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn sent_mail_uses_the_name_of_earlier_sent_mail() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fake = FakeImap::new();
+    let mut add = |id: u64, from: &str, label: &str| {
+        let mut m = meta(id, id, id as i64, Flags::empty(), &[label]);
+        m.from = from.into();
+        fake.add(m);
+    };
+    add(1, "Old Name <user@example.com>", "\\Sent");
+    add(2, "Şule User <User@Example.com>", "\\Sent");
+    add(3, "user@example.com", "\\Sent"); // as RSmail sent it before
+    add(4, "Alias <alias@example.com>", "\\Sent");
+    add(5, "Mallory <user@example.com>", "\\Inbox"); // forged, received
+    let smtp = FakeSmtp::new();
+    let svc = service(&dir, &fake).with_smtp(Arc::new(smtp.clone()));
+    let from = async |t: i64| {
+        let id = svc.save_draft(hello()).unwrap();
+        svc.send(id).unwrap();
+        assert_eq!(svc.send_due(t).await.unwrap(), 1);
+        let sent = smtp.sent().pop().unwrap();
+        assert_eq!(sent.from, "user@example.com", "envelope stays bare");
+        let m = mail_parser::MessageParser::default()
+            .parse(&sent.raw)
+            .unwrap()
+            .into_owned();
+        let f = m.from().unwrap().first().unwrap();
+        assert_eq!(f.address(), Some("user@example.com"));
+        f.name().map(str::to_owned)
+    };
+    assert_eq!(from(now() + 60).await, None, "nothing known yet");
+    svc.sync_once().await.unwrap();
+    assert_eq!(from(now() + 60).await.as_deref(), Some("Şule User"));
+}
+
+const WITH_IMAGES: &str = "From: Alice <alice@example.com>\r\n\
+To: user@example.com\r\n\
+Subject: Subject 1\r\n\
+MIME-Version: 1.0\r\n\
+Content-Type: multipart/related; boundary=\"b\"\r\n\
+\r\n\
+--b\r\n\
+Content-Type: text/html; charset=utf-8\r\n\
+\r\n\
+<p>Hi</p><img src=\"cid:logo%2B1@x\"><img src=\"CID:two@x\"><script>x()</script>\r\n\
+--b\r\n\
+Content-Type: image/png; name=\"logo.png\"\r\n\
+Content-ID: <logo+1@x>\r\n\
+Content-Disposition: inline; filename=\"logo.png\"\r\n\
+\r\n\
+one\r\n\
+--b\r\n\
+Content-Type: image/png; name=\"two.png\"\r\n\
+Content-ID: <two@x>\r\n\
+Content-Disposition: attachment; filename=\"two.png\"\r\n\
+\r\n\
+two\r\n\
+--b\r\n\
+Content-Type: image/png; name=\"unused.png\"\r\n\
+Content-ID: <unused@x>\r\n\
+Content-Disposition: inline; filename=\"unused.png\"\r\n\
+\r\n\
+three\r\n\
+--b--\r\n";
+
+#[tokio::test]
+async fn forward_keeps_cid_images() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fake = mailbox();
+    fake.set_raw(1, WITH_IMAGES.as_bytes().to_vec());
+    let smtp = FakeSmtp::new();
+    let svc = service(&dir, &fake).with_smtp(Arc::new(smtp.clone()));
+    svc.sync_once().await.unwrap();
+
+    let mut d = svc.new_forward(1, 0).await.unwrap();
+    assert!(d.html.contains("cid:logo%2B1@x"), "{}", d.html);
+    assert!(!d.html.contains("script"));
+    let cids: Vec<_> = d
+        .attachments
+        .iter()
+        .map(|a| (a.name.as_str(), a.content_id.as_deref()))
+        .collect();
+    assert_eq!(
+        cids,
+        [
+            ("logo.png", Some("logo+1@x")),
+            ("two.png", Some("two@x")),
+            ("unused.png", None),
+        ]
+    );
+
+    d.to = vec!["bob@example.com".into()];
+    let id = svc.save_draft(d).unwrap();
+    svc.send(id).unwrap();
+    assert_eq!(svc.send_due(now() + 60).await.unwrap(), 1);
+    let out = rsmail_core::mime::parse(&smtp.sent()[0].raw);
+    assert!(out.html.unwrap().contains("cid:logo%2B1@x"));
+    let ids: Vec<_> = out.parts.iter().map(|p| p.content_id.as_deref()).collect();
+    assert_eq!(ids, [Some("logo+1@x"), Some("two@x"), None]);
+
+    let reply = svc.new_reply(1, false, 0).await.unwrap();
+    assert!(!reply.html.contains("cid:"), "a reply has no parts to show");
 }

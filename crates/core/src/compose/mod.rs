@@ -49,6 +49,17 @@ pub struct AttachmentRef {
     pub name: String,
     pub mime: String,
     pub size: u64,
+    /// Set for an image the HTML shows by `cid:` (without angle brackets).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_id: Option<String>,
+}
+
+/// HTML as plain text wrapped at `width`: links become footnotes, and bold
+/// or italic text carries no `*` markers.
+pub(crate) fn html_to_text(html: &str, width: usize) -> Result<String, html2text::Error> {
+    html2text::config::plain_no_decorate()
+        .link_footnotes(true)
+        .string_from_read(html.as_bytes(), width)
 }
 
 /// A mail being written. Recipients are RFC 5322 address strings
@@ -76,7 +87,7 @@ impl Draft {
     /// characters, for draft lists.
     pub fn preview(&self, max: usize) -> String {
         let text = if self.text.trim().is_empty() {
-            html2text::from_read(self.html.as_bytes(), 10_000).unwrap_or_default()
+            html_to_text(&self.html, 10_000).unwrap_or_default()
         } else {
             self.text.clone()
         };

@@ -86,12 +86,13 @@ fn error(e: &CoreError) -> Response<Vec<u8>> {
 }
 
 /// `bytes=START-` or `bytes=START-END`; suffix ranges are not supported.
+/// A range that ends before it starts is invalid and counts as none.
 fn parse_range(h: &str) -> Option<(usize, Option<usize>)> {
     let (a, b) = h.trim().strip_prefix("bytes=")?.split_once('-')?;
     let start = a.trim().parse().ok()?;
     let end = match b.trim() {
         "" => None,
-        e => Some(e.parse().ok()?),
+        e => Some(e.parse().ok().filter(|end| *end >= start)?),
     };
     Some((start, end))
 }
@@ -237,6 +238,16 @@ mod tests {
         ] {
             assert_eq!(parse_route(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn backwards_range_is_ignored() {
+        assert_eq!(parse_range("bytes=2-5"), Some((2, Some(5))));
+        assert_eq!(parse_range("bytes=5-5"), Some((5, Some(5))));
+        assert_eq!(parse_range("bytes=5-2"), None);
+        let r = part("image/png", vec![0; 10], Some("bytes=5-2"));
+        assert_eq!(r.status(), 200);
+        assert_eq!(r.body().len(), 10);
     }
 
     fn meta(id: u64) -> rsmail_core::store::MessageMeta {

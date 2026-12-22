@@ -5,9 +5,18 @@ use rusqlite::Connection;
 use std::path::Path;
 
 /// Migration `i` takes the schema from version `i` to `i + 1`.
-const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6];
+const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7];
 
 pub const LATEST: i64 = MIGRATIONS.len() as i64;
+
+/// Whether the sender fields were read from the headers. Existing rows
+/// start unchecked; the sync fills them in (see `sync::senders`). A checked
+/// row without `from_email` has no clear address and is not tried again.
+const V7: &str = r#"
+ALTER TABLE messages ADD COLUMN sender_checked INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX messages_sender_unchecked ON messages(folder_id, uid)
+    WHERE sender_checked = 0 AND from_email IS NULL;
+"#;
 
 /// The sender as separate fields, set only when `From:` clearly names one
 /// address. Older rows stay NULL: `from_addr` cannot be split reliably, so
@@ -310,6 +319,7 @@ mod tests {
         assert_eq!(upgraded(&[V1, V2, V3], 3), fresh, "before both");
         assert_eq!(upgraded(&[V1, V2, V3, V4], 4), fresh, "main at 4");
         assert_eq!(upgraded(&[V1, V2, V3, V4, V5], 5), fresh, "main at 5");
+        assert_eq!(upgraded(&[V1, V2, V3, V4, V5, V6], 6), fresh, "main at 6");
         assert_eq!(upgraded(&[V1, V2, V3, V6], 4), fresh, "early compose");
         assert_eq!(
             upgraded(&[V1, V2, V3, V6, V5], 5),

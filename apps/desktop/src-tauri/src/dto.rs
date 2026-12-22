@@ -323,6 +323,9 @@ pub struct AttachmentDto {
     pub name: String,
     pub mime: String,
     pub size: u64,
+    /// Set for an image the body shows by `cid:`.
+    #[serde(default)]
+    pub content_id: Option<String>,
 }
 
 impl From<AttachmentRef> for AttachmentDto {
@@ -332,6 +335,7 @@ impl From<AttachmentRef> for AttachmentDto {
             name: a.name,
             mime: a.mime,
             size: a.size,
+            content_id: a.content_id,
         }
     }
 }
@@ -343,6 +347,7 @@ impl From<AttachmentDto> for AttachmentRef {
             name: a.name,
             mime: a.mime,
             size: a.size,
+            content_id: a.content_id,
         }
     }
 }
@@ -481,6 +486,7 @@ mod tests {
                 name: "r.pdf".into(),
                 mime: "application/pdf".into(),
                 size: 12,
+                content_id: Some("img1@x".into()),
             }],
             updated_at: 99,
         }
@@ -496,6 +502,7 @@ mod tests {
         assert_eq!(json["inReplyTo"], "<m@x>");
         assert_eq!(json["attachments"][0]["blob"], "a".repeat(64));
         assert_eq!(json["attachments"][0]["size"], 12);
+        assert_eq!(json["attachments"][0]["contentId"], "img1@x");
         assert_eq!(json["updatedAt"], 99);
         let back: DraftDto = serde_json::from_value(json).unwrap();
         assert_eq!(Draft::try_from(back).unwrap(), draft());

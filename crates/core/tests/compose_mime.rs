@@ -3,7 +3,7 @@ use rsmail_core::CoreError;
 use rsmail_core::blobs::BlobStore;
 use rsmail_core::compose::mime::{ComposeError, MAX_SEND_BYTES, build};
 use rsmail_core::compose::{AttachmentRef, Draft, DraftKind};
-use rsmail_core::mime::parse;
+use rsmail_core::mime::{Disposition, parse};
 
 fn draft() -> Draft {
     Draft {
@@ -35,6 +35,7 @@ fn attach(b: &BlobStore, name: &str, mime: &str, bytes: &[u8]) -> AttachmentRef 
         name: name.into(),
         mime: mime.into(),
         size: bytes.len() as u64,
+        content_id: None,
     }
 }
 
@@ -180,4 +181,58 @@ fn text_part_from_html_when_empty() {
     let text = m.body_text(0).unwrap();
     assert!(text.contains("Merhaba") && text.contains("dünya"));
     assert!(!text.contains("<b>"));
+}
+
+#[test]
+fn text_part_has_no_emphasis_markers() {
+    let (_d, b) = blobs();
+    let mut d = draft();
+    d.html = "<p><b>bold</b> <strong>strong</strong> <em>em</em> \
+              <a href=\"https://x.com/\">site</a></p><blockquote>old</blockquote>"
+        .into();
+    let out = build(&d, FROM, &b, 0).unwrap();
+    let m = MessageParser::default().parse(&out.raw).unwrap();
+    let text = m.body_text(0).unwrap();
+    assert!(text.contains("bold strong em"), "{text}");
+    assert!(!text.contains('*'), "{text}");
+    assert!(text.contains("https://x.com/"), "link target kept: {text}");
+    assert!(text.contains("> old"), "{text}");
+    assert_eq!(d.preview(14), "bold strong em");
+}
+
+#[test]
+fn from_carries_the_display_name() {
+    let (_d, b) = blobs();
+    let out = build(&draft(), "Şükrü Ölmez <me@x.com>", &b, 0).unwrap();
+    let m = MessageParser::default().parse(&out.raw).unwrap();
+    let from = m.from().unwrap().first().unwrap();
+    assert_eq!(from.name(), Some("Şükrü Ölmez"));
+    assert_eq!(from.address(), Some("me@x.com"));
+    assert!(out.message_id.ends_with("@x.com>"), "{}", out.message_id);
+}
+
+#[test]
+fn cid_images_go_in_related_and_files_in_mixed() {
+    let (_d, b) = blobs();
+    let mut d = draft();
+    d.html = "<p>x</p><img src=\"cid:logo@x\">".into();
+    let mut img = attach(&b, "logo.png", "image/png", b"PNG");
+    img.content_id = Some("logo@x\r\nX-Evil: 1".into());
+    d.attachments = vec![attach(&b, "a.pdf", "application/pdf", b"%PDF"), img];
+    let raw = build(&d, FROM, &b, 0).unwrap().raw;
+    assert!(!String::from_utf8_lossy(&raw).contains("\nX-Evil"));
+
+    d.attachments[1].content_id = Some("logo@x".into());
+    let raw = build(&d, FROM, &b, 0).unwrap().raw;
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("no {s}"));
+    assert!(at("multipart/mixed") < at("multipart/related"));
+    assert!(at("multipart/related") < at("multipart/alternative"));
+    assert!(at("image/png") < at("application/pdf"));
+    let parts = parse(&raw).parts;
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].content_id.as_deref(), Some("logo@x"));
+    assert_eq!(parts[0].disposition, Disposition::Inline);
+    assert_eq!(parts[0].filename.as_deref(), Some("logo.png"));
+    assert_eq!(parts[1].disposition, Disposition::Attachment);
 }

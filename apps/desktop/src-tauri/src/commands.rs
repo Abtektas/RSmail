@@ -205,6 +205,16 @@ mod tests {
     }
 
     #[test]
+    fn link_preview_is_off() {
+        // A force click would load the link's page in a popover, unconfirmed.
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        for w in conf["app"]["windows"].as_array().unwrap() {
+            assert_eq!(w["allowLinkPreview"], false);
+        }
+    }
+
+    #[test]
     fn open_link_allows_only_web_and_mail() {
         use super::link_allowed;
         assert!(link_allowed("https://dnb.no/x"));
@@ -236,8 +246,9 @@ fn part_name(p: &PartInfo) -> String {
 }
 
 /// Writes the part under the app cache (quarantined) and opens it: images
-/// and PDFs in Quick Look, the rest with the default app.
-#[tauri::command]
+/// and PDFs in Quick Look, the rest with the default app. Off the main
+/// thread: decoding and writing a large file would freeze the window.
+#[tauri::command(async)]
 pub fn open_attachment(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -387,15 +398,20 @@ pub async fn new_forward(
         .into())
 }
 
-/// Reads files the user picked or dropped; only their paths cross the
-/// bridge.
+/// Reads files the user dropped on the window; only their paths cross the
+/// bridge. Any other path is refused: the window must not be able to read
+/// files the user did not hand over.
 #[tauri::command]
 pub fn attach_files(
     state: State<'_, AppState>,
     paths: Vec<String>,
 ) -> CmdResult<Vec<dto::AttachmentDto>> {
+    let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    if !state.all_dropped(&paths) {
+        return Err("only files dropped on the window can be attached".into());
+    }
     Ok(svc(&state)?
-        .attach_files(paths.into_iter().map(PathBuf::from).collect())
+        .attach_files(paths)
         .map_err(err)?
         .into_iter()
         .map(Into::into)

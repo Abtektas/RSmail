@@ -8,6 +8,7 @@ use rsmail_core::gmail::{GmailSession, Idle, ImapOps};
 use rsmail_core::service::MailService;
 use rsmail_core::sync::scheduler::SchedulerHandle;
 use serde_json::json;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -27,6 +28,8 @@ pub struct AppState {
     /// Why sync fails now, from the last `SyncStatus`. With no sign-in sync
     /// fails once, before the window listens, so `health` reports it too.
     problem: Mutex<Option<SyncProblem>>,
+    /// The files of the last drop on the window.
+    dropped: Mutex<Vec<PathBuf>>,
 }
 
 impl AppState {
@@ -47,6 +50,17 @@ impl AppState {
         if let Outgoing::SyncStatus(h) = o {
             *self.problem.lock().unwrap() = h.problem.clone();
         }
+    }
+
+    /// Remembers what the user dropped, as the system reported it.
+    pub fn set_dropped(&self, paths: Vec<PathBuf>) {
+        *self.dropped.lock().unwrap() = paths;
+    }
+
+    /// Whether every path was in the user's last drop.
+    pub fn all_dropped(&self, paths: &[PathBuf]) -> bool {
+        let dropped = self.dropped.lock().unwrap();
+        paths.iter().all(|p| dropped.contains(p))
     }
 
     /// Installs the signed-in service, forwards its events and starts sync.
@@ -168,6 +182,18 @@ mod tests {
         let _sync = svc.start_sync().unwrap();
         wait.recv().await.unwrap();
         assert_eq!(state.sync_problem(), Some(SyncProblem::SignedOut));
+    }
+
+    #[test]
+    fn only_paths_of_the_last_drop_are_allowed() {
+        let state = AppState::default();
+        let (a, b) = (PathBuf::from("/tmp/a.pdf"), PathBuf::from("/tmp/b.pdf"));
+        assert!(!state.all_dropped(std::slice::from_ref(&a)));
+        state.set_dropped(vec![a.clone()]);
+        assert!(state.all_dropped(std::slice::from_ref(&a)));
+        assert!(!state.all_dropped(&[a.clone(), b.clone()]));
+        state.set_dropped(vec![b]);
+        assert!(!state.all_dropped(&[a]), "an older drop no longer counts");
     }
 
     #[tokio::test(start_paused = true)]

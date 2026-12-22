@@ -123,6 +123,8 @@ export interface AttachmentRef {
   name: string;
   mime: string;
   size: number;
+  /** Set for an image the body shows by `cid:`. */
+  contentId?: string | null;
 }
 
 export interface DraftDto {

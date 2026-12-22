@@ -20,6 +20,10 @@ test('mail_links_list_every_recipient', () => {
   expect(t.host).toBe('a@b.no, c@d.no, e[U+202E]@f.no');
 });
 
+test('mail_domains_show_as_punycode', () => {
+  expect(linkTarget('mailto:x@%D0%B0pple.com?cc=y@\u0430pple.com')?.host).toBe('x@xn--pple-43d.com, y@xn--pple-43d.com');
+});
+
 test('other_schemes_are_refused', () => {
   for (const url of ['file:///etc/passwd', 'javascript:alert(1)', 'data:text/html,x', 'tel:123', 'not a url', 'https://']) {
     expect(linkTarget(url)).toBeNull();

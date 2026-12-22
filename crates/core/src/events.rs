@@ -45,7 +45,8 @@ pub struct SyncHealth {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoreEvent {
-    /// `gm_thrid`s whose list row changed.
+    /// `gm_thrid`s whose list row changed. Empty: some did, but it is not
+    /// known which.
     ThreadsChanged(Vec<u64>),
     /// `gm_msgid`s of new Inbox messages, each reported once.
     NewMail(Vec<u64>),
