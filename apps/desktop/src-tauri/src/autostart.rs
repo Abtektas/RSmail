@@ -39,11 +39,8 @@ pub fn running_from_bundle() -> bool {
 /// again, so that it follows an app that was moved.
 pub fn register_again(app: &AppHandle) {
     let login = app.autolaunch();
-    if running_from_bundle()
-        && matches!(login.is_enabled(), Ok(true))
-        && let Err(e) = login.enable()
-    {
-        eprintln!("login item not updated: {e}");
+    if running_from_bundle() && matches!(login.is_enabled(), Ok(true)) && login.enable().is_err() {
+        tracing::warn!("login item not updated");
     }
 }
 
@@ -57,8 +54,8 @@ pub fn clicked(app: &AppHandle, item: &CheckMenuItem<tauri::Wry>) {
     let Ok(on) = item.is_checked() else { return };
     let login = app.autolaunch();
     let done = if on { login.enable() } else { login.disable() };
-    if let Err(e) = done {
-        eprintln!("login item not changed: {e}");
+    if done.is_err() {
+        tracing::warn!(on, "login item not changed");
     }
     let _ = item.set_checked(login.is_enabled().unwrap_or(!on));
 }

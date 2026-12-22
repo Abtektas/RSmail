@@ -108,7 +108,7 @@ struct Notifier(mpsc::Sender<Event>);
 /// Call once, before the app runs: a click may be what launched it.
 pub fn setup(app: &AppHandle) {
     if !notifications::available() {
-        eprintln!("notifications are off: not running from an app bundle");
+        tracing::info!("notifications are off: not running from an app bundle");
         return;
     }
     let clicked = app.clone();
@@ -176,7 +176,9 @@ fn handle(app: &AppHandle, event: Event) {
             let Some(svc) = service else { return };
             let new = match svc.inbox_messages(&ids) {
                 Ok(new) => new,
-                Err(_) => return eprintln!("no notification: the mail database was not read"),
+                Err(e) => {
+                    return tracing::warn!(class = e.class(), "no notification: database not read");
+                }
             };
             let show = settings.show_sender_and_subject;
             mail_notes(&new, svc.email(), thread_in_sight(app), show)
