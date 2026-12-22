@@ -260,3 +260,27 @@ fn css_escapes_and_mail_urls_never_survive() {
         );
     }
 }
+
+#[test]
+fn mail_cannot_request_its_own_address() {
+    // Relative values resolve to `mail://localhost/msg/<id>.html?images=1`,
+    // which would allow this mail's remote images without the reader.
+    let html = r#"<style>p{background:url(?images=1)} i{background:-webkit-image-set("?images=1" 1x)}</style>
+<table background="?images=1"><tr><td background=" 7.html?images=1" style="background:url( '?images=1' )">x</td></tr></table>
+<b style='background:Image-Set("mail://localhost/msg/7.html?images=1" 1x)'>y</b>
+<u style="background:url(data:image/gif;base64,R0lGOD)">z</u>"#;
+    let parsed = mime::ParsedMessage {
+        html: Some(html.into()),
+        ..Default::default()
+    };
+    let r = render(&parsed, 7, &BLOCK);
+    assert!(!r.html.contains("url(?images"), "{}", r.html);
+    assert!(!r.html.contains("'?images"), "{}", r.html);
+    assert!(!r.html.contains("background=\""), "{}", r.html);
+    assert!(
+        !r.html.to_ascii_lowercase().contains("image-set("),
+        "{}",
+        r.html
+    );
+    assert!(r.html.contains("url(data:image/gif;base64,R0lGOD)"));
+}

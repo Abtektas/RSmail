@@ -5,9 +5,18 @@ use rusqlite::Connection;
 use std::path::Path;
 
 /// Migration `i` takes the schema from version `i` to `i + 1`.
-const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5];
+const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7];
 
 pub const LATEST: i64 = MIGRATIONS.len() as i64;
+
+/// Whether the sender fields were read from the headers. Existing rows
+/// start unchecked; the sync fills them in (see `sync::senders`). A checked
+/// row without `from_email` has no clear address and is not tried again.
+const V7: &str = r#"
+ALTER TABLE messages ADD COLUMN sender_checked INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX messages_sender_unchecked ON messages(folder_id, uid)
+    WHERE sender_checked = 0 AND from_email IS NULL;
+"#;
 
 /// The sender as separate fields, set only when `From:` clearly names one
 /// address. Older rows stay NULL: `from_addr` cannot be split reliably, so
@@ -29,6 +38,34 @@ CREATE INDEX remote_cache_blob ON remote_cache(blob);
 /// Op queue: the `ops` table comes from V1; this adds the drain index.
 /// `state` is one of `queued`, `running`, `failed`.
 const V3: &str = "CREATE INDEX ops_due ON ops(account_id, state, next_attempt_at);";
+
+/// Compose: richer drafts and the persistent outbox. Early compose builds
+/// shipped this as version 4; see [`migrate`].
+const V6: &str = r#"
+ALTER TABLE drafts ADD COLUMN kind TEXT NOT NULL DEFAULT 'new';
+ALTER TABLE drafts ADD COLUMN "references" TEXT;
+ALTER TABLE drafts ADD COLUMN forward_of INTEGER;
+ALTER TABLE drafts ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE drafts ADD COLUMN text TEXT;
+ALTER TABLE drafts ADD COLUMN created_at INTEGER;
+
+CREATE TABLE outbox (
+    id              INTEGER PRIMARY KEY,
+    account_id      INTEGER NOT NULL REFERENCES accounts(id),
+    draft_id        INTEGER NOT NULL,
+    message_id      TEXT NOT NULL,
+    raw_blob        TEXT NOT NULL,
+    rcpt_json       TEXT NOT NULL,
+    state           TEXT NOT NULL,
+    send_after      INTEGER NOT NULL,
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at INTEGER,
+    last_error      TEXT,
+    created_at      INTEGER NOT NULL DEFAULT (unixepoch()),
+    sent_at         INTEGER
+);
+CREATE INDEX outbox_due ON outbox(account_id, state, send_after);
+"#;
 
 /// Remote images fetched for allowed mails, by URL.
 const V2: &str = r#"
@@ -187,8 +224,20 @@ CREATE TABLE kv (
 );
 "#;
 
+const HAS_V4: &str = "SELECT 1 FROM pragma_table_info('remote_cache') WHERE name = 'size'";
+const HAS_V6: &str = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'outbox'";
+
+fn exists(conn: &Connection, sql: &str) -> Result<bool> {
+    Ok(conn.prepare(sql)?.exists([])?)
+}
+
 /// Brings the schema up to [`LATEST`]. Before the first pending migration it
 /// writes a consistent copy of the database to `<path>.bak`.
+///
+/// Early compose builds used version 4 for what is now [`V6`]. Such a
+/// database has the outbox but not the [`V4`] column, so it gets V4 here and
+/// skips V6 below. Both checks look at the schema, so a retry after a
+/// partial run is safe.
 pub fn migrate(conn: &mut Connection, path: &Path) -> Result<()> {
     let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if current >= LATEST {
@@ -205,11 +254,82 @@ pub fn migrate(conn: &mut Connection, path: &Path) -> Result<()> {
         .ok_or_else(|| crate::CoreError::Parse("database path is not valid UTF-8".into()))?;
     conn.execute("VACUUM INTO ?1", [bak])?;
 
+    if current >= 4 && !exists(conn, HAS_V4)? {
+        let tx = super::write_tx(conn)?;
+        tx.execute_batch(V4)?;
+        tx.commit()?;
+    }
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
         let tx = super::write_tx(conn)?;
-        tx.execute_batch(sql)?;
+        if i != 5 || !exists(&tx, HAS_V6)? {
+            tx.execute_batch(sql)?;
+        }
         tx.pragma_update(None, "user_version", i as i64 + 1)?;
         tx.commit()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Migrates a database made of `steps` at `version`, with one draft in
+    /// it, and returns its schema and version.
+    fn upgraded(steps: &[&str], version: i64) -> (Vec<String>, i64) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mail.db");
+        let mut conn = Connection::open(&path).unwrap();
+        for sql in steps {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", version).unwrap();
+        if version > 0 {
+            conn.execute_batch(
+                "INSERT INTO accounts(id, email) VALUES (1, 'user@example.com');
+                 INSERT INTO drafts(account_id, subject, updated_at) VALUES (1, 'kept', 5);",
+            )
+            .unwrap();
+        }
+        migrate(&mut conn, &path).unwrap();
+        migrate(&mut conn, &path).unwrap();
+        if version > 0 {
+            let subject: String = conn
+                .query_row("SELECT subject FROM drafts", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(subject, "kept");
+        }
+        let schema = conn
+            .prepare("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type, name")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let version = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        (schema, version)
+    }
+
+    #[test]
+    fn every_known_database_reaches_the_same_schema() {
+        let fresh = upgraded(&[], 0);
+        assert_eq!(fresh.1, LATEST);
+        assert_eq!(upgraded(&[V1, V2, V3], 3), fresh, "before both");
+        assert_eq!(upgraded(&[V1, V2, V3, V4], 4), fresh, "main at 4");
+        assert_eq!(upgraded(&[V1, V2, V3, V4, V5], 5), fresh, "main at 5");
+        assert_eq!(upgraded(&[V1, V2, V3, V4, V5, V6], 6), fresh, "main at 6");
+        assert_eq!(upgraded(&[V1, V2, V3, V6], 4), fresh, "early compose");
+        assert_eq!(
+            upgraded(&[V1, V2, V3, V6, V5], 5),
+            fresh,
+            "early compose opened by main"
+        );
+        assert_eq!(
+            upgraded(&[V1, V2, V3, V6, V4], 4),
+            fresh,
+            "early compose, repair interrupted"
+        );
+    }
 }

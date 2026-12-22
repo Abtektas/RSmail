@@ -1,16 +1,29 @@
 <script lang="ts" module>
   import { writable } from 'svelte/store';
+  import { strings as text } from './strings';
 
-  const pending = writable<((ok: boolean) => void) | null>(null);
+  export interface Question {
+    title: string;
+    body: string;
+    /** Label of the destructive button. */
+    ok: string;
+  }
+
+  const pending = writable<{ q: Question; resolve: (ok: boolean) => void } | null>(null);
   let resolveOpen: ((ok: boolean) => void) | null = null;
 
-  /** Ask before deleting forever. Resolves `true` only when the user picks Delete. */
-  export function confirmDelete(): Promise<boolean> {
+  /** Ask before something that cannot be undone. Resolves `true` only on `ok`. */
+  export function confirm(q: Question): Promise<boolean> {
     resolveOpen?.(false); // a newer question replaces the old one
     return new Promise((resolve) => {
       resolveOpen = resolve;
-      pending.set(resolve);
+      pending.set({ q, resolve });
     });
+  }
+
+  /** Ask before deleting forever. */
+  export function confirmDelete(): Promise<boolean> {
+    return confirm({ title: text.deleteForeverTitle, body: text.deleteForeverBody, ok: text.delete });
   }
 </script>
 
@@ -18,7 +31,7 @@
   import { strings } from './strings';
 
   function answer(ok: boolean) {
-    $pending?.(ok);
+    $pending?.resolve(ok);
     pending.set(null);
   }
 
@@ -64,11 +77,11 @@
       tabindex="-1"
       onclick={(e) => e.stopPropagation()}
     >
-      <h2 id="confirm-title">{strings.deleteForeverTitle}</h2>
-      <p>{strings.deleteForeverBody}</p>
+      <h2 id="confirm-title">{$pending.q.title}</h2>
+      <p>{$pending.q.body}</p>
       <div class="row">
         <button use:focusCancel onclick={() => answer(false)}>{strings.cancel}</button>
-        <button class="danger" bind:this={deleteButton} onclick={() => answer(true)}>{strings.delete}</button>
+        <button class="danger" bind:this={deleteButton} onclick={() => answer(true)}>{$pending.q.ok}</button>
       </div>
     </div>
   </div>
