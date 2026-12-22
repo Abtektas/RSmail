@@ -277,6 +277,9 @@ where
                         }
                     }
                     Err(e) => {
+                        // What the pass stored before it failed was not
+                        // reported, and the next pass finds no difference.
+                        self.bus.emit(CoreEvent::ThreadsChanged(Vec::new()));
                         if !self.after_error(&e, &mut backoff).await {
                             return;
                         }

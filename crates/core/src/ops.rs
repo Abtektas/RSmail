@@ -75,6 +75,12 @@ pub async fn drain(
                         match restore_deleted(imap, store, acct, &op.messages).await {
                             Ok(t) => threads.extend(t),
                             Err(e) if matches!(classify(&e), Class::Fatal) => return Err(e),
+                            // Sync would never fetch these old UIDs again:
+                            // run the op once more after the reconnect.
+                            Err(e) if matches!(classify(&e), Class::Reconnect) => {
+                                requeue(store, &op, &e, now)?;
+                                return Err(e);
+                            }
                             // The op stays failed either way.
                             Err(_) => {}
                         }

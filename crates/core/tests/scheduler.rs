@@ -378,3 +378,23 @@ async fn op_notify_stops_body_slice() {
     );
     r.handle.shutdown().await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn changes_of_a_failed_pass_are_announced() {
+    let mut r = start(mailbox(3), None);
+    tokio::time::sleep(MIN).await;
+    drain(&mut r.rx);
+    // The next pass stores the label change of All Mail, then loses the
+    // connection when it selects the next folder: the fifth call, after a
+    // new IDLE, two SELECTs of All Mail and the CHANGEDSINCE fetch.
+    r.fake.set_labels(2, &[]);
+    r.fake.fail_after(4);
+    tokio::time::sleep(3 * MIN).await;
+    assert_eq!(r.connects.load(Ordering::SeqCst), 3, "the pass failed");
+    assert!(
+        drain(&mut r.rx)
+            .iter()
+            .any(|e| matches!(e, CoreEvent::ThreadsChanged(_)))
+    );
+    r.handle.shutdown().await;
+}

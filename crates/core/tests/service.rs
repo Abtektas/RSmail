@@ -438,6 +438,23 @@ async fn undo_after_the_op_finished() {
 }
 
 #[tokio::test]
+async fn sync_once_sends_an_action_left_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = mailbox();
+    let svc = service(&dir, &fake);
+    svc.sync_once().await.unwrap();
+    let token = svc.act(2, Scope::Mail, Action::Archive).unwrap();
+    // A run that was killed while it sent the action.
+    Store::open(&svc.db_path())
+        .unwrap()
+        .start_op(token.0[0])
+        .unwrap();
+    svc.sync_once().await.unwrap();
+    assert_eq!(fake.write_calls().len(), 1);
+    assert_eq!(svc.health().unwrap().pending_ops, 0);
+}
+
+#[tokio::test]
 async fn mark_read_queues_seen() {
     let dir = tempfile::tempdir().unwrap();
     let fake = mailbox();

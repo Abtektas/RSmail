@@ -220,6 +220,9 @@ where
     pub async fn sync_once(&self) -> Result<SyncReport> {
         let _lock = SyncLock::acquire(&self.data_dir)?;
         let mut store = Store::open(&self.db_path())?;
+        // Actions left `running` by a run that was cut off. The lock is
+        // ours, so no other process is sending them.
+        store.requeue_running(self.acct)?;
         let report = self
             .with_conn(async |conn| {
                 ops::drain(conn, &mut store, self.acct, &self.bus, unix_now()).await?;
