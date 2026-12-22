@@ -1,6 +1,6 @@
 //! macOS file hand-off: Gatekeeper quarantine on files written from mail,
-//! and safe file names. Also the App Nap guard, the end of fullscreen and
-//! waking from sleep.
+//! and safe file names. Also the App Nap guard, the start and end of
+//! fullscreen, and waking from sleep.
 
 use block2::RcBlock;
 use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
@@ -26,15 +26,26 @@ pub fn prevent_app_nap() {
     std::mem::forget(activity);
 }
 
+/// Calls `f` on the main thread each time a window is about to enter
+/// fullscreen, still in its old place. Lasts until the app quits.
+pub fn on_fullscreen_enter(f: impl Fn() + Send + Sync + 'static) {
+    on_window_event("NSWindowWillEnterFullScreenNotification", f);
+}
+
 /// Calls `f` on the main thread each time a window has left fullscreen, its
 /// animation included. Lasts until the app quits.
 pub fn on_fullscreen_exit(f: impl Fn() + Send + Sync + 'static) {
+    on_window_event("NSWindowDidExitFullScreenNotification", f);
+}
+
+/// `name` is a window notification, which AppKit posts on the main thread.
+fn on_window_event(name: &str, f: impl Fn() + Send + Sync + 'static) {
     let block = RcBlock::new(move |_: NonNull<NSNotification>| f());
     // SAFETY: the block takes the notification it is declared with, and is
-    // `Send` and `Sync`. AppKit posts this one on the main thread.
+    // `Send` and `Sync`.
     let observer = unsafe {
         NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
-            Some(&NSString::from_str("NSWindowDidExitFullScreenNotification")),
+            Some(&NSString::from_str(name)),
             None,
             None,
             &block,

@@ -12,6 +12,7 @@ mod scheme;
 mod settings;
 mod state;
 mod tray;
+mod window_state;
 
 use rsmail_core::service::{MailService, default_data_dir};
 use state::AppState;
@@ -52,6 +53,8 @@ fn main() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec![autostart::HIDDEN]),
         ))
+        // Used from Rust only, as above.
+        .plugin(window_state::plugin())
         .manage(AppState::default())
         .register_asynchronous_uri_scheme_protocol("mail", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
@@ -97,6 +100,7 @@ fn main() {
                 handle.state::<AppState>().wake();
             });
             tray::hide_after_fullscreen(app.handle());
+            window_state::watch_fullscreen(app.handle());
             tray::setup(app.handle())?;
             // Signed in before: open the mailbox and sync. Otherwise the
             // window shows the sign-in screen.
@@ -149,10 +153,10 @@ fn main() {
         .expect("error while running RSmail");
     // Before the app launches: `setup` runs too late for the first click.
     notify::setup(app.handle());
-    app.run(|app, event| {
+    app.run(|app, event| match event {
         // A click on the Dock icon.
-        if let RunEvent::Reopen { .. } = event {
-            tray::show_window(app);
-        }
+        RunEvent::Reopen { .. } => tray::show_window(app),
+        RunEvent::Exit => window_state::quit(app),
+        _ => {}
     });
 }
