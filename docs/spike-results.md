@@ -128,3 +128,28 @@ Run with `crates/core/tests/live_drafts.rs` and Gmail web, on drafts made for th
 - Sending a draft from the phone, and purging one revision from Trash. Both were left out on purpose.
 
 **Decision:** link a local draft by `X-GM-MSGID`, find its successor by `X-GM-THRID`, and compare content, not IDs, to decide whether a draft really changed.
+
+# F4 spike results: macOS notifications
+
+Run on 2026-12-22 on macOS 27.3 with a throwaway Swift app that uses `UNUserNotificationCenter`. It was built twice: with an ad-hoc signature and with the Apple Development identity from `scripts/signing-identity.sh`. Each test ran once. The app was not RSmail, so the Rust bindings and Tauri's event loop are not covered.
+
+| Test | Ad-hoc | Apple Development |
+|---|---|---|
+| Permission request, bundle under `/private/tmp` | refused, `UNErrorDomain` code 1, no prompt | the same |
+| Permission request, bundle in the project's `target/` | prompt shown | prompt shown |
+| Callback after the user clicked Allow | `granted=false`, `UNErrorDomain` code 1 | `granted=true` |
+| Permission state at the next launch | authorized | authorized |
+| Post | delivered | delivered |
+| Post after a rebuild with a new CDHash, same path and bundle id | delivered, no new prompt | delivered, no new prompt |
+| Click while the app runs without a window | delegate called with `gm_thrid` | not tested |
+| Click after the app quit | not tested | app launched, delegate called with `gm_thrid` |
+
+- The delegate was set in `applicationWillFinishLaunching`. The click that launched the app arrived right after `applicationDidFinishLaunching`.
+- The two failed requests also used a new bundle id later, so the path is the likely cause, not a proven one.
+- The wrong callback for the ad-hoc build was seen once and is not explained.
+
+**App Nap:** two copies ran for 12 minutes on AC power without a visible window, with a 5 s timer, one of them inside an `NSProcessInfo` activity (`userInitiatedAllowingIdleSystemSleep`). Neither was slowed down: the longest gap was 5.10 s without the activity and 5.08 s with it. So this run does not show whether the activity helps. The activity did not appear in `pmset -g assertions`, so the check in step 4 of the F4 manual test plan may need another tool.
+
+**Decision:** use `UNUserNotificationCenter`, not the plugin. Sign with the Apple Development identity. Read the state with `getNotificationSettings` and do not trust the callback of the request alone. Do not test notifications from a bundle in a temporary folder. Keep the activity from the plan: it is cheap, and App Nap on battery is not ruled out.
+
+**Not answered:** App Nap on battery or over hours, a bundle in `/Applications`, a permission that was denied and then allowed, a locked screen, and sleep.

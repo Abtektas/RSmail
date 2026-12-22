@@ -7,12 +7,16 @@
 
 use crate::gmail::{ImapOps, SpecialUse};
 use crate::store::Store;
-use crate::{AccountId, Result};
+use crate::{AccountId, FolderId, Result};
 
 pub const DEFAULT_WINDOW: u32 = 500;
 
 /// Gmail categories, as used in `X-GM-RAW "category:<c>"`.
 const CATEGORIES: [&str; 5] = ["primary", "promotions", "social", "updates", "forums"];
+
+/// How long after its arrival an Inbox message without a category is looked
+/// up again in every pass; after that the daily deep reconcile does it.
+const CATEGORY_RETRY_SECS: i64 = 10 * 60;
 
 /// Syncs the headers of All Mail, then Spam and Trash.
 pub async fn run(
@@ -108,6 +112,40 @@ async fn sync_window(
         return Ok(None);
     }
     store.remove_unmapped(acct, folder_id).map(Some)
+}
+
+/// Asks Gmail for the category of Inbox messages that have none: those at
+/// `from_uid` or above, and recent ones, which its search may not have
+/// known yet when they came. All Mail must be selected. Returns the
+/// `gm_msgid`s that got a category.
+///
+/// A failed search is not an error: the messages are stored, and must be
+/// announced even without a category (they then count as Primary). If the
+/// connection is gone, the caller's next command says so.
+pub(crate) async fn categorise_new(
+    imap: &mut impl ImapOps,
+    store: &mut Store,
+    folder: FolderId,
+    from_uid: u32,
+) -> Result<Vec<u64>> {
+    let since = super::unix_now() - CATEGORY_RETRY_SECS;
+    let mut left = store.uncategorised_inbox(folder, from_uid, since)?;
+    let mut found = Vec::new();
+    for c in CATEGORIES {
+        let (Some(&(lo, _)), Some(&(hi, _))) = (left.first(), left.last()) else {
+            break;
+        };
+        let Ok(uids) = imap.search_raw_in(lo..=hi, &format!("category:{c}")).await else {
+            break;
+        };
+        let (hits, rest): (Vec<_>, Vec<_>) =
+            left.into_iter().partition(|(uid, _)| uids.contains(uid));
+        left = rest;
+        let uids: Vec<u32> = hits.iter().map(|(uid, _)| *uid).collect();
+        store.set_category_for_uids(folder, &uids, c)?;
+        found.extend(hits.into_iter().map(|(_, msgid)| msgid));
+    }
+    Ok(found)
 }
 
 /// Fills `messages.category` from Gmail's category search, and the
