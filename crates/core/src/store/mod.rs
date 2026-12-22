@@ -1037,8 +1037,8 @@ impl Store {
     }
 
     /// Drops the oldest cached remote images until the rest add up to at
-    /// most `max_bytes`. Returns the blobs that no cached image and no
-    /// message uses any more, for the caller to delete.
+    /// most `max_bytes`. Returns the blobs that no cached image uses any
+    /// more, for the caller to delete from the store of remote images.
     pub fn remote_cache_trim(&mut self, max_bytes: u64) -> Result<Vec<BlobHash>> {
         let max = i64::try_from(max_bytes).unwrap_or(i64::MAX);
         let tx = write_tx(&mut self.conn)?;
@@ -1062,8 +1062,7 @@ impl Store {
                 tx.execute("DELETE FROM remote_cache WHERE url = ?1", [&url])?;
                 total -= size;
                 let used: bool = tx.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM remote_cache WHERE blob = ?1)
-                         OR EXISTS (SELECT 1 FROM blobs WHERE hash = ?1)",
+                    "SELECT EXISTS (SELECT 1 FROM remote_cache WHERE blob = ?1)",
                     [&blob],
                     |r| r.get(0),
                 )?;

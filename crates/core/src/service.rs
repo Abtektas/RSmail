@@ -91,6 +91,10 @@ pub struct MailService<S> {
     email: String,
     store: Mutex<Store>,
     blobs: BlobStore,
+    /// Cached remote images, apart from `blobs`: trimming the cache deletes
+    /// files, and must never reach a mail or an attachment with the same
+    /// bytes. Images cached in `blobs` by older builds are fetched again.
+    remote_blobs: BlobStore,
     bus: EventBus,
     connect: Arc<dyn Connect<S>>,
     /// A connection kept for on-demand reads (bodies, server search), so
@@ -183,6 +187,7 @@ where
             email: email.to_owned(),
             store: Mutex::new(store),
             blobs: BlobStore::new(data_dir.join("blobs")),
+            remote_blobs: BlobStore::new(data_dir.join("remote")),
             bus: EventBus::new(),
             connect: Arc::new(connect),
             on_demand: tokio::sync::Mutex::new(None),
@@ -518,25 +523,32 @@ where
             .ok_or(CoreError::NotFound)?;
         let cached = self.lock().remote_cached(&url)?;
         if let Some((mime, h)) = cached {
-            match self.blobs.get(&h) {
+            match self.remote_blobs.get(&h) {
                 Ok(bytes) => return Ok((mime, bytes)),
-                // Its blob went in a trim meanwhile: fetch it again.
+                // Its blob went in a trim meanwhile, or an older build
+                // cached it elsewhere: fetch it again.
                 Err(CoreError::NotFound) => {}
                 Err(e) => return Err(e),
             }
         }
         let (mime, bytes) = self.remote.fetch_image(&url).await?;
-        let h = self.blobs.put(&bytes)?;
+        self.cache_remote(&url, &mime, &bytes, REMOTE_CACHE_MAX_BYTES)?;
+        Ok((mime, bytes))
+    }
+
+    /// Caches a fetched image, then drops the oldest ones over `max_bytes`.
+    fn cache_remote(&self, url: &str, mime: &str, bytes: &[u8], max_bytes: u64) -> Result<()> {
+        let h = self.remote_blobs.put(bytes)?;
         let unused = {
             let mut st = self.lock();
-            st.remote_cache_put(&url, &mime, &h, bytes.len() as u64)?;
-            st.remote_cache_trim(REMOTE_CACHE_MAX_BYTES)?
+            st.remote_cache_put(url, mime, &h, bytes.len() as u64)?;
+            st.remote_cache_trim(max_bytes)?
         };
         for u in unused {
             // Best effort: a blob left behind is only wasted space.
-            let _ = self.blobs.remove(&u);
+            let _ = self.remote_blobs.remove(&u);
         }
-        Ok((mime, bytes))
+        Ok(())
     }
 
     /// Local search only: never touches the network.
@@ -866,5 +878,42 @@ fn mime_of(path: &Path) -> &'static str {
         "mp4" => "video/mp4",
         "mov" => "video/quicktime",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::FakeImap;
+
+    /// The same image can be in the cache and attached to a draft. An
+    /// attachment is in no table until the draft is saved.
+    #[test]
+    fn trimming_the_image_cache_keeps_attachments() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = MailService::<FakeImap>::with_connector(dir.path(), "u@example.com", || async {
+            Err(CoreError::NotFound)
+        })
+        .unwrap();
+        let file = dir.path().join("logo.gif");
+        std::fs::write(&file, b"GIF89a").unwrap();
+        let attached = svc.attach_files(vec![file]).unwrap().remove(0);
+
+        svc.cache_remote("https://a/logo.gif", "image/gif", b"GIF89a", 6)
+            .unwrap();
+        assert!(
+            svc.lock()
+                .remote_cached("https://a/logo.gif")
+                .unwrap()
+                .is_some()
+        );
+        svc.cache_remote("https://a/new.gif", "image/gif", b"GIF87a", 6)
+            .unwrap();
+        assert_eq!(
+            svc.lock().remote_cached("https://a/logo.gif").unwrap(),
+            None
+        );
+
+        assert_eq!(svc.blobs.get(&attached.blob).unwrap(), b"GIF89a");
     }
 }

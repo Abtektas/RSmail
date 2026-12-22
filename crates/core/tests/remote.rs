@@ -193,14 +193,6 @@ fn remote_cache_trim_drops_oldest_and_frees_unused_blobs() {
     assert_eq!(f.store.remote_cached("https://a/2").unwrap(), None);
     assert!(f.store.remote_cached("https://a/3").unwrap().is_some());
     assert!(f.store.remote_cached("https://a/4").unwrap().is_some());
-    // A blob a message also uses is never handed back for deletion.
-    rusqlite::Connection::open(f.dir.path().join("mail.db"))
-        .unwrap()
-        .execute(
-            "INSERT INTO blobs (hash, size, refcount) VALUES (?1, 40, 1)",
-            [&h('c').0],
-        )
-        .unwrap();
-    assert_eq!(f.store.remote_cache_trim(0).unwrap(), vec![h('b')]);
+    assert_eq!(f.store.remote_cache_trim(0).unwrap(), vec![h('b'), h('c')]);
     assert_eq!(f.store.remote_cached("https://a/4").unwrap(), None);
 }
