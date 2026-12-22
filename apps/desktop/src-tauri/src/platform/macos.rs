@@ -1,11 +1,15 @@
 //! macOS file hand-off: Gatekeeper quarantine on files written from mail,
-//! and safe file names. Also the App Nap guard.
+//! and safe file names. Also the App Nap guard and the end of fullscreen.
 
-use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
+use block2::RcBlock;
+use objc2_foundation::{
+    NSActivityOptions, NSNotification, NSNotificationCenter, NSProcessInfo, NSString,
+};
 use std::ffi::CString;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+use std::ptr::NonNull;
 
 const MAX_NAME: usize = 200;
 
@@ -18,6 +22,24 @@ pub fn prevent_app_nap() {
     );
     // The activity must outlive this call: the token is never released.
     std::mem::forget(activity);
+}
+
+/// Calls `f` on the main thread each time a window has left fullscreen, its
+/// animation included. Lasts until the app quits.
+pub fn on_fullscreen_exit(f: impl Fn() + Send + Sync + 'static) {
+    let block = RcBlock::new(move |_: NonNull<NSNotification>| f());
+    // SAFETY: the block takes the notification it is declared with, and is
+    // `Send` and `Sync`. AppKit posts this one on the main thread.
+    let observer = unsafe {
+        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(&NSString::from_str("NSWindowDidExitFullScreenNotification")),
+            None,
+            None,
+            &block,
+        )
+    };
+    // The observer must outlive this call: it is never removed.
+    std::mem::forget(observer);
 }
 
 /// Marks `path` as downloaded by RSmail, so Gatekeeper checks it before it
