@@ -270,29 +270,85 @@ pub(crate) fn readable_text(text: &str) -> String {
     strip_markup(&strip_markup(text))
 }
 
+/// Elements whose content is not shown.
+const HIDDEN: [&str; 4] = ["head", "style", "script", "template"];
+
 fn strip_markup(text: &str) -> String {
-    let mut pieces = text.split('<');
+    let mut split = text.split('<');
     let mut escaped = String::with_capacity(text.len());
-    escaped.push_str(pieces.next().unwrap_or_default());
-    for rest in pieces {
-        escaped.push_str(if starts_markup(rest) { "<" } else { "&lt;" });
-        escaped.push_str(rest);
+    escaped.push_str(split.next().unwrap_or_default());
+    let pieces: Vec<&str> = split.collect();
+    let last_tag = |name: &str| {
+        pieces
+            .iter()
+            .rposition(|p| split_tag(p).is_some_and(|(n, _)| n.eq_ignore_ascii_case(name)))
+    };
+    // Content is hidden only in an HTML document, not in a mail that quotes
+    // some code, and only up to an end tag or `-->` that is really there:
+    // without one the rest of the text would go too.
+    let document = ["!doctype", "html", "body"]
+        .iter()
+        .any(|name| last_tag(name).is_some());
+    let hidden_until = HIDDEN.map(|name| document.then(|| last_tag(&format!("/{name}"))).flatten());
+    let comment_until = pieces.iter().rposition(|p| p.contains("-->"));
+    for (i, rest) in pieces.iter().enumerate() {
+        if (rest.starts_with("!--") && comment_until >= Some(i))
+            || (rest.starts_with("![") && rest.contains('>'))
+        {
+            escaped.push('<');
+            escaped.push_str(rest);
+        } else if let Some((name, after)) = split_tag(rest) {
+            let bare = name.trim_start_matches('/');
+            let hidden = HIDDEN.iter().position(|h| h.eq_ignore_ascii_case(bare));
+            if hidden.is_none_or(|h| hidden_until[h] >= Some(i)) {
+                // Without its attributes: a quote that is never closed in
+                // one would hide all the text behind it.
+                escaped.extend(["<", name, ">", after]);
+            } else {
+                escaped.extend([" ", after]);
+            }
+        } else {
+            escaped.push_str("&lt;");
+            escaped.push_str(rest);
+        }
     }
     html_to_text(&escaped)
 }
 
-/// Whether `rest`, the text between one `<` and the next, continues the
-/// first one as a tag or a comment.
-fn starts_markup(rest: &str) -> bool {
-    if rest.starts_with("!--") || rest.starts_with("![") {
-        return true;
+/// Splits `rest`, the text between one `<` and the next, into a tag's name
+/// (with the `/` of an end tag) and the text behind the tag. `None` if it is
+/// not an HTML tag.
+fn split_tag(rest: &str) -> Option<(&str, &str)> {
+    let slash = usize::from(rest.starts_with('/'));
+    let len = rest[slash..].find(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')?;
+    let (name, attrs) = rest.split_at(slash + len);
+    if !HTML_TAGS
+        .iter()
+        .any(|t| t.eq_ignore_ascii_case(&name[slash..]))
+    {
+        return None;
     }
-    let tag = rest.strip_prefix('/').unwrap_or(rest);
-    let name = tag
-        .split(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
-        .next()
-        .unwrap_or_default();
-    rest.contains('>') && HTML_TAGS.iter().any(|t| t.eq_ignore_ascii_case(name))
+    let end = tag_end(attrs).or_else(|| attrs.find('>'))?;
+    Some((name, &attrs[end + 1..]))
+}
+
+/// Where the `>` that ends a tag is, passing over those in quoted attribute
+/// values.
+fn tag_end(attrs: &str) -> Option<usize> {
+    let mut pos = 0;
+    loop {
+        let at = pos + attrs[pos..].find(['=', '>'])?;
+        if attrs[at..].starts_with('>') {
+            return Some(at);
+        }
+        pos = at + 1;
+        let value = attrs[pos..].trim_start();
+        if let Some(quote) = value.chars().next().filter(|c| matches!(c, '"' | '\''))
+            && let Some(len) = value[1..].find(quote)
+        {
+            pos = attrs.len() - value.len() + len + 2;
+        }
+    }
 }
 
 /// The decoded bytes of part `idx` (as listed in [`ParsedMessage::parts`]).

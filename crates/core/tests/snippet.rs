@@ -48,6 +48,40 @@ fn tags_in_a_plain_part_are_removed() {
 }
 
 #[test]
+fn an_unclosed_quote_in_a_tag_hides_no_text() {
+    for tag in ["<a href=\"https://example.com>", "<a href='x title=\"y\">"] {
+        assert_eq!(
+            plain(&format!("Hi {tag}link</a> and the \"last\" <b>words</b>")),
+            "Hi link and the \"last\" words"
+        );
+    }
+    assert_eq!(plain("A <img alt=\"a > b\" src='x'>picture"), "A picture");
+}
+
+#[test]
+fn an_element_that_is_never_closed_hides_no_text() {
+    for tag in ["head", "style", "script", "template"] {
+        assert_eq!(
+            plain(&format!("<html><{tag}><body>Hello there</body></html>")),
+            "Hello there",
+            "{tag}"
+        );
+    }
+    assert_eq!(
+        plain("Start with <!-- and go on"),
+        "Start with <!-- and go on"
+    );
+}
+
+#[test]
+fn quoted_code_keeps_its_content() {
+    assert_eq!(
+        plain("Put <script>start(1)</script> before Vec<String> in it"),
+        "Put start(1) before Vec<String> in it"
+    );
+}
+
+#[test]
 fn a_whole_document_in_a_plain_part_is_reduced_to_its_text() {
     let body = "<!DOCTYPE html>\n<html><head><title>T</title><style>p { color: red }</style></head>\n\
                 <body><!-- note --><table><tr><td>Hello</td><td>there</td></tr></table></body></html>";
