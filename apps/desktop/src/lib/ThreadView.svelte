@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { typingIn } from './keys';
   import { api, type ActionName, type BodyInfo, type Message, type Scope, type ThreadDetail } from './api';
   import { performReporting, toolbarActions } from './actions';
@@ -13,7 +14,18 @@
   import { strings } from './strings';
   import { showToast } from './toast';
 
-  let { thrid, scope, onclose }: { thrid: string; scope?: Scope; onclose: () => void } = $props();
+  let {
+    thrid,
+    scope,
+    changed = 0,
+    onclose,
+  }: {
+    thrid: string;
+    scope?: Scope;
+    /** Grows each time a thread changed. */
+    changed?: number;
+    onclose: () => void;
+  } = $props();
 
   type Body = { state: 'loading' } | { state: 'failed' } | { state: 'ready'; info: BodyInfo };
 
@@ -39,8 +51,16 @@
   }
   const now = new Date();
 
+  /** Messages shown while the window had the focus. Marking the thread
+   * unread must not be undone by the reload that follows. */
+  let seen = new Set<string>();
+
+  /** By value: opening the thread that is already open must not reset it. */
+  const current = $derived(thrid);
+
   $effect(() => {
-    const id = thrid;
+    const id = current;
+    seen = new Set();
     thread = null;
     reply = null;
     expanded = {};
@@ -49,12 +69,31 @@
     api.getThread(id).then((t) => {
       if (id !== thrid) return;
       thread = t;
-      // Once per opened thread: later `threads-changed` reloads do not re-run this effect.
+      for (const m of t.messages) seen.add(m.msgid);
       if (t.messages.some((m) => m.unread)) api.markRead(id).catch(() => {});
       const newest = t.messages.at(-1);
       if (newest) open(newest);
     });
   });
+
+  $effect(() => {
+    if (changed) untrack(update);
+  });
+
+  /** Shows mail that came in since, and marks it read once it can be seen. */
+  async function update() {
+    const id = thrid;
+    if (!thread) return;
+    const t = await api.getThread(id).catch(() => null);
+    if (!t || id !== thrid || !thread) return;
+    const known = new Set(thread.messages.map((m) => m.msgid));
+    thread = t;
+    const newest = t.messages.at(-1);
+    if (newest && !known.has(newest.msgid)) open(newest);
+    if (!document.hasFocus()) return;
+    if (t.messages.some((m) => m.unread && !seen.has(m.msgid))) api.markRead(id).catch(() => {});
+    for (const m of t.messages) seen.add(m.msgid);
+  }
 
   function open(m: Message) {
     expanded[m.msgid] = true;
@@ -104,7 +143,7 @@
   }
 </script>
 
-<svelte:window {onkeydown} />
+<svelte:window {onkeydown} onfocus={update} />
 
 <article>
   <div class="bar">

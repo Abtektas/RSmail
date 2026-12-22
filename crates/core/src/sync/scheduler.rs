@@ -11,6 +11,11 @@
 //! `ops_queued` notice starts a pass at once.
 //! Errors back off from 1 s to 5 min; a revoked sign-in pauses everything
 //! until `wake_now`.
+//! A wake replaces both connections: after sleep they can be dead without
+//! an error. A pass is never cut off for it, because a send or a draft
+//! upload cut short and looked up in Gmail a second later may not be found
+//! there yet, and would go out twice. The session's own timeout ends a pass
+//! that hangs on a dead connection.
 
 use crate::blobs::BlobStore;
 use crate::events::{CoreEvent, EventBus, SyncHealth, SyncProblem};
@@ -97,7 +102,8 @@ impl Drop for SchedulerHandle {
 }
 
 impl SchedulerHandle {
-    /// Sync now: after a system wake, a network change or a new sign-in.
+    /// Sync now, over new connections: after a system wake, a network
+    /// change or a new sign-in.
     pub fn wake_now(&self) {
         self.wake.send_modify(|n| *n += 1);
     }
@@ -312,7 +318,7 @@ where
                         };
                         match self.wait(pause, true).await {
                             Woke::Shutdown => return,
-                            Woke::Wake => self.next_deep = Instant::now(),
+                            Woke::Wake => break, // reconnect
                             Woke::Timer | Woke::Changed => {}
                         }
                     }
@@ -378,8 +384,12 @@ where
         // the window ends; one queued later sets `dirty` and stops them too.
         let send_at = self.store.next_send_at(self.acct)?;
         let stop = {
-            let dirty = self.dirty.clone();
-            move || dirty.load(Ordering::SeqCst) || send_at.is_some_and(|at| unix_now() >= at)
+            let (dirty, wake) = (self.dirty.clone(), self.wake.clone());
+            move || {
+                dirty.load(Ordering::SeqCst)
+                    || wake.has_changed().unwrap_or(false)
+                    || send_at.is_some_and(|at| unix_now() >= at)
+            }
         };
         // User actions first: the pass below must not look at stale server
         // state for messages the user already moved.
@@ -511,10 +521,13 @@ where
             }
         }
         self.emit_status();
-        !matches!(
-            self.wait(next_backoff(backoff), false).await,
-            Woke::Shutdown
-        )
+        match self.wait(next_backoff(backoff), false).await {
+            Woke::Shutdown => return false,
+            // The network may need a few seconds after a system wake.
+            Woke::Wake => *backoff = BACKOFF_MIN,
+            Woke::Timer | Woke::Changed => {}
+        }
+        true
     }
 
     /// Waits `dur`, or less if woken. Emits the health warning when its
@@ -538,7 +551,12 @@ where
                 _ = self.outbound.draft_saved.notified(), if listen_changed => continue,
             };
             match woke {
-                Some(w) => return w,
+                Some(w) => {
+                    if matches!(w, Woke::Wake) {
+                        self.next_deep = Instant::now();
+                    }
+                    return w;
+                }
                 None => {
                     self.warned = true;
                     self.emit_status();
@@ -624,6 +642,10 @@ where
                 let r = tokio::select! {
                     biased;
                     _ = self.stop.changed() => return,
+                    _ = self.wake.changed() => {
+                        backoff = BACKOFF_MIN;
+                        continue 'conn;
+                    }
                     r = conn.idle_wait(self.cfg.idle_reissue) => r,
                 };
                 match r {
@@ -654,7 +676,10 @@ where
         tokio::select! {
             biased;
             _ = self.stop.changed() => false,
-            _ = self.wake.changed() => true,
+            _ = self.wake.changed() => {
+                *backoff = BACKOFF_MIN;
+                true
+            }
             _ = sleep(d) => true,
         }
     }

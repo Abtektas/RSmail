@@ -4,6 +4,7 @@
 //! work while the window is hidden.
 
 use crate::autostart;
+use crate::notify;
 use crate::platform::macos::on_fullscreen_exit;
 use crate::settings::{self, SettingsFile};
 use crate::state::AppState;
@@ -219,9 +220,11 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
                 "open" => return show_window(app),
                 "quit" => return app.exit(0),
                 "login" => return autostart::clicked(app, &login),
-                "notifications" => notifications
-                    .is_checked()
-                    .map(|on| app.state::<SettingsFile>().update(|s| s.notifications = on)),
+                "notifications" => notifications.is_checked().map(|on| {
+                    let saved = app.state::<SettingsFile>().update(|s| s.notifications = on);
+                    notify::ask(app);
+                    saved
+                }),
                 "show_sender" => sender.is_checked().map(|on| {
                     app.state::<SettingsFile>()
                         .update(|s| s.show_sender_and_subject = on)

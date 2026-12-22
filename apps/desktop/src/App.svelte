@@ -57,6 +57,21 @@
     syncBusy = health.syncBusy;
   }
 
+  /** Goes where a clicked notification leads. An open composer stays. */
+  async function followTarget() {
+    if (!email) return;
+    const target = await api.takeTarget().catch(() => null);
+    if (!target) return;
+    clearSearch();
+    drafts = false;
+    view = 'primary';
+    if (target.kind === 'thread') open = { thrid: target.thrid };
+  }
+
+  $effect(() => {
+    api.threadOpen(open?.thrid ?? null).catch(() => {});
+  });
+
   onMount(() => {
     const offs = [
       onEvent<{ busy: boolean }>('sync-busy', (p) => (syncBusy = p.busy)),
@@ -66,6 +81,7 @@
         refresh();
       }),
       onEvent('new-mail', refresh),
+      onEvent('open-target', followTarget),
       onEvent('outbox-changed', countDrafts),
       onEvent('drafts-changed', countDrafts),
       onEvent('send-failed', countDrafts),
@@ -81,6 +97,8 @@
       .then((a) => {
         email = a;
         refresh();
+        // The click may have launched the app.
+        followTarget();
       });
     const tick = setInterval(() => (health = health && { ...health }), 30_000);
     return () => {
@@ -169,7 +187,7 @@
           <SearchView query={search} active={!open} onopen={(h) => (open = h)} />
         {/if}
         {#if open}
-          <ThreadView thrid={open.thrid} scope={search === null ? scopeOf(view) : undefined} onclose={() => (open = null)} />
+          <ThreadView thrid={open.thrid} {changed} scope={search === null ? scopeOf(view) : undefined} onclose={() => (open = null)} />
         {/if}
       </div>
     </section>

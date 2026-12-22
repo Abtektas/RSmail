@@ -305,6 +305,67 @@ async fn wake_now_triggers_immediate_shallow() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn promotion_is_categorised_when_new_mail_is_announced() {
+    let mut r = start(mailbox(3), None);
+    tokio::time::sleep(MIN).await;
+    drain(&mut r.rx);
+    r.fake.set_category(4, "promotions");
+    r.fake.add(meta(4, 4, 4, Flags::empty(), &["\\Inbox"]));
+    while !matches!(r.rx.recv().await.unwrap(), CoreEvent::NewMail(ids) if ids == [4]) {}
+    let store = Store::open(&r.db).unwrap();
+    let promotions = store
+        .list_threads(1, View::Inbox(Category::Promotions), None, 10)
+        .unwrap();
+    assert_eq!(
+        promotions.iter().map(|t| t.thrid).collect::<Vec<_>>(),
+        vec![4]
+    );
+    r.handle.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn wake_now_replaces_both_connections() {
+    let mut r = start(mailbox(3), None);
+    tokio::time::sleep(MIN).await;
+    assert_eq!(r.connects.load(Ordering::SeqCst), 2);
+    // The IDLE connection died in sleep: it reports nothing any more.
+    r.fake.hang_idle();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    r.handle.wake_now();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(r.connects.load(Ordering::SeqCst), 4);
+    drain(&mut r.rx);
+    r.fake.add(meta(4, 4, 4, Flags::empty(), &["\\Inbox"]));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(new_mail(&drain(&mut r.rx)), vec![4], "IDLE works again");
+    assert_eq!(r.connects.load(Ordering::SeqCst), 4, "one reconnect each");
+    r.handle.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn wake_now_starts_the_backoff_over() {
+    let mut r = start(
+        FakeImap::new(),
+        Some(|| CoreError::Io(std::io::ErrorKind::NetworkUnreachable.into())),
+    );
+    tokio::time::sleep(30 * MIN).await; // backoff at its maximum
+    r.handle.wake_now();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    // The network comes back a few seconds after the wake.
+    r.healed.store(true, Ordering::SeqCst);
+    drain(&mut r.rx);
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert!(
+        drain(&mut r.rx)
+            .iter()
+            .any(|e| matches!(e, CoreEvent::SyncStatus(h) if h.connected)),
+        "the worker still backs off"
+    );
+    assert!(!r.fake.idle_calls().is_empty(), "IDLE still backs off");
+    r.handle.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn new_mail_event_emitted_once() {
     let mut r = start(mailbox(5), None);
     tokio::time::sleep(MIN).await;

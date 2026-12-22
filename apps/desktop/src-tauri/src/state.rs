@@ -2,6 +2,7 @@
 
 use crate::dto;
 use crate::events::{Outgoing, forward};
+use crate::notify::{self, Target};
 use rsmail_core::CoreError;
 use rsmail_core::events::SyncProblem;
 use rsmail_core::gmail::{GmailSession, Idle, ImapOps};
@@ -30,6 +31,11 @@ pub struct AppState {
     problem: Mutex<Option<SyncProblem>>,
     /// The files of the last drop on the window.
     dropped: Mutex<Vec<PathBuf>>,
+    /// The thread the window shows, focused or not.
+    open_thread: Mutex<Option<u64>>,
+    /// What a clicked notification opens, until the window asks for it: the
+    /// click may have launched the app.
+    target: Mutex<Option<Target>>,
 }
 
 impl AppState {
@@ -43,6 +49,29 @@ impl AppState {
 
     pub fn sync_problem(&self) -> Option<SyncProblem> {
         self.problem.lock().unwrap().clone()
+    }
+
+    pub fn open_thread(&self) -> Option<u64> {
+        *self.open_thread.lock().unwrap()
+    }
+
+    pub fn set_open_thread(&self, thrid: Option<u64>) {
+        *self.open_thread.lock().unwrap() = thrid;
+    }
+
+    pub fn set_target(&self, target: Target) {
+        *self.target.lock().unwrap() = Some(target);
+    }
+
+    pub fn take_target(&self) -> Option<Target> {
+        self.target.lock().unwrap().take()
+    }
+
+    /// Syncs now, over new connections: the old ones do not survive a sleep.
+    pub fn wake(&self) {
+        if let Some(sync) = &*self.sync.lock().unwrap() {
+            sync.wake_now();
+        }
     }
 
     /// Keeps what a window that starts to listen later must still learn.
@@ -75,6 +104,7 @@ impl AppState {
         *self.problem.lock().unwrap() = None;
         tauri::async_runtime::spawn(forward(rx, move |o| {
             window.state::<AppState>().remember(&o);
+            notify::follow(&window, &o);
             emit(&window, o)
         }));
         match svc.start_sync() {
@@ -100,6 +130,7 @@ impl AppState {
             Err(e) => eprintln!("sync did not start: {e}"),
         }
         *self.svc.write().unwrap() = Some(svc);
+        notify::ask(app);
     }
 }
 
@@ -183,6 +214,16 @@ mod tests {
         let _sync = svc.start_sync().unwrap();
         wait.recv().await.unwrap();
         assert_eq!(state.sync_problem(), Some(SyncProblem::SignedOut));
+    }
+
+    #[test]
+    fn a_clicked_target_is_handed_out_once() {
+        let state = AppState::default();
+        assert_eq!(state.take_target(), None);
+        state.set_target(Target::Primary);
+        state.set_target(Target::Thread(7));
+        assert_eq!(state.take_target(), Some(Target::Thread(7)));
+        assert_eq!(state.take_target(), None);
     }
 
     #[test]

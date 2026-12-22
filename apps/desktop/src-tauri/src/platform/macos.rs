@@ -1,7 +1,9 @@
 //! macOS file hand-off: Gatekeeper quarantine on files written from mail,
-//! and safe file names. Also the App Nap guard and the end of fullscreen.
+//! and safe file names. Also the App Nap guard, the end of fullscreen and
+//! waking from sleep.
 
 use block2::RcBlock;
+use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
 use objc2_foundation::{
     NSActivityOptions, NSNotification, NSNotificationCenter, NSProcessInfo, NSString,
 };
@@ -33,6 +35,25 @@ pub fn on_fullscreen_exit(f: impl Fn() + Send + Sync + 'static) {
     let observer = unsafe {
         NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
             Some(&NSString::from_str("NSWindowDidExitFullScreenNotification")),
+            None,
+            None,
+            &block,
+        )
+    };
+    // The observer must outlive this call: it is never removed.
+    std::mem::forget(observer);
+}
+
+/// Calls `f` each time the Mac has woken from sleep. Lasts until the app quits.
+pub fn on_wake(f: impl Fn() + Send + Sync + 'static) {
+    let block = RcBlock::new(move |_: NonNull<NSNotification>| f());
+    // The workspace has its own center; the default one never hears of this.
+    let center = NSWorkspace::sharedWorkspace().notificationCenter();
+    // SAFETY: the block takes the notification it is declared with, and is
+    // `Send` and `Sync`, so any thread may call it.
+    let observer = unsafe {
+        center.addObserverForName_object_queue_usingBlock(
+            Some(NSWorkspaceDidWakeNotification),
             None,
             None,
             &block,

@@ -11,7 +11,7 @@ mod threads;
 pub use draft_sync::{DraftMessage, LinkedDraft, PendingUpload, RemoteDraft, TrashDue};
 pub use ops::*;
 pub use outbox::{OutboxId, OutboxRow};
-pub use threads::{Category, ThreadCursor, ThreadSummary, View};
+pub use threads::{Category, InboxMessage, ThreadCursor, ThreadSummary, View};
 
 use crate::blobs::BlobHash;
 use crate::gmail::FlagUpdate;
@@ -880,6 +880,30 @@ impl Store {
         Ok(())
     }
 
+    /// `(uid, gm_msgid)` of Inbox messages in `folder` without a category,
+    /// at `from_uid` or above, or received at `since` (Unix time) or later.
+    pub fn uncategorised_inbox(
+        &self,
+        folder: FolderId,
+        from_uid: u32,
+        since: i64,
+    ) -> Result<Vec<(u32, u64)>> {
+        // From the label: the Inbox is small, All Mail is not. SQLite keeps
+        // the order of a CROSS JOIN; left alone it walks the folder.
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT m.uid, m.gm_msgid FROM labels l
+             CROSS JOIN message_labels ml ON ml.label_id = l.id
+             CROSS JOIN messages m ON m.id = ml.message_id
+             WHERE l.name = '\\Inbox' AND m.folder_id = ?1 AND m.uid <> 0
+               AND m.category IS NULL AND (m.uid >= ?2 OR m.internal_date >= ?3)
+             ORDER BY m.uid",
+        )?;
+        let rows = stmt.query_map(params![folder, from_uid, since], |r| {
+            Ok((r.get(0)?, r.get::<_, i64>(1)? as u64))
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
     /// Indexes the plain-text body of a message for search.
     pub fn set_body_text(&mut self, acct: AccountId, gm_msgid: u64, text: &str) -> Result<()> {
         let tx = write_tx(&mut self.conn)?;
@@ -948,6 +972,16 @@ impl Store {
     /// Unread conversations in `view`, for the sidebar and tab counts.
     pub fn unread_threads(&self, acct: AccountId, view: View) -> Result<u32> {
         threads::unread(&self.conn, acct, &view)
+    }
+
+    /// Those of `gm_msgids` that are in the Inbox, oldest first.
+    pub fn inbox_messages(&self, acct: AccountId, gm_msgids: &[u64]) -> Result<Vec<InboxMessage>> {
+        threads::inbox_messages(&self.conn, acct, gm_msgids)
+    }
+
+    /// Those of `thrids` that have an unread message in `view`.
+    pub fn unread_of(&self, acct: AccountId, view: View, thrids: &[u64]) -> Result<Vec<u64>> {
+        threads::unread_of(&self.conn, acct, &view, thrids)
     }
 
     /// Full-text search over subject, addresses and body. Returns

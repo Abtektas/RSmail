@@ -82,6 +82,14 @@ async fn live_initial_sync_smoke() {
     assert!(!threads.is_empty());
 
     let primary = imap.search_raw("category:primary").await.unwrap();
+    // The same search among a few UIDs, as for new mail.
+    if let Some(&last) = primary.last() {
+        let found = imap
+            .search_raw_in(last..=last, "category:primary")
+            .await
+            .unwrap();
+        assert_eq!(found, vec![last]);
+    }
     let all_uids = imap.search_all_uids().await.unwrap();
     assert!(all_uids.len() >= primary.len());
     for f in [SpecialUse::Junk, SpecialUse::Trash] {

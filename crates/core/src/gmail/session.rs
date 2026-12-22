@@ -5,6 +5,7 @@
 //! (spike S8), and it also shows us unsolicited responses.
 
 use super::parse;
+use super::patience::Patience;
 use crate::auth::{TokenManager, xoauth2_payload};
 use crate::gmail::{FlagUpdate, Idle, IdleOutcome, ImapOps, SelectInfo, SpecialUse};
 use crate::store::{Flags, MessageMeta};
@@ -16,6 +17,7 @@ use async_imap::imap_proto::{
 };
 use futures_util::TryStreamExt;
 use std::collections::HashMap;
+use std::future::Future;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,14 +30,20 @@ use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 
 const HOST: &str = "imap.gmail.com";
 const PORT: u16 = 993;
+/// TCP, TLS and sign-in together.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Longest silence of the server during a command.
+const SILENCE_LIMIT: Duration = Duration::from_secs(60);
+/// The same for an APPEND: its last megabytes can sit in the socket's send
+/// buffer, and a slow line needs minutes for them.
+const APPEND_SILENCE_LIMIT: Duration = Duration::from_secs(5 * 60);
 /// Capabilities sync depends on.
 const REQUIRED_CAPS: [&str; 2] = ["X-GM-EXT-1", "CONDSTORE"];
 
 const META_ITEMS: &str = "UID FLAGS INTERNALDATE RFC822.SIZE MODSEQ X-GM-MSGID X-GM-THRID X-GM-LABELS \
     BODY.PEEK[HEADER.FIELDS (SUBJECT FROM TO CC MESSAGE-ID IN-REPLY-TO REFERENCES)]";
 
-type Session = async_imap::Session<TlsStream<TcpStream>>;
+type Session = async_imap::Session<Patience<TlsStream<TcpStream>>>;
 
 /// A logged-in IMAP connection to Gmail.
 pub struct GmailSession {
@@ -66,20 +74,22 @@ impl async_imap::Authenticator for &mut XOAuth2 {
 impl GmailSession {
     pub async fn connect(email: &str, tokens: &TokenManager) -> Result<GmailSession> {
         let token = tokens.access_token().await?;
+        timed(CONNECT_TIMEOUT, Self::sign_in(email, token)).await?
+    }
+
+    async fn sign_in(email: &str, token: String) -> Result<GmailSession> {
         let mut roots = RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         let config = ClientConfig::builder()
             .with_root_certificates(roots)
             .with_no_client_auth();
-        let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((HOST, PORT)))
-            .await
-            .map_err(|_| CoreError::Imap("connect timed out".into()))??;
+        let tcp = TcpStream::connect((HOST, PORT)).await?;
         let name = ServerName::try_from(HOST).expect("valid host name");
         let tls = TlsConnector::from(Arc::new(config))
             .connect(name, tcp)
             .await?;
 
-        let mut client = async_imap::Client::new(tls);
+        let mut client = async_imap::Client::new(Patience::new(tls, SILENCE_LIMIT));
         client
             .read_response()
             .await?
@@ -135,6 +145,15 @@ impl GmailSession {
             .ok_or_else(|| CoreError::Imap("connection lost".into()))
     }
 
+    /// Gives the connection up after an I/O error. After a timeout the late
+    /// answer would be read as that of the next command.
+    fn or_drop<T>(&mut self, r: Result<T>) -> Result<T> {
+        if matches!(r, Err(CoreError::Io(_))) {
+            self.session = None;
+        }
+        r
+    }
+
     /// Sends one command and hands every untagged response to `on` until
     /// the command completes. `verb` names the command in errors; the full
     /// command can hold search terms and is never put in an error.
@@ -144,12 +163,12 @@ impl GmailSession {
         cmd: &str,
         mut on: impl FnMut(&Response<'_>),
     ) -> Result<()> {
-        let id = self.conn()?.run_command(cmd).await.map_err(imap_err)?;
+        let sent = self.conn()?.run_command(cmd).await.map_err(imap_err);
+        let id = self.or_drop(sent)?;
         loop {
+            let read = self.conn()?.read_response().await;
             let resp = self
-                .conn()?
-                .read_response()
-                .await?
+                .or_drop(read.map_err(CoreError::Io))?
                 .ok_or_else(|| CoreError::Imap("connection closed".into()))?;
             match resp.parsed() {
                 Response::Done {
@@ -216,6 +235,24 @@ fn no_or_bad(verb: &str, is_no: bool, info: &str) -> CoreError {
             if is_no { "No " } else { "Bad " }
         ))
     }
+}
+
+/// Fails when `f` takes longer than `max`.
+async fn timed<T>(max: Duration, f: impl Future<Output = T>) -> Result<T> {
+    tokio::time::timeout(max, f)
+        .await
+        .map_err(|_| CoreError::Imap("the server did not answer".into()))
+}
+
+/// The `X-GM-RAW` search key for a query in Gmail's own syntax.
+fn gm_raw(query: &str) -> Result<String> {
+    if !query.is_ascii() || query.contains(['\r', '\n']) {
+        // Non-ASCII needs CHARSET UTF-8 with a literal; no caller needs
+        // it yet.
+        return Err(CoreError::Imap("X-GM-RAW query must be ASCII".into()));
+    }
+    let quoted = query.replace('\\', "\\\\").replace('"', "\\\"");
+    Ok(format!("X-GM-RAW \"{quoted}\""))
 }
 
 /// `3,4,5` for a UID set.
@@ -298,11 +335,8 @@ impl ImapOps for GmailSession {
             .get(&folder)
             .ok_or_else(|| CoreError::Imap(format!("no {} folder", folder.attr())))?
             .clone();
-        let mb = self
-            .conn()?
-            .select_condstore(&path)
-            .await
-            .map_err(imap_err)?;
+        let mb = self.conn()?.select_condstore(&path).await;
+        let mb = self.or_drop(mb.map_err(imap_err))?;
         let missing = |what: &str| CoreError::Imap(format!("SELECT without {what}"));
         Ok(SelectInfo {
             uidvalidity: mb.uid_validity.ok_or_else(|| missing("UIDVALIDITY"))?,
@@ -355,15 +389,21 @@ impl ImapOps for GmailSession {
     }
 
     async fn search_raw(&mut self, gmail_query: &str) -> Result<Vec<u32>> {
-        if !gmail_query.is_ascii() || gmail_query.contains(['\r', '\n']) {
-            // Non-ASCII needs CHARSET UTF-8 with a literal; no caller needs
-            // it yet.
-            return Err(CoreError::Imap("X-GM-RAW query must be ASCII".into()));
-        }
-        let quoted = gmail_query.replace('\\', "\\\\").replace('"', "\\\"");
+        let key = gm_raw(gmail_query)?;
+        self.uid_search("UID SEARCH X-GM-RAW", &format!("UID SEARCH {key}"))
+            .await
+    }
+
+    async fn search_raw_in(
+        &mut self,
+        uids: RangeInclusive<u32>,
+        gmail_query: &str,
+    ) -> Result<Vec<u32>> {
+        let key = gm_raw(gmail_query)?;
+        let (lo, hi) = uids.into_inner();
         self.uid_search(
             "UID SEARCH X-GM-RAW",
-            &format!("UID SEARCH X-GM-RAW \"{quoted}\""),
+            &format!("UID SEARCH UID {lo}:{hi} {key}"),
         )
         .await
     }
@@ -458,7 +498,10 @@ impl ImapOps for GmailSession {
             .replace('\\', "\\\\")
             .replace('"', "\\\"");
         let head = format!("APPEND \"{path}\" (\\Draft \\Seen)");
-        let done = append(self.conn()?, &head, raw).await;
+        let conn = self.conn()?;
+        conn.get_mut().set_limit(Some(APPEND_SILENCE_LIMIT));
+        let done = append(conn, &head, raw).await;
+        conn.get_mut().set_limit(Some(SILENCE_LIMIT));
         if !matches!(
             done,
             Ok(()) | Err(CoreError::Rejected(_) | CoreError::Throttled)
@@ -555,12 +598,16 @@ impl GmailSession {
 
 impl Idle for GmailSession {
     async fn idle_wait(&mut self, max: Duration) -> Result<IdleOutcome> {
-        let session = self
+        let mut session = self
             .session
             .take()
             .ok_or_else(|| CoreError::Imap("connection lost".into()))?;
+        // Silence is normal here; `max` ends it.
+        session.get_mut().set_limit(None);
         let mut handle = session.idle();
-        handle.init().await.map_err(imap_err)?;
+        timed(SILENCE_LIMIT, handle.init())
+            .await?
+            .map_err(imap_err)?;
         let deadline = tokio::time::Instant::now() + max;
         let outcome = loop {
             let left = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -586,7 +633,10 @@ impl Idle for GmailSession {
                 }
             }
         };
-        self.session = Some(handle.done().await.map_err(imap_err)?);
+        let done = timed(SILENCE_LIMIT, handle.done()).await?;
+        let mut session = done.map_err(imap_err)?;
+        session.get_mut().set_limit(Some(SILENCE_LIMIT));
+        self.session = Some(session);
         Ok(outcome)
     }
 }
@@ -601,6 +651,16 @@ fn imap_err(e: async_imap::error::Error) -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_query_is_quoted() {
+        assert_eq!(
+            gm_raw("category:primary").unwrap(),
+            "X-GM-RAW \"category:primary\""
+        );
+        assert_eq!(gm_raw(r#"a"b\c"#).unwrap(), r#"X-GM-RAW "a\"b\\c""#);
+        assert!(gm_raw("a\r\nb").is_err());
+    }
 
     #[test]
     fn no_text_classification() {

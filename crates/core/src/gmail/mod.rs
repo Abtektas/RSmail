@@ -3,6 +3,7 @@
 pub mod labels;
 mod parse;
 pub(crate) use parse::{format_mailbox, read_sender, trusted_sender};
+mod patience;
 mod session;
 
 pub use session::GmailSession;
@@ -76,6 +77,12 @@ pub trait ImapOps {
     fn search_all_uids(&mut self) -> impl Future<Output = Result<Vec<u32>>> + Send;
     /// `UID SEARCH X-GM-RAW`, Gmail's own search syntax.
     fn search_raw(&mut self, gmail_query: &str) -> impl Future<Output = Result<Vec<u32>>> + Send;
+    /// [`ImapOps::search_raw`] among `uids` only.
+    fn search_raw_in(
+        &mut self,
+        uids: RangeInclusive<u32>,
+        gmail_query: &str,
+    ) -> impl Future<Output = Result<Vec<u32>>> + Send;
     /// The whole RFC 822 message (`BODY.PEEK[]`).
     fn fetch_raw(&mut self, uid: u32) -> impl Future<Output = Result<Vec<u8>>> + Send;
     /// `UID STORE ±X-GM-LABELS`, without `.SILENT`. Returns the UIDs the

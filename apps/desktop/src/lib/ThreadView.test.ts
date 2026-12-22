@@ -195,3 +195,42 @@ test('draft_in_a_thread_can_be_edited_and_is_not_replied_to', async () => {
   await flush();
   expect(newReply).toHaveBeenCalledWith('20', false);
 });
+
+const mail = (msgid: string, unread: boolean) => ({
+  msgid,
+  from: { name: 'Ann', address: 'ann@x.no', raw: '' },
+  to: [],
+  cc: [],
+  date: 1,
+  snippet: null,
+  hasAttachments: false,
+  unread,
+  draft: false,
+});
+
+test('new_mail_shows_in_the_open_thread_and_is_read_once_in_sight', async () => {
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+  const thread = (...messages: ReturnType<typeof mail>[]) => ({ thrid: '7', subject: 'S', scope: 'mail', messages });
+  markRead.mockReset().mockResolvedValue(undefined);
+  loadBody.mockReset().mockResolvedValue({ remoteCount: 0, spam: false, attachments: [] });
+  getThread.mockReset().mockResolvedValue(thread(mail('1', false)));
+  const { rerender } = render(ThreadView, { thrid: '7', changed: 0, onclose: () => {} });
+  await flush();
+
+  getThread.mockResolvedValue(thread(mail('1', false), mail('2', true)));
+  await rerender({ changed: 1 });
+  await flush();
+  expect(loadBody).toHaveBeenLastCalledWith('2');
+  expect(markRead).not.toHaveBeenCalled();
+
+  focus.mockReturnValue(true);
+  await fireEvent.focus(window);
+  await flush();
+  expect(markRead).toHaveBeenCalledTimes(1);
+
+  // "Mark as unread" on mail already seen stays.
+  await rerender({ changed: 2 });
+  await flush();
+  expect(markRead).toHaveBeenCalledTimes(1);
+  focus.mockRestore();
+});
