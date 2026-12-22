@@ -52,7 +52,7 @@ export const strings = {
   open: 'Open',
   save: 'Save',
   saved: (path: string) => `Saved to ${path}`,
-  executableTitle: 'This file can run programs',
+  executableTitle: 'This file can run programs or open a website',
   executableBody: (name: string) =>
     `${name} can change your Mac. Open it only if you expected it from this sender.`,
   toasts: {

@@ -165,9 +165,17 @@ pub(crate) fn trusted_sender(m: &Message<'_>) -> Option<(Option<String>, String)
     let written = written_address(&raw_from(m))?;
     let ok = address == written
         && address.matches('@').count() == 1
-        && !address.contains(|c: char| "<>\"".contains(c) || c.is_whitespace());
+        && !address.contains(|c: char| "<>\"".contains(c) || c.is_whitespace() || is_invisible(c));
     let name = mailbox.name().filter(|n| !n.trim().is_empty());
     ok.then(|| (name.map(str::to_owned), address.to_owned()))
+}
+
+/// Control, zero-width and bidi characters: an address holding one does not
+/// read as what it is.
+fn is_invisible(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{feff}')
 }
 
 fn from_headers<'a>(m: &'a Message<'_>) -> impl Iterator<Item = &'a [u8]> {
@@ -372,6 +380,8 @@ mod tests {
             "From: a@x.no\r\nFrom: b@y.no",
             "From: \"x<news@shop.no>\"@evil.test",
             "From: \"Shop <news@shop.no>\"",
+            "From: Shop <\u{202e}on.pohs@x.no>",
+            "From: Shop <news@shop.no\u{200b}.evil.test>",
             "Subject: none",
         ] {
             assert_eq!(sender(header), None, "{header}");

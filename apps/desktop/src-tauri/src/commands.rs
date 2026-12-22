@@ -204,6 +204,16 @@ mod tests {
     }
 
     #[test]
+    fn link_preview_is_off() {
+        // A force click would load the link's page in a popover, unconfirmed.
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        for w in conf["app"]["windows"].as_array().unwrap() {
+            assert_eq!(w["allowLinkPreview"], false);
+        }
+    }
+
+    #[test]
     fn open_link_allows_only_web_and_mail() {
         use super::link_allowed;
         assert!(link_allowed("https://dnb.no/x"));
