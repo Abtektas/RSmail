@@ -10,15 +10,40 @@ use rsmail_core::service::default_data_dir;
 use rsmail_core::store::{Category, View};
 use serde_json::Value;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Listener, Manager};
+use tauri::{AppHandle, Listener, Manager, Window};
 
 const TRAY: &str = "main";
 
+/// The window was closed in fullscreen and is hidden once it has left it.
+static HIDE_AFTER_FULLSCREEN: AtomicBool = AtomicBool::new(false);
+
+/// Hides the window. A fullscreen window leaves fullscreen first: hidden
+/// at once, it would leave its Space behind, empty and black.
+pub fn hide_window(window: &Window) {
+    if window.is_fullscreen().unwrap_or(false) {
+        HIDE_AFTER_FULLSCREEN.store(true, Ordering::Relaxed);
+        let _ = window.set_fullscreen(false);
+    } else {
+        let _ = window.hide();
+    }
+}
+
+/// Call when the window was resized or moved: the end of fullscreen has no
+/// event of its own, but both of these follow it.
+pub fn finish_hiding(window: &Window) {
+    if HIDE_AFTER_FULLSCREEN.load(Ordering::Relaxed) && !window.is_fullscreen().unwrap_or(true) {
+        HIDE_AFTER_FULLSCREEN.store(false, Ordering::Relaxed);
+        let _ = window.hide();
+    }
+}
+
 /// Shows and focuses the window, also from hidden or minimised.
 pub fn show_window(app: &AppHandle) {
+    HIDE_AFTER_FULLSCREEN.store(false, Ordering::Relaxed);
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
         let _ = w.unminimize();
