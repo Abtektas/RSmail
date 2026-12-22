@@ -2,7 +2,7 @@
 
 use rsmail_core::events::CoreEvent;
 use rsmail_core::service::{MailService, default_data_dir};
-use rsmail_core::store::{Category, Flags, View};
+use rsmail_core::store::{Category, Flags, Sender, View};
 use rsmail_core::{AuthError, CoreError, Result};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -123,8 +123,8 @@ async fn run(args: &[String]) -> std::result::Result<(), Failure> {
                     "{} {:>20} {unread} {:<28} {}{count}",
                     fmt_date(t.last_date),
                     t.thrid,
-                    clip(&t.participants, 28),
-                    t.subject
+                    clip(&term_line(&names(&t.participants)), 28),
+                    term_line(&t.subject)
                 );
             }
         }
@@ -135,11 +135,11 @@ async fn run(args: &[String]) -> std::result::Result<(), Failure> {
                 .ok_or(Failure::Usage)?;
             let svc = MailService::open(&dir)?;
             let thread = svc.get_thread(thrid)?;
-            println!("{}\n", thread.subject);
+            println!("{}\n", term_line(&thread.subject));
             for m in thread.messages {
-                println!("From: {}", m.from);
+                println!("From: {}", term_line(&m.from.raw));
                 if !m.to.is_empty() {
-                    println!("To:   {}", m.to.join(", "));
+                    println!("To:   {}", term_line(&m.to.join(", ")));
                 }
                 println!(
                     "Date: {}{}",
@@ -153,13 +153,13 @@ async fn run(args: &[String]) -> std::result::Result<(), Failure> {
                 let body = svc.get_message_body(m.gm_msgid).await?;
                 println!(
                     "\n{}\n",
-                    body.text.as_deref().unwrap_or("[no text body]").trim_end()
+                    term_text(body.text.as_deref().unwrap_or("[no text body]").trim_end())
                 );
                 for p in &body.parts {
                     println!(
                         "  [{}] {} ({} bytes)",
-                        p.mime,
-                        p.filename.as_deref().unwrap_or("-"),
+                        term_line(&p.mime),
+                        term_line(p.filename.as_deref().unwrap_or("-")),
                         p.size
                     );
                 }
@@ -175,7 +175,12 @@ async fn run(args: &[String]) -> std::result::Result<(), Failure> {
             let limit = limit(rest)?;
             let print = |h: &rsmail_core::search::SearchHit| {
                 let subject: String = h.subject.iter().map(|s| s.text.as_str()).collect();
-                println!("{} {:<28} {}", fmt_date(h.date), clip(&h.from, 28), subject);
+                println!(
+                    "{} {:<28} {}",
+                    fmt_date(h.date),
+                    clip(&term_line(&h.from.raw), 28),
+                    term_line(&subject)
+                );
             };
             let local = svc.search_local(q, limit)?;
             local.iter().for_each(print);
@@ -227,7 +232,11 @@ async fn sync(svc: &MailService<rsmail_core::gmail::GmailSession>, once: bool) -
                 Ok(CoreEvent::NewMail(ids)) => {
                     for id in ids {
                         if let Ok(m) = svc.get_message(id) {
-                            println!("new: {} | {}", clip(&m.from, 28), m.subject);
+                            println!(
+                                "new: {} | {}",
+                                clip(&term_line(&m.from.raw), 28),
+                                term_line(&m.subject)
+                            );
                         }
                     }
                 }
@@ -238,14 +247,25 @@ async fn sync(svc: &MailService<rsmail_core::gmail::GmailSession>, once: bool) -
                 }
                 Ok(CoreEvent::AuthRequired) => println!("Sign-in expired. Run: mailctl login ..."),
                 Ok(CoreEvent::OpFailed { kind, subject, .. }) => {
-                    println!("Action failed ({kind}): {subject}")
+                    println!("Action failed ({kind}): {}", term_line(&subject))
                 }
-                Ok(CoreEvent::ThreadsChanged(_)) | Err(_) => {}
+                Ok(CoreEvent::SendFailed { reason, .. }) => println!("Send failed: {reason}"),
+                Ok(CoreEvent::SendRetrying { reason, .. }) => {
+                    println!("Not sent yet, will retry: {reason}")
+                }
+                Ok(CoreEvent::Sent { .. } | CoreEvent::OutboxChanged)
+                | Ok(CoreEvent::ThreadsChanged(_))
+                | Err(_) => {}
             },
         }
     }
     handle.shutdown().await;
     Ok(())
+}
+
+fn names(senders: &[Sender]) -> String {
+    let names: Vec<&str> = senders.iter().map(|s| s.raw.as_str()).collect();
+    names.join(", ")
 }
 
 fn clip(s: &str, n: usize) -> String {
@@ -254,6 +274,37 @@ fn clip(s: &str, n: usize) -> String {
     } else {
         s.chars().take(n - 1).chain(['…']).collect()
     }
+}
+
+/// Mail text for a one-line terminal field (subject, address, file name).
+/// Control characters (C0 including line breaks, DEL, C1) and bidi
+/// overrides become visible escapes such as `\x1b`, so a sender cannot
+/// send escape sequences to the terminal or fake extra lines. Tabs stay.
+fn term_line(s: &str) -> String {
+    escape_controls(s, false)
+}
+
+/// Like [`term_line`] for a multi-line mail body: `\n` and `\r\n` stay.
+fn term_text(s: &str) -> String {
+    escape_controls(s, true)
+}
+
+fn escape_controls(s: &str, keep_line_breaks: bool) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        let line_break = c == '\n' || (c == '\r' && chars.peek() == Some(&'\n'));
+        let bidi = matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        if c == '\t' || (keep_line_breaks && line_break) || !(c.is_control() || bidi) {
+            out.push(c);
+        } else if bidi {
+            let _ = write!(out, "\\u{{{:04x}}}", c as u32);
+        } else {
+            let _ = write!(out, "\\x{:02x}", c as u32);
+        }
+    }
+    out
 }
 
 /// `YYYY-MM-DD HH:MM` in the local time zone.
@@ -300,5 +351,26 @@ mod tests {
     fn clips_long_names() {
         assert_eq!(clip("Ayşe Yılmaz", 20), "Ayşe Yılmaz");
         assert_eq!(clip("abcdef", 4), "abc…");
+    }
+
+    #[test]
+    fn escapes_terminal_controls_in_one_line_fields() {
+        assert_eq!(term_line("Ayşe Yılmaz\t<a@b.c>"), "Ayşe Yılmaz\t<a@b.c>");
+        assert_eq!(term_line("\x1b[2J\x1b[Hhi"), "\\x1b[2J\\x1b[Hhi");
+        assert_eq!(
+            term_line("\x1b]52;c;ZWNobyBoaQ==\x07"),
+            "\\x1b]52;c;ZWNobyBoaQ==\\x07"
+        );
+        assert_eq!(term_line("a\u{9b}31mb\u{7f}"), "a\\x9b31mb\\x7f");
+        assert_eq!(term_line("x\r\nFrom: fake"), "x\\x0d\\x0aFrom: fake");
+        assert_eq!(term_line("inv\u{202e}fdp.exe"), "inv\\u{202e}fdp.exe");
+        assert_eq!(term_line("\u{2066}a\u{2069}"), "\\u{2066}a\\u{2069}");
+    }
+
+    #[test]
+    fn keeps_line_breaks_in_bodies() {
+        assert_eq!(term_text("Hi,\r\n\tthanks\nBye"), "Hi,\r\n\tthanks\nBye");
+        assert_eq!(term_text("pay A\rpay B"), "pay A\\x0dpay B");
+        assert_eq!(term_text("a\x1b]0;title\x07\n"), "a\\x1b]0;title\\x07\n");
     }
 }

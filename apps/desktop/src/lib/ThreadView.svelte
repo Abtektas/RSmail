@@ -1,10 +1,13 @@
 <script lang="ts">
+  import { typingIn } from './keys';
   import { api, type ActionName, type BodyInfo, type Message, type Scope, type ThreadDetail } from './api';
   import { performReporting, toolbarActions } from './actions';
   import { ACTION_ICONS } from './actionIcons';
-  import { formatFullDate, formatListDate, senderAddress, senderNames } from './format';
-  import { linkMismatch } from './frameMessages';
+  import { formatFullDate, formatListDate, senderName, senderNames } from './format';
+  import { linkTarget, type LinkTarget } from './linkTarget';
   import Attachments from './Attachments.svelte';
+  import LinkDialog from './LinkDialog.svelte';
+  import ReplyBox from './ReplyBox.svelte';
   import MessageFrame from './MessageFrame.svelte';
   import { strings } from './strings';
 
@@ -17,14 +20,22 @@
   let bodies = $state<Record<string, Body>>({});
   let plain = $state<Record<string, boolean>>({});
   let images = $state<Record<string, boolean>>({});
-  let confirmLink = $state<{ url: string; text: string } | null>(null);
+  let confirmLink = $state<LinkTarget | null>(null);
+  /** The reply box under the last message; `n` reopens it on each button press. */
+  let reply = $state<{ mode: 'reply' | 'reply_all' | 'forward'; n: number } | null>(null);
+
+  function startReply(mode: 'reply' | 'reply_all' | 'forward') {
+    reply = { mode, n: (reply?.n ?? 0) + 1 };
+  }
   const now = new Date();
 
   $effect(() => {
     const id = thrid;
     thread = null;
+    reply = null;
     expanded = {};
     bodies = {};
+    confirmLink = null;
     api.getThread(id).then((t) => {
       if (id !== thrid) return;
       thread = t;
@@ -59,21 +70,27 @@
     if (done && CLOSING.includes(action)) onclose();
   }
 
-  function onlink(url: string, text: string) {
-    if (linkMismatch(text, url)) confirmLink = { url, text };
-    else api.openLink(url);
+  // Every link asks first: mail CSS and markup decide what the reader sees,
+  // so only the real target, shown outside the frame, can be trusted.
+  function onlink(url: string) {
+    confirmLink = linkTarget(url);
+  }
+
+  function answerLink(ok: boolean) {
+    if (ok && confirmLink) api.openLink(confirmLink.url);
+    confirmLink = null;
   }
 
   async function allow(m: Message) {
-    await api.allowSender(senderAddress(m.from));
+    if (!m.from.address) return;
+    await api.allowSender(m.from.address);
     images[m.msgid] = true;
   }
 
   function onkeydown(e: KeyboardEvent) {
-    if (e.key !== 'Escape' || e.defaultPrevented || e.target instanceof HTMLInputElement) return;
+    if (e.key !== 'Escape' || e.defaultPrevented || typingIn(e.target)) return;
     e.preventDefault();
-    if (confirmLink) confirmLink = null;
-    else onclose();
+    onclose();
   }
 </script>
 
@@ -92,6 +109,9 @@
             <svg viewBox="0 0 24 24" aria-hidden="true">{#each ACTION_ICONS[a] as d}<path {d} />{/each}</svg>
           </button>
         {/each}
+        <button class="text" onclick={() => startReply('reply')}>{strings.reply}</button>
+        <button class="text" onclick={() => startReply('reply_all')}>{strings.replyAll}</button>
+        <button class="text" onclick={() => startReply('forward')}>{strings.forward}</button>
       </div>
     {/if}
   </div>
@@ -102,8 +122,8 @@
         <section class="msg">
           <header>
             <div class="who">
-              <b>{senderNames(m.from)}</b>
-              <span class="addr">{senderAddress(m.from)}</span>
+              <b>{senderName(m.from)}</b>
+              {#if m.from.address}<span class="addr">{m.from.address}</span>{/if}
               {#if m.to.length}<div class="to">{strings.to} {senderNames(m.to.join(', '))}</div>{/if}
             </div>
             <time class="tabular">{formatFullDate(m.date)}</time>
@@ -125,7 +145,9 @@
                 <!-- Spam never loads remote content (Rust refuses it too). -->
                 {#if !body.info.spam}
                   <button onclick={() => (images[m.msgid] = true)}>{strings.showImages}</button>
-                  <button onclick={() => allow(m)}>{strings.alwaysFor(senderAddress(m.from))}</button>
+                  {#if m.from.address}
+                    <button onclick={() => allow(m)}>{strings.alwaysFor(m.from.address)}</button>
+                  {/if}
                 {/if}
               {/if}
             </div>
@@ -137,32 +159,22 @@
         </section>
       {:else}
         <button class="collapsed" onclick={() => open(m)}>
-          <b>{senderNames(m.from)}</b>
+          <b>{senderName(m.from)}</b>
           <span class="snip">{m.snippet ?? ''}</span>
           <time class="tabular">{formatListDate(m.date, now)}</time>
         </button>
       {/if}
     {/each}
+    {#if reply && thread.messages.length > 0}
+      {#key reply.n}
+        <ReplyBox msgid={thread.messages[thread.messages.length - 1].msgid} mode={reply.mode} onclose={() => (reply = null)} />
+      {/key}
+    {/if}
   {/if}
 </article>
 
 {#if confirmLink}
-  <div class="scrim" role="presentation" onclick={() => (confirmLink = null)}>
-    <div class="dialog" role="alertdialog" aria-modal="true" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={() => {}}>
-      <h2>{strings.linkMismatchTitle}</h2>
-      <p>{strings.linkMismatchBody(confirmLink.text.trim(), confirmLink.url)}</p>
-      <div class="actions">
-        <button onclick={() => (confirmLink = null)}>{strings.cancel}</button>
-        <button
-          class="danger"
-          onclick={() => {
-            api.openLink(confirmLink!.url);
-            confirmLink = null;
-          }}>{strings.openAnyway}</button
-        >
-      </div>
-    </div>
-  </div>
+  <LinkDialog target={confirmLink} onanswer={answerLink} />
 {/if}
 
 <style>
@@ -206,6 +218,16 @@
     stroke: currentColor;
     stroke-width: 2;
   }
+  .toolbar .text {
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--bg);
+    color: var(--ink2);
+    font: inherit;
+    font-size: 13px;
+    padding: 2px 10px;
+    margin-left: 4px;
+  }
   .toolbar {
     margin-left: auto;
     display: flex;
@@ -248,8 +270,7 @@
     font-size: 13px;
   }
   .tools button,
-  .fail button,
-  .actions button {
+  .fail button {
     border: 1px solid var(--line);
     border-radius: 6px;
     background: var(--bg);
@@ -299,37 +320,5 @@
   }
   .snip {
     color: var(--mute);
-  }
-  .scrim {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.35);
-    display: grid;
-    place-items: center;
-    z-index: 10;
-  }
-  .dialog {
-    background: var(--bg);
-    border-radius: 12px;
-    padding: 18px 20px;
-    max-width: 440px;
-    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
-    overflow-wrap: anywhere;
-  }
-  .dialog h2 {
-    margin: 0 0 6px;
-    font-size: 16px;
-  }
-  .dialog p {
-    margin: 0 0 16px;
-    color: var(--ink2);
-  }
-  .actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-  }
-  .danger {
-    color: var(--warn) !important;
   }
 </style>

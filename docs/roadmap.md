@@ -8,12 +8,14 @@ Design: [2026-12-10-gmail-client-design.md](2026-12-10-gmail-client-design.md). 
 | **F1a Core (headless)** | `crates/core` + `mailctl` command-line tool | `mailctl sync` syncs a real account, `list/show/search` work correctly, new mail shows up within 10 s via IDLE | plan | 3–4 weeks |
 | F1b Reader UI | Tauri shell, thread list, message view, `mail://` scheme, attachments, search | Usable for reading instead of Gmail web | plan, acceptance | 3 weeks |
 | F2 Actions | Op queue, archive, delete, spam, read/unread, undo (star, labels and shortcuts dropped) | The inbox can be managed | plan, acceptance | 2 weeks |
-| F3 Compose | TipTap, MIME generation, attachments, drafts, send and undo | Mail can be sent and is never lost | separate plan | 3 weeks |
+| F3a Compose and send | TipTap, MIME generation, attachments, local drafts, outbox, 10 s undo | Mail can be sent, is never lost and never goes out twice | plan, acceptance | 3 weeks |
+| F3b Gmail drafts | Syncing drafts with Gmail Drafts, pasted inline images | A draft started on the phone can be edited in RSmail | separate plan | 1 week |
 | F4 Daily use | Notifications, tray, autostart, diagnostics screen, polish | Gmail web stays closed for 1 week | separate plan | 2 weeks |
 | F5 MCP | `apps/mcp`, read-only tools | Claude can search and read mail | separate plan | 1 week |
 | F6 Local LLM | `core::ai`, summaries, classification, embedding search | The UI never waits for the LLM | separate plan | 2 weeks |
 | F7 Multiple accounts | Per-account sync, unified inbox | | separate plan | 1–2 weeks |
 
+Hardening before F3 (2026-12-14): plan, results.
 
 Rule: every phase starts with its own plan. Plans are written from the actual results of the previous phase.
 

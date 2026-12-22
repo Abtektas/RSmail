@@ -26,6 +26,8 @@ pub fn fixture() -> Fixture {
 
 pub fn meta(msgid: u64, thrid: u64, date: i64, flags: Flags, labels: &[&str]) -> MessageMeta {
     MessageMeta {
+        from_name: None,
+        from_email: None,
         gm_msgid: msgid,
         gm_thrid: thrid,
         uid: msgid as u32,

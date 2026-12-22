@@ -20,6 +20,18 @@ pub enum Outgoing {
         kind: String,
         subject: String,
     },
+    Sent {
+        draft_id: i64,
+    },
+    SendFailed {
+        draft_id: i64,
+        reason: String,
+    },
+    SendRetrying {
+        draft_id: i64,
+        reason: String,
+    },
+    OutboxChanged,
 }
 
 fn merge(into: &mut Vec<u64>, ids: Vec<u64>) {
@@ -62,6 +74,14 @@ pub async fn forward(mut rx: broadcast::Receiver<CoreEvent>, mut emit: impl FnMu
                 kind,
                 subject,
             }),
+            Ok(CoreEvent::Sent { draft_id }) => emit(Outgoing::Sent { draft_id }),
+            Ok(CoreEvent::SendFailed { draft_id, reason }) => {
+                emit(Outgoing::SendFailed { draft_id, reason })
+            }
+            Ok(CoreEvent::SendRetrying { draft_id, reason }) => {
+                emit(Outgoing::SendRetrying { draft_id, reason })
+            }
+            Ok(CoreEvent::OutboxChanged) => emit(Outgoing::OutboxChanged),
             Err(RecvError::Lagged(_)) => {
                 pending
                     .get_or_insert_with(|| (Instant::now() + WINDOW, Vec::new()))
@@ -128,6 +148,56 @@ mod tests {
                 thrid: 7,
                 kind: "archive".into(),
                 subject: "Hello".into()
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn send_events_are_forwarded() {
+        let (tx, rx) = broadcast::channel(16);
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let sink = out.clone();
+        let task = tokio::spawn(forward(rx, move |o| sink.lock().unwrap().push(o)));
+        tx.send(CoreEvent::OutboxChanged).unwrap();
+        tx.send(CoreEvent::Sent { draft_id: 3 }).unwrap();
+        tx.send(CoreEvent::SendFailed {
+            draft_id: 4,
+            reason: "550 no".into(),
+        })
+        .unwrap();
+        drop(tx);
+        task.await.unwrap();
+        assert_eq!(
+            *out.lock().unwrap(),
+            vec![
+                Outgoing::OutboxChanged,
+                Outgoing::Sent { draft_id: 3 },
+                Outgoing::SendFailed {
+                    draft_id: 4,
+                    reason: "550 no".into()
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn send_retrying_is_forwarded() {
+        let (tx, rx) = broadcast::channel(16);
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let sink = out.clone();
+        let task = tokio::spawn(forward(rx, move |o| sink.lock().unwrap().push(o)));
+        tx.send(CoreEvent::SendRetrying {
+            draft_id: 2,
+            reason: "421".into(),
+        })
+        .unwrap();
+        drop(tx);
+        task.await.unwrap();
+        assert_eq!(
+            *out.lock().unwrap(),
+            vec![Outgoing::SendRetrying {
+                draft_id: 2,
+                reason: "421".into()
             }]
         );
     }

@@ -1,11 +1,12 @@
 <script lang="ts">
+  import { typingIn } from './keys';
   import { untrack } from 'svelte';
   import { createVirtualizer } from '@tanstack/svelte-virtual';
   import { api, scopeOf, type ActionName, type Counts, type Thread, type View } from './api';
   import { menuActions, performReporting, rowActions } from './actions';
   import { ACTION_ICONS } from './actionIcons';
   import RowMenu from './RowMenu.svelte';
-  import { formatListDate, senderNames } from './format';
+  import { formatListDate, senderName } from './format';
   import { isInboxView, isNavKey, nextAfterRemoval, nextIndex, removesRow, reselect } from './listNav';
   import { strings } from './strings';
 
@@ -111,7 +112,7 @@
 
   function onkeydown(e: KeyboardEvent) {
     if (!active || e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+    if (typingIn(e.target)) return;
     if (isNavKey(e.key)) {
       e.preventDefault();
       selected = nextIndex(selected, e.key, rows.length);
@@ -191,7 +192,7 @@
           >
             {#if t.unread}<span class="dot" aria-label="Unread"></span>{/if}
             <div class="f">
-              {senderNames(t.participants)}{#if t.messageCount > 1}<span class="n tabular">{t.messageCount}</span>{/if}
+              {t.participants.map(senderName).join(', ')}{#if t.messageCount > 1}<span class="n tabular">{t.messageCount}</span>{/if}
             </div>
             <div class="s">
               <b>{t.subject || strings.noSubject}</b>{#if t.snippet}<span class="snip">{' — '}{t.snippet}</span>{/if}

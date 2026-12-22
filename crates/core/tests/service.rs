@@ -2,10 +2,12 @@ mod common;
 
 use common::meta;
 use rsmail_core::CoreError;
+use rsmail_core::compose::{Draft, DraftKind};
 use rsmail_core::events::CoreEvent;
 use rsmail_core::service::MailService;
 use rsmail_core::store::{Action, Category, Flags, Scope, Store, View};
-use rsmail_core::testing::FakeImap;
+use rsmail_core::testing::{FakeImap, FakeSmtp};
+use std::sync::Arc;
 use std::time::Duration;
 
 fn mailbox() -> FakeImap {
@@ -214,18 +216,105 @@ mod reader {
         assert!(svc.cached_body(20).unwrap().is_some());
     }
 
+    /// The newsletter with Gmail's own `Authentication-Results` on top,
+    /// then `forged` headers the sender wrote.
+    fn authenticated_newsletter(dmarc: &str, forged: &str) -> Vec<u8> {
+        let mut raw = format!(
+            "Authentication-Results: mx.google.com;\r\n       dmarc={dmarc} (p=NONE sp=NONE dis=NONE) header.from=example.com\r\n{forged}"
+        )
+        .into_bytes();
+        raw.extend(corpus("newsletter.eml"));
+        raw
+    }
+
     #[tokio::test]
     async fn allowed_sender_renders_remote() {
         let dir = tempfile::tempdir().unwrap();
-        let fake = reader_box();
+        let mut fake = reader_box();
+        fake.set_raw(20, authenticated_newsletter("pass", ""));
         let svc = service(&dir, &fake);
         svc.sync_once().await.unwrap();
         svc.get_message_body(20).await.unwrap();
         let r = svc.render_message(20, false, false).unwrap().unwrap();
         assert!(r.remote_count > 0 && r.remote_urls.is_empty());
-        svc.allow_sender("shop.no").unwrap();
+        // The `From:` of newsletter.eml.
+        svc.allow_sender("example.com").unwrap();
         let r = svc.render_message(20, false, false).unwrap().unwrap();
         assert!(!r.remote_urls.is_empty());
+    }
+
+    /// `<` and `>` in a quoted local part or a bare display name must not
+    /// pass for an allowed sender.
+    #[tokio::test]
+    async fn hostile_from_never_matches_allowed_sender() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut fake = reader_box();
+        let news = String::from_utf8(corpus("newsletter.eml")).unwrap();
+        let hostile = [
+            // What sync stores for these, as `format_mailbox` writes it.
+            (
+                30,
+                "\"x<news@shop.no>\"@evil.test",
+                "From: \"x<news@shop.no>\"@evil.test",
+            ),
+            (31, "Shop <news@shop.no>", "From: \"Shop <news@shop.no>\""),
+            // The parser reads an allowed address out of this one.
+            (
+                32,
+                "",
+                "From: =?utf-8?q?Shop_\"?= <news@shop.no>,\" <x@evil.test>",
+            ),
+        ];
+        for (id, stored, header) in hostile {
+            let mut m = meta(id, id, id as i64, Flags::empty(), &["\\Inbox"]);
+            m.from = stored.into();
+            fake.add(m);
+            fake.set_raw(
+                id as u32,
+                news.replacen("From: Sender <sender@example.com>", header, 1)
+                    .into_bytes(),
+            );
+        }
+        let svc = service(&dir, &fake);
+        svc.sync_once().await.unwrap();
+        svc.allow_sender("shop.no").unwrap();
+        svc.allow_sender("news@shop.no").unwrap();
+        for (id, _, header) in hostile {
+            svc.get_message_body(id).await.unwrap();
+            let r = svc.render_message(id, false, false).unwrap().unwrap();
+            assert!(r.remote_count > 0 && r.remote_urls.is_empty(), "{header}");
+        }
+    }
+
+    #[tokio::test]
+    async fn allowed_sender_spoofed_stays_blocked() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut fake = reader_box();
+        // 20 claims the allowed sender with no authentication; 23 failed
+        // Gmail's DMARC check and forges a pass of its own below it.
+        let mut spoof = meta(23, 23, 23, Flags::empty(), &["\\Inbox"]);
+        spoof.from = "Shop <news@shop.no>".into();
+        fake.add(spoof);
+        fake.set_raw(
+            23,
+            authenticated_newsletter(
+                "fail",
+                "Authentication-Results: mx.google.com; dmarc=pass header.from=example.com\r\n",
+            ),
+        );
+        let svc = service(&dir, &fake);
+        svc.sync_once().await.unwrap();
+        // The `From:` of newsletter.eml, so only authentication can block.
+        svc.allow_sender("example.com").unwrap();
+        for id in [20, 23] {
+            svc.get_message_body(id).await.unwrap();
+            let r = svc.render_message(id, false, false).unwrap().unwrap();
+            assert!(r.remote_count > 0 && r.remote_urls.is_empty(), "{id}");
+            assert!(
+                matches!(svc.remote_image(id, 0).await, Err(CoreError::Refused(_))),
+                "{id}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -259,7 +348,7 @@ mod reader {
             .unwrap();
         Store::open(&svc.db_path())
             .unwrap()
-            .remote_cache_put(&url, "image/gif", &h)
+            .remote_cache_put(&url, "image/gif", &h, 6)
             .unwrap();
         assert!(matches!(
             svc.remote_image(20, 0).await,
@@ -373,4 +462,174 @@ async fn mark_read_queues_seen() {
     // Nothing unread left: no second op.
     svc.mark_read(3).unwrap();
     assert_eq!(svc.health().unwrap().pending_ops, 0);
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+fn hello() -> Draft {
+    Draft {
+        to: vec!["bob@example.com".into()],
+        subject: "Hi".into(),
+        html: "<p>hello</p>".into(),
+        ..Draft::default()
+    }
+}
+
+#[tokio::test]
+async fn send_goes_out_on_next_pass_after_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = mailbox();
+    let smtp = FakeSmtp::new();
+    let svc = service(&dir, &fake).with_smtp(Arc::new(smtp.clone()));
+    let id = svc.save_draft(hello()).unwrap();
+    let t0 = now();
+    svc.send(id).unwrap();
+    assert!(svc.list_drafts().unwrap().is_empty(), "hidden while queued");
+    assert_eq!(svc.send_due(t0 + 5).await.unwrap(), 0);
+    assert!(smtp.sent().is_empty());
+    assert_eq!(svc.send_due(t0 + 11).await.unwrap(), 1);
+    let sent = smtp.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].from, "user@example.com");
+    assert_eq!(sent[0].rcpt, ["bob@example.com"]);
+    assert!(svc.get_draft(id).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn cancel_send_brings_draft_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = mailbox();
+    let smtp = FakeSmtp::new();
+    let svc = service(&dir, &fake).with_smtp(Arc::new(smtp.clone()));
+    let id = svc.save_draft(hello()).unwrap();
+    let out = svc.send(id).unwrap();
+    assert!(svc.cancel_send(out).unwrap());
+    assert_eq!(svc.send_due(now() + 60).await.unwrap(), 0);
+    assert!(smtp.sent().is_empty());
+    assert_eq!(svc.list_drafts().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn send_rejects_bad_draft_before_queueing() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service(&dir, &mailbox());
+    let id = svc.save_draft(Draft::default()).unwrap();
+    assert!(matches!(svc.send(id), Err(CoreError::Compose(_))));
+    assert_eq!(svc.list_drafts().unwrap().len(), 1);
+}
+
+const WITH_ATTACHMENT: &str = "From: Alice <alice@example.com>\r\n\
+Reply-To: list@example.com\r\n\
+To: user@example.com\r\n\
+Subject: Subject 1\r\n\
+Message-ID: <orig1@example.com>\r\n\
+References: <r0@example.com>\r\n\
+MIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=\"b\"\r\n\
+\r\n\
+--b\r\n\
+Content-Type: text/plain; charset=utf-8\r\n\
+\r\n\
+Original body\r\n\
+--b\r\n\
+Content-Type: text/plain; name=\"notes.txt\"\r\n\
+Content-Disposition: attachment; filename=\"notes.txt\"\r\n\
+\r\n\
+attached text\r\n\
+--b--\r\n";
+
+#[tokio::test]
+async fn forward_without_cached_body_fetches_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fake = mailbox();
+    fake.set_raw(1, WITH_ATTACHMENT.as_bytes().to_vec());
+    fake.add(meta(4, 4, 4, Flags::empty(), &["\\Inbox"])); // no raw on the server
+    let svc = service(&dir, &fake);
+    svc.sync_once().await.unwrap();
+    assert!(fake.fetch_raw_uids().is_empty());
+
+    let d = svc.new_forward(1, 0).await.unwrap();
+    assert_eq!(fake.fetch_raw_uids(), vec![1]);
+    assert_eq!(d.kind, DraftKind::Forward);
+    assert_eq!(d.subject, "Fwd: Subject 1");
+    assert_eq!(d.attachments.len(), 1);
+    assert_eq!(d.attachments[0].name, "notes.txt");
+    assert_eq!(d.attachments[0].mime, "text/plain");
+    assert!(d.html.contains("Original body"));
+
+    assert!(svc.new_forward(4, 0).await.is_err(), "no body, no forward");
+}
+
+#[tokio::test]
+async fn reply_uses_original_headers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fake = mailbox();
+    fake.set_raw(1, WITH_ATTACHMENT.as_bytes().to_vec());
+    let svc = service(&dir, &fake);
+    svc.sync_once().await.unwrap();
+    let d = svc.new_reply(1, false, 0).await.unwrap();
+    assert_eq!(d.to, ["list@example.com"]);
+    assert_eq!(d.in_reply_to.as_deref(), Some("<orig1@example.com>"));
+    assert_eq!(
+        d.references.as_deref(),
+        Some("<r0@example.com> <orig1@example.com>")
+    );
+    assert!(d.attachments.is_empty());
+}
+
+#[tokio::test]
+async fn address_suggestions_rank_by_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fake = FakeImap::new();
+    let mut add = |id: u64, from: &str, to: &[&str]| {
+        let mut m = meta(id, id, id as i64, Flags::empty(), &["\\Inbox"]);
+        m.from = from.into();
+        m.to = to.iter().map(|s| s.to_string()).collect();
+        fake.add(m);
+    };
+    add(1, "Alice <alice@example.com>", &["user@example.com"]);
+    add(2, "ALICE@example.com", &["user@example.com"]);
+    add(
+        3,
+        "user@example.com",
+        &["Alice <alice@example.com>", "alex@example.com"],
+    );
+    add(4, "Bob <bob@example.com>", &["user@example.com"]);
+    let svc = service(&dir, &fake);
+    svc.sync_once().await.unwrap();
+    assert_eq!(
+        svc.address_suggestions("al", 10).unwrap(),
+        ["Alice <alice@example.com>", "alex@example.com"]
+    );
+    assert_eq!(
+        svc.address_suggestions("BO", 10).unwrap(),
+        ["Bob <bob@example.com>"]
+    );
+    assert_eq!(svc.address_suggestions("al", 1).unwrap().len(), 1);
+    assert!(
+        svc.address_suggestions("user", 10).unwrap().is_empty(),
+        "not self"
+    );
+}
+
+#[tokio::test]
+async fn attach_files_reads_into_blobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service(&dir, &mailbox());
+    let file = dir.path().join("rapor.pdf");
+    std::fs::write(&file, b"%PDF-1.4 hi").unwrap();
+    let refs = svc.attach_files(vec![file]).unwrap();
+    assert_eq!(refs.len(), 1);
+    assert_eq!(refs[0].name, "rapor.pdf");
+    assert_eq!(refs[0].mime, "application/pdf");
+    assert_eq!(refs[0].size, 11);
+    assert!(
+        svc.attach_files(vec![dir.path().join("missing.bin")])
+            .is_err()
+    );
 }
