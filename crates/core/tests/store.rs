@@ -195,6 +195,53 @@ fn unread_threads_counts_unseen_conversations_per_view() {
 }
 
 #[test]
+fn inbox_messages_gives_headers_oldest_first() {
+    let mut f = fixture();
+    let mut named = meta(1, 1, 200, Flags::empty(), &["\\Inbox"]);
+    named.from_name = Some("Alice".into());
+    named.from_email = Some("alice@example.com".into());
+    let metas = [
+        named,
+        meta(2, 2, 100, Flags::SEEN, &["\\Inbox"]),
+        meta(3, 3, 300, Flags::empty(), &["\\Inbox"]),
+        meta(4, 4, 400, Flags::empty(), &[]), // archived since
+    ];
+    f.store.upsert_messages(f.acct, f.all_mail, &metas).unwrap();
+    f.store.set_category(f.acct, 3, "promotions").unwrap();
+    let got = f.store.inbox_messages(f.acct, &[1, 2, 3, 4, 99]).unwrap();
+    let rows: Vec<_> = got
+        .iter()
+        .map(|m| (m.thrid, m.unread, m.category))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (2, false, Category::Primary),
+            (1, true, Category::Primary),
+            (3, true, Category::Promotions),
+        ]
+    );
+    assert_eq!(got[1].subject, "Subject 1");
+    assert_eq!(got[1].from.name.as_deref(), Some("Alice"));
+    assert_eq!(got[1].from.address.as_deref(), Some("alice@example.com"));
+}
+
+#[test]
+fn unread_of_keeps_threads_with_unread_mail_in_the_view() {
+    let mut f = fixture();
+    let metas = [
+        meta(1, 1, 100, Flags::empty(), &["\\Inbox"]),
+        meta(2, 2, 110, Flags::SEEN, &["\\Inbox"]),
+        meta(3, 3, 120, Flags::empty(), &[]), // archived
+        meta(4, 4, 130, Flags::empty(), &["\\Inbox"]),
+    ];
+    f.store.upsert_messages(f.acct, f.all_mail, &metas).unwrap();
+    let primary = View::Inbox(Category::Primary);
+    let got = f.store.unread_of(f.acct, primary, &[1, 2, 3, 99]).unwrap();
+    assert_eq!(got, [1]);
+}
+
+#[test]
 fn thread_row_flags_attachments() {
     use rsmail_core::blobs::BlobHash;
     let mut f = fixture();

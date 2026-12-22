@@ -167,6 +167,9 @@ export interface DraftSummary {
   syncError: string | null;
 }
 
+/** Where a clicked notification leads. */
+export type Target = { kind: 'thread'; thrid: Id } | { kind: 'primary' };
+
 export type EventName =
   | 'threads-changed'
   | 'new-mail'
@@ -177,7 +180,8 @@ export type EventName =
   | 'send-failed'
   | 'send-retrying'
   | 'outbox-changed'
-  | 'drafts-changed';
+  | 'drafts-changed'
+  | 'open-target';
 
 /** The window's offset from UTC in seconds, for quote lines. */
 const tzOffset = () => -new Date().getTimezoneOffset() * 60;
@@ -222,6 +226,10 @@ export const api = {
   send: (draftId: Id, rev: number, again: boolean) => invoke<Id>('send', { draftId, rev, again }),
   cancelSend: (outboxId: Id) => invoke<boolean>('cancel_send', { outboxId }),
   addressSuggestions: (prefix: string) => invoke<string[]>('address_suggestions', { prefix }),
+  /** Tells the shell which thread is shown: its new mail needs no notification. */
+  threadOpen: (thrid: Id | null) => invoke<void>('thread_open', { thrid }),
+  /** What the last clicked notification opens; `null` if none waits. */
+  takeTarget: () => invoke<Target | null>('take_target'),
   /** Files dropped on the window, as paths (the bytes stay on disk). */
   onFileDrop: async (cb: (paths: string[]) => void): Promise<UnlistenFn> => {
     const { getCurrentWebview } = await import('@tauri-apps/api/webview');

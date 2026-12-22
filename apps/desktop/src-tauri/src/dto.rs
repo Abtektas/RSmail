@@ -148,6 +148,14 @@ impl From<SyncHealth> for Health {
     }
 }
 
+/// Where a clicked notification leads.
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Target {
+    Thread { thrid: String },
+    Primary,
+}
+
 pub fn ids(v: &[u64]) -> Vec<String> {
     v.iter().map(u64::to_string).collect()
 }

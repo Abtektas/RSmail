@@ -44,6 +44,8 @@ beforeEach(() => {
   vi.spyOn(api, 'unreadCounts').mockResolvedValue({ primary: 0, promotions: 0, spam: 0 });
   vi.spyOn(api, 'listThreads').mockResolvedValue([]);
   vi.spyOn(api, 'listDrafts').mockResolvedValue([]);
+  vi.spyOn(api, 'threadOpen').mockResolvedValue();
+  vi.spyOn(api, 'takeTarget').mockResolvedValue(null);
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -87,4 +89,37 @@ test('state_is_read_only_after_the_window_listens', async () => {
   ready.forEach((r) => r());
   await flush();
   expect(api.account).toHaveBeenCalled();
+});
+
+const hello = (thrid: string) => ({ thrid, subject: `Hello ${thrid}`, scope: 'mail' as const, messages: [] });
+
+test('a_clicked_notification_leaves_drafts_and_opens_its_thread', async () => {
+  vi.spyOn(api, 'health').mockResolvedValue(health(null));
+  vi.spyOn(api, 'getThread').mockImplementation(async (id) => hello(id));
+  render(App);
+  await flush();
+  await fireEvent.click(screen.getByRole('button', { name: new RegExp(strings.drafts) }));
+  await flush();
+  expect(screen.queryByRole('tab', { name: new RegExp(strings.views.primary) })).toBeNull();
+
+  vi.mocked(api.takeTarget).mockResolvedValueOnce({ kind: 'thread', thrid: '7' });
+  send['open-target'](null);
+  await flush();
+  expect(screen.getByText('Hello 7')).toBeTruthy();
+  expect(api.threadOpen).toHaveBeenLastCalledWith('7');
+
+  vi.mocked(api.takeTarget).mockResolvedValueOnce({ kind: 'primary' });
+  send['open-target'](null);
+  await flush();
+  expect(screen.queryByText('Hello 7')).toBeNull();
+  expect(api.threadOpen).toHaveBeenLastCalledWith(null);
+});
+
+test('a_click_that_launched_the_app_opens_its_thread', async () => {
+  vi.spyOn(api, 'health').mockResolvedValue(health(null));
+  vi.spyOn(api, 'getThread').mockImplementation(async (id) => hello(id));
+  vi.mocked(api.takeTarget).mockResolvedValueOnce({ kind: 'thread', thrid: '9' });
+  render(App);
+  await flush();
+  expect(screen.getByText('Hello 9')).toBeTruthy();
 });

@@ -11,7 +11,7 @@ mod threads;
 pub use draft_sync::{DraftMessage, LinkedDraft, PendingUpload, RemoteDraft, TrashDue};
 pub use ops::*;
 pub use outbox::{OutboxId, OutboxRow};
-pub use threads::{Category, ThreadCursor, ThreadSummary, View};
+pub use threads::{Category, InboxMessage, ThreadCursor, ThreadSummary, View};
 
 use crate::blobs::BlobHash;
 use crate::gmail::FlagUpdate;
@@ -972,6 +972,16 @@ impl Store {
     /// Unread conversations in `view`, for the sidebar and tab counts.
     pub fn unread_threads(&self, acct: AccountId, view: View) -> Result<u32> {
         threads::unread(&self.conn, acct, &view)
+    }
+
+    /// Those of `gm_msgids` that are in the Inbox, oldest first.
+    pub fn inbox_messages(&self, acct: AccountId, gm_msgids: &[u64]) -> Result<Vec<InboxMessage>> {
+        threads::inbox_messages(&self.conn, acct, gm_msgids)
+    }
+
+    /// Those of `thrids` that have an unread message in `view`.
+    pub fn unread_of(&self, acct: AccountId, view: View, thrids: &[u64]) -> Result<Vec<u64>> {
+        threads::unread_of(&self.conn, acct, &view, thrids)
     }
 
     /// Full-text search over subject, addresses and body. Returns
