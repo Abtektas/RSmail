@@ -2,7 +2,8 @@ import { fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { vi } from 'vitest';
 
-const { getThread, loadBody, markRead, act } = vi.hoisted(() => ({
+const { getThread, loadBody, markRead, act, openLink } = vi.hoisted(() => ({
+  openLink: vi.fn(),
   getThread: vi.fn(),
   loadBody: vi.fn(),
   markRead: vi.fn(),
@@ -10,7 +11,7 @@ const { getThread, loadBody, markRead, act } = vi.hoisted(() => ({
 }));
 vi.mock('./api', async (orig) => ({
   ...(await orig<typeof import('./api')>()),
-  api: { getThread, loadBody, markRead, act, allowSender: vi.fn(), openLink: vi.fn() },
+  api: { getThread, loadBody, markRead, act, allowSender: vi.fn(), openLink },
 }));
 
 import ThreadView from './ThreadView.svelte';
@@ -123,4 +124,39 @@ test('failed_action_keeps_view_open', async () => {
   await fireEvent.click(await screen.findByRole('button', { name: strings.actionTips.trash }));
   await flush();
   expect(onclose).not.toHaveBeenCalled();
+});
+
+test('every_link_asks_before_opening', async () => {
+  openLink.mockReset();
+  loadBody.mockReset().mockResolvedValue({ remoteCount: 0, spam: false, attachments: [] });
+  getThread.mockResolvedValue(thread('6', false));
+  const onclose = vi.fn();
+  render(ThreadView, { thrid: '6', onclose });
+  await flush();
+  const frame = (await screen.findByTitle('Message')) as HTMLIFrameElement;
+  const click = async (open: string) => {
+    // Link text equal to the target: there is no "harmless looking" shortcut.
+    window.dispatchEvent(new MessageEvent('message', { data: { open, text: open }, source: frame.contentWindow }));
+    await flush();
+  };
+
+  await click('file:///etc/passwd');
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+
+  await click('https://a.example/x');
+  expect(screen.getByText('a.example')).toBeTruthy();
+  expect(screen.getByText('https://a.example/x')).toBeTruthy();
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: strings.cancel }));
+  expect(openLink).not.toHaveBeenCalled();
+  await fireEvent.keyDown(document.body, { key: 'Escape' });
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(onclose).not.toHaveBeenCalled();
+  expect(openLink).not.toHaveBeenCalled();
+
+  await click('mailto:a@b.no');
+  await fireEvent.click(screen.getByRole('button', { name: strings.openLink }), { detail: 2 });
+  expect(openLink).not.toHaveBeenCalled();
+  await fireEvent.click(screen.getByRole('button', { name: strings.openLink }), { detail: 1 });
+  expect(openLink).toHaveBeenCalledExactlyOnceWith('mailto:a@b.no');
+  expect(screen.queryByRole('alertdialog')).toBeNull();
 });
