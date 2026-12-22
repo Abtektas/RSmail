@@ -41,6 +41,7 @@
   let error = $state<string | null>(null);
   let linkOpen = $state(false);
   let linkHref = $state('');
+  let root = $state<HTMLDivElement>();
   let editorEl = $state<HTMLDivElement>();
   let editor: Editor | null = null;
   let unlistenDrop: (() => void) | null = null;
@@ -69,7 +70,7 @@
       editor = createEditor(editorEl, userHtml, (html, text) =>
         patch({ html: html + quote, text: quote ? '' : text }),
       );
-      editor.commands.focus('start');
+      if (draft.to.length > 0) editor.commands.focus('start');
     }
     api
       .onFileDrop((paths) => void attachPaths(paths))
@@ -168,6 +169,15 @@
   }
 
   function onkeydown(e: KeyboardEvent) {
+    // Escape is "Save and close", unless a menu, field or input method used it.
+    if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing) {
+      e.preventDefault();
+      // Text that is no address yet is not in the draft: closing would lose it.
+      const bad = root?.querySelector<HTMLElement>('input[aria-invalid="true"]');
+      if (bad) bad.focus();
+      else void close();
+      return;
+    }
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
       e.preventDefault();
       void send();
@@ -176,6 +186,7 @@
 </script>
 
 <div
+  bind:this={root}
   class="composer"
   class:inline
   role="dialog"
@@ -191,7 +202,8 @@
   <div class="fields">
     <div class="row">
       <div class="grow">
-        <AddressInput label="To" value={d.to} onchange={(to) => patch({ to })} />
+        <!-- svelte-ignore state_referenced_locally -->
+        <AddressInput label="To" value={d.to} onchange={(to) => patch({ to })} autofocus={draft.to.length === 0} />
       </div>
       {#if !showCc}
         <button class="link" onclick={() => (showCc = true)}>{strings.ccBcc}</button>
@@ -246,7 +258,11 @@
           if (e.key === 'Enter') {
             e.preventDefault();
             applyLink();
-          } else if (e.key === 'Escape') linkOpen = false;
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            linkOpen = false;
+            editor?.commands.focus();
+          }
         }}
       />
     {/if}

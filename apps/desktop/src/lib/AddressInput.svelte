@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { api } from './api';
   import { isAddress } from './compose';
 
@@ -6,7 +7,19 @@
     label,
     value = $bindable([]),
     onchange,
-  }: { label: string; value?: string[]; onchange?: (v: string[]) => void } = $props();
+    autofocus = false,
+  }: {
+    label: string;
+    value?: string[];
+    onchange?: (v: string[]) => void;
+    /** Start typing here when the field appears. */
+    autofocus?: boolean;
+  } = $props();
+
+  let input: HTMLInputElement;
+  onMount(() => {
+    if (autofocus) input.focus();
+  });
 
   function set(v: string[]) {
     value = v;
@@ -63,7 +76,13 @@
     } else if (e.key === 'Backspace' && text === '' && value.length > 0) {
       set(value.slice(0, -1));
     } else if (e.key === 'Escape') {
-      suggestions = [];
+      // Unhandled, Escape closes the composer: not while a menu is open or
+      // the typed text is no address yet, which closing would lose.
+      if (suggestions.length > 0) {
+        e.preventDefault();
+        suggestions = [];
+        active = -1;
+      } else if (!commit(text)) e.preventDefault();
     }
   }
 
@@ -84,6 +103,7 @@
   </ul>
   <input
     {id}
+    bind:this={input}
     bind:value={text}
     {oninput}
     {onkeydown}
