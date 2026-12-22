@@ -2,7 +2,7 @@
   import { api, type ActionName, type BodyInfo, type Message, type Scope, type ThreadDetail } from './api';
   import { performReporting, toolbarActions } from './actions';
   import { ACTION_ICONS } from './actionIcons';
-  import { formatFullDate, formatListDate, senderAddress, senderNames } from './format';
+  import { formatFullDate, formatListDate, senderName, senderNames } from './format';
   import { linkMismatch } from './frameMessages';
   import Attachments from './Attachments.svelte';
   import MessageFrame from './MessageFrame.svelte';
@@ -65,7 +65,8 @@
   }
 
   async function allow(m: Message) {
-    await api.allowSender(senderAddress(m.from));
+    if (!m.from.address) return;
+    await api.allowSender(m.from.address);
     images[m.msgid] = true;
   }
 
@@ -102,8 +103,8 @@
         <section class="msg">
           <header>
             <div class="who">
-              <b>{senderNames(m.from)}</b>
-              <span class="addr">{senderAddress(m.from)}</span>
+              <b>{senderName(m.from)}</b>
+              {#if m.from.address}<span class="addr">{m.from.address}</span>{/if}
               {#if m.to.length}<div class="to">{strings.to} {senderNames(m.to.join(', '))}</div>{/if}
             </div>
             <time class="tabular">{formatFullDate(m.date)}</time>
@@ -125,7 +126,9 @@
                 <!-- Spam never loads remote content (Rust refuses it too). -->
                 {#if !body.info.spam}
                   <button onclick={() => (images[m.msgid] = true)}>{strings.showImages}</button>
-                  <button onclick={() => allow(m)}>{strings.alwaysFor(senderAddress(m.from))}</button>
+                  {#if m.from.address}
+                    <button onclick={() => allow(m)}>{strings.alwaysFor(m.from.address)}</button>
+                  {/if}
                 {/if}
               {/if}
             </div>
@@ -137,7 +140,7 @@
         </section>
       {:else}
         <button class="collapsed" onclick={() => open(m)}>
-          <b>{senderNames(m.from)}</b>
+          <b>{senderName(m.from)}</b>
           <span class="snip">{m.snippet ?? ''}</span>
           <time class="tabular">{formatListDate(m.date, now)}</time>
         </button>

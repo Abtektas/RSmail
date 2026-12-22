@@ -251,6 +251,8 @@ mod tests {
             modseq: 1,
             subject: "s".into(),
             from: "a@example.com".into(),
+            from_name: None,
+            from_email: Some("a@example.com".into()),
             to: vec![],
             cc: vec![],
             message_id: None,

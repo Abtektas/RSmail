@@ -5,7 +5,7 @@ import type { Hit } from './api';
 const hit = (thrid: string): Hit => ({
   thrid,
   msgid: thrid,
-  from: 'a@x.no',
+  from: { name: null, address: 'a@x.no', raw: '' },
   date: 1,
   subject: [{ text: 's', hit: false }],
   snippet: [],

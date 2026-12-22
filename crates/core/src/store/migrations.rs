@@ -5,9 +5,17 @@ use rusqlite::Connection;
 use std::path::Path;
 
 /// Migration `i` takes the schema from version `i` to `i + 1`.
-const MIGRATIONS: &[&str] = &[V1, V2, V3, V4];
+const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5];
 
 pub const LATEST: i64 = MIGRATIONS.len() as i64;
+
+/// The sender as separate fields, set only when `From:` clearly names one
+/// address. Older rows stay NULL: `from_addr` cannot be split reliably, so
+/// they show as that text until their headers are fetched again.
+const V5: &str = r#"
+ALTER TABLE messages ADD COLUMN from_name TEXT;
+ALTER TABLE messages ADD COLUMN from_email TEXT;
+"#;
 
 /// The size of each cached remote image, so the cache can be kept under a
 /// total. Rows cached before have size 0; they are the oldest, so they go
