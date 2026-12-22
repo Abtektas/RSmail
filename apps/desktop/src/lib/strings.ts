@@ -15,7 +15,7 @@ export const strings = {
   notSignedIn: 'Not signed in',
   keychainStatus: 'Keychain error',
   keychainFailed: (reason: string) =>
-    `RSmail can't read your sign-in from the macOS Keychain (${reason}). It will keep trying.`,
+    `RSmail can't read your sign-in from the macOS Keychain and will keep trying: ${reason}`,
   searchPlaceholder: 'Search or ask',
   loadingBody: 'Downloading this message…',
   bodyFailed: 'Could not download this message.',
