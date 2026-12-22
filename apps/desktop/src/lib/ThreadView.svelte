@@ -110,8 +110,9 @@
         <section class="msg">
           <header>
             <div class="who">
-              <b>{senderName(m.from)}</b>
-              {#if m.from.address}<span class="addr">{m.from.address}</span>{/if}
+              <!-- bdi: a bidi control in the name must not reorder the address. -->
+              <b><bdi>{senderName(m.from)}</bdi></b>
+              {#if m.from.address}<span class="addr"><bdi>{m.from.address}</bdi></span>{/if}
               {#if m.to.length}<div class="to">{strings.to} {senderNames(m.to.join(', '))}</div>{/if}
             </div>
             <time class="tabular">{formatFullDate(m.date)}</time>
@@ -147,7 +148,7 @@
         </section>
       {:else}
         <button class="collapsed" onclick={() => open(m)}>
-          <b>{senderName(m.from)}</b>
+          <b><bdi>{senderName(m.from)}</bdi></b>
           <span class="snip">{m.snippet ?? ''}</span>
           <time class="tabular">{formatListDate(m.date, now)}</time>
         </button>
