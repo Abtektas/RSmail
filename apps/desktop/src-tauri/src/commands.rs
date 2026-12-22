@@ -245,8 +245,9 @@ fn part_name(p: &PartInfo) -> String {
 }
 
 /// Writes the part under the app cache (quarantined) and opens it: images
-/// and PDFs in Quick Look, the rest with the default app.
-#[tauri::command]
+/// and PDFs in Quick Look, the rest with the default app. Off the main
+/// thread: decoding and writing a large file would freeze the window.
+#[tauri::command(async)]
 pub fn open_attachment(
     app: AppHandle,
     state: State<'_, AppState>,
