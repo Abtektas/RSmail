@@ -24,9 +24,19 @@ pub struct OutboxRow {
 }
 
 impl Store {
+    /// The user wants to send a draft that was sent or deleted in Gmail.
+    pub fn allow_send(&mut self, acct: AccountId, draft: DraftId) -> Result<()> {
+        self.conn.execute(
+            "UPDATE drafts SET removed = 0 WHERE id = ?1 AND account_id = ?2",
+            params![draft.0, acct],
+        )?;
+        Ok(())
+    }
+
     /// Queues `built` (already stored as `raw_blob`) to go out at
     /// `send_after`. Fails if the draft is already waiting or being sent,
-    /// or is gone (sent meanwhile): one draft never goes out twice.
+    /// or is gone (sent meanwhile), or was sent or deleted in Gmail (see
+    /// [`Store::allow_send`]): one draft never goes out twice.
     pub fn enqueue_send(
         &mut self,
         acct: AccountId,
@@ -43,7 +53,8 @@ impl Store {
             "INSERT INTO outbox(account_id, draft_id, message_id, raw_blob, rcpt_json, state,
                                 send_after)
              SELECT ?1, ?2, ?3, ?4, ?5, 'scheduled', ?6
-             WHERE EXISTS (SELECT 1 FROM drafts WHERE id = ?2 AND account_id = ?1 AND rev = ?7)
+             WHERE EXISTS (SELECT 1 FROM drafts WHERE id = ?2 AND account_id = ?1 AND rev = ?7
+                             AND NOT removed)
                AND NOT EXISTS (SELECT 1 FROM outbox
                                WHERE account_id = ?1 AND draft_id = ?2
                                  AND state IN ('scheduled', 'sending'))",
@@ -60,6 +71,7 @@ impl Store {
         if added == 0 {
             return Err(match self.get_draft(acct, draft)? {
                 Some(d) if d.rev != rev => ComposeError::Changed.into(),
+                Some(d) if d.removed => ComposeError::Removed.into(),
                 Some(_) => ComposeError::AlreadyQueued.into(),
                 None => CoreError::NotFound,
             });

@@ -442,9 +442,7 @@ impl ImapOps for GmailSession {
     }
 
     async fn search_message_id(&mut self, id: &str) -> Result<Vec<u32>> {
-        if !id.is_ascii() || id.contains(['\r', '\n', '"', '\\']) {
-            return Err(CoreError::Imap("bad Message-ID".into()));
-        }
+        super::check_message_id(id)?;
         self.uid_search(
             "UID SEARCH HEADER",
             &format!("UID SEARCH HEADER Message-ID \"<{id}>\""),

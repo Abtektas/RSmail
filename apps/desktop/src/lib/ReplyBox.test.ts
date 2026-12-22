@@ -100,3 +100,32 @@ test('switch_goes_on_from_the_saved_draft', async () => {
     ['3', 1],
   ]);
 });
+
+test('switch_keeps_the_sender_and_the_removed_mark', async () => {
+  const latest = pre({ id: '9', rev: 4, from: 'Work <work@x.com>', removed: true });
+  const { draft } = switchDraft(latest, QUOTE, [], pre({ kind: 'reply_all' }));
+  expect(draft.from).toBe('Work <work@x.com>');
+  expect(draft.removed).toBe(true);
+});
+
+test('switch_after_the_draft_was_sent_in_gmail_still_asks', async () => {
+  vi.mocked(api.saveDraft).mockImplementation(async (x: DraftDto) => ({ ...x, id: '10', rev: 1 }));
+  vi.spyOn(api, 'getDraft').mockResolvedValue(null);
+  vi.spyOn(api, 'newReply').mockImplementation(async (_m, all) =>
+    // Gone from Gmail while it was open and edited.
+    pre(all ? { cc: ['c@x.com'] } : { id: '9', rev: 3 }),
+  );
+  const send = vi.spyOn(api, 'send').mockResolvedValue('1');
+  render(ReplyBox, { msgid: '42', mode: 'reply', onclose: vi.fn() });
+  await flush();
+  await fireEvent.input(screen.getByLabelText('To'), { target: { value: 'bob@x.com' } });
+  await fireEvent.blur(screen.getByLabelText('To'));
+  await fireEvent.click(screen.getByRole('button', { name: strings.replyAll }));
+  await flush();
+  await flush();
+  expect(screen.getByText('c@x.com')).toBeTruthy();
+  expect(screen.getByText(strings.draftRemoved)).toBeTruthy();
+  void fireEvent.click(screen.getByRole('button', { name: strings.send }));
+  await flush();
+  expect(send).not.toHaveBeenCalled();
+});

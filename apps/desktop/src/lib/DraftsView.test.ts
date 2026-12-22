@@ -24,6 +24,7 @@ const row = (id: string, subject: string, updatedAt: number): DraftSummary => ({
   preview: `about ${subject}`,
   attachments: 0,
   updatedAt,
+  rev: 1,
   synced: true,
   syncError: null,
 });
@@ -54,7 +55,7 @@ test('drafts_view_lists_and_reopens', async () => {
   expect(screen.getByText(strings.discardTitle)).toBeTruthy();
   await fireEvent.click(screen.getByText(strings.discard));
   await flush();
-  expect(discard).toHaveBeenCalledWith('2');
+  expect(discard).toHaveBeenCalledWith('2', 1);
 });
 
 test('drafts_view_shows_what_gmail_lacks', async () => {
@@ -105,4 +106,24 @@ test('discard_goes_through_the_open_panel', async () => {
   panels.delete(open);
   expect(open.discard).toHaveBeenCalled();
   expect(direct).not.toHaveBeenCalled();
+});
+
+test('discard_goes_to_the_panel_that_was_open_at_the_click', async () => {
+  vi.spyOn(api, 'listDrafts').mockResolvedValue([row('1', 'one', 1)]);
+  const panel = () => ({ id: () => '1', focus: vi.fn(), discard: vi.fn(async () => {}) });
+  const [seen, fresh] = [panel(), panel()];
+  panels.add(seen);
+  render(ConfirmDialog);
+  render(DraftsView);
+  await flush();
+  await fireEvent.click(screen.getByRole('button', { name: strings.discardDraft }));
+  await flush();
+  // Gmail's version takes its place: that one was never looked at.
+  panels.delete(seen);
+  panels.add(fresh);
+  await fireEvent.click(screen.getByText(strings.discard));
+  await flush();
+  panels.delete(fresh);
+  expect(seen.discard).toHaveBeenCalled();
+  expect(fresh.discard).not.toHaveBeenCalled();
 });

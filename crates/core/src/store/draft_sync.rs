@@ -455,7 +455,8 @@ impl Store {
     }
 
     /// Gmail's copy is gone. A draft with nothing new goes too; one with
-    /// local edits stays as a draft of its own. One being sent is left to the
+    /// local edits stays as a draft of its own, marked as removed in Gmail:
+    /// it may have been sent there. One being sent is left to the
     /// check before the send.
     pub fn drop_remote_draft(&mut self, id: DraftId, now: i64) -> Result<()> {
         let tx = super::write_tx(&mut self.conn)?;
@@ -466,6 +467,7 @@ impl Store {
             tx.execute("DELETE FROM drafts WHERE id = ?1", [id.0])?;
         } else {
             unlink(&tx, id, now)?;
+            tx.execute("UPDATE drafts SET removed = 1 WHERE id = ?1", [id.0])?;
         }
         tx.commit()?;
         Ok(())

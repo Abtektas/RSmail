@@ -320,6 +320,9 @@ pub struct DraftDto {
     /// Sender, if it is not the account address.
     #[serde(default)]
     pub from: Option<String>,
+    /// Sent or deleted in Gmail: it may have gone out already.
+    #[serde(default)]
+    pub removed: bool,
 }
 
 /// A file attached to a draft. `blob` names bytes already in the store;
@@ -378,6 +381,7 @@ impl From<Draft> for DraftDto {
             updated_at: d.updated_at,
             rev: d.rev,
             from: d.from,
+            removed: d.removed,
         }
     }
 }
@@ -402,6 +406,7 @@ impl TryFrom<DraftDto> for Draft {
             updated_at: d.updated_at,
             rev: d.rev,
             from: d.from,
+            removed: d.removed,
         })
     }
 }
@@ -421,6 +426,7 @@ pub struct DraftSummaryDto {
     pub preview: String,
     pub attachments: usize,
     pub updated_at: i64,
+    pub rev: i64,
     /// Gmail has the latest content.
     pub synced: bool,
     /// Why Gmail refused it.
@@ -437,6 +443,7 @@ impl From<(Draft, DraftSync)> for DraftSummaryDto {
             subject: d.subject,
             attachments: d.attachments.len(),
             updated_at: d.updated_at,
+            rev: d.rev,
             synced: sync.synced,
             sync_error: sync.error,
         }
@@ -509,6 +516,7 @@ mod tests {
             updated_at: 99,
             rev: 4,
             from: Some("work@x.com".into()),
+            removed: true,
         }
     }
 
@@ -526,6 +534,7 @@ mod tests {
         assert_eq!(json["updatedAt"], 99);
         assert_eq!(json["rev"], 4);
         assert_eq!(json["from"], "work@x.com");
+        assert_eq!(json["removed"], true);
         let back: DraftDto = serde_json::from_value(json).unwrap();
         assert_eq!(Draft::try_from(back).unwrap(), draft());
     }

@@ -22,6 +22,7 @@ fn draft() -> Draft {
         updated_at: 0,
         from: None,
         rev: 0,
+        removed: false,
     }
 }
 

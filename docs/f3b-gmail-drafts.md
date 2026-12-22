@@ -88,6 +88,8 @@ A draft ID is never given out twice, not even after a delete (`kv` key `last_dra
 
 Rollback: `migrate` writes `<path>.bak` first. An older build can open a version 8 database, but edits made with it do not raise `rev`, so they are not uploaded until the draft is edited again in a newer build.
 
+Migration 9 adds one more column, `removed INTEGER NOT NULL DEFAULT 0`: Gmail's copy was sent or deleted there while the draft had newer edits here.
+
 ## 4. Data flow
 
 All Gmail work runs in the scheduler's single worker, so an upload and a scheduled send never overlap. `mailctl`'s foreground send uses another connection; the outbox check in 4.2 and the recovery in 4.4 cover it.
@@ -138,7 +140,7 @@ A linked revision that is still there needs nothing. For one that is gone, look 
 | New unlinked draft | Import as a new row | Import as a new row |
 | Replaced by a successor with the same digest | Link the new revision, content unchanged | Link the new revision, stay dirty |
 | Replaced by a successor with other content | Replace the content, keep the row ID, raise `rev` and `synced_rev` | Import the successor as a new row; unlink the local row, which then uploads as its own draft (D1) |
-| Gone, no successor | Delete the row | Unlink and keep it; it uploads as a new draft |
+| Gone, no successor | Delete the row | Unlink, keep it and set `removed`; it uploads as a new draft |
 
 - **Digest:** a hash of the bare From (if it is not the account), To, Cc and Bcc addresses, the subject, the text of the sanitised HTML with whitespace collapsed, and the attachments (blob hash and Content-ID). It is always computed from the raw message through the importer, for RSmail's uploads too, so both sides go through the same code. A change of formatting alone does not count as other content. For a dirty draft the local version then wins; Gmail's version stays in Trash.
 - The local message list only suggests that a draft is gone. Before anything is removed or unlinked, Gmail is asked for that `gm_msgid`.
@@ -201,7 +203,8 @@ Nothing is expunged. Discarding a draft puts its linked copy here (D4), and any 
 - Switching between Reply, Reply all and Forward saves the old panel first, and the new one goes on from that revision.
 - **Simplification notice (D5):** shown if the typed part has something the schema drops: tables, headings, fonts, colours or other styling. Gmail's plain `<div dir="ltr">` and `<br>` must not trigger it. Opening a draft does not mark it dirty, and editing only the subject or recipients keeps the original HTML.
 - A panel reloads only if nothing is unsaved, no file is on its way and the cursor is not in an address or subject field. Otherwise it reloads when that is over. It keeps the cursor position and never takes the focus from another field.
-- If the draft was sent or deleted in Gmail, an open panel keeps the text and says so. It is saved as a new draft only if the user edits or sends it, and Send asks first, because the mail may have gone out already.
+- If the draft was sent or deleted in Gmail, an open panel keeps the text and says so. It is saved as a new draft only if the user edits or sends it, and Send asks first, because the mail may have gone out already. The mark is stored with the draft (`removed`, migration 9), so it also holds for a draft with edits Gmail did not have, for one that is opened later, and after a switch between reply, reply all and forward. The core refuses to queue a marked draft until the user has confirmed.
+- Discard names the revision on screen. If Gmail's version replaced it, nothing is deleted and the new version is shown.
 - Send and close wait for pasted and picked files.
 - After a save returned another draft ID, a toast says that both versions were kept.
 

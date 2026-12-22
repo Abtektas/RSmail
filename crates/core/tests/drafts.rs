@@ -1,6 +1,6 @@
 mod common;
 
-use common::{UNDO_V8, fixture};
+use common::{UNDO_V9_V8, fixture};
 use rsmail_core::blobs::BlobHash;
 use rsmail_core::compose::{AttachmentRef, Draft, DraftKind};
 use rsmail_core::store::Store;
@@ -28,6 +28,7 @@ fn sample() -> Draft {
         updated_at: 100,
         from: None,
         rev: 0,
+        removed: false,
     }
 }
 
@@ -96,7 +97,7 @@ fn save_from_an_old_revision_keeps_both() {
 fn save_after_the_row_is_gone_keeps_the_text() {
     let mut f = fixture();
     let first = f.store.save_draft(f.acct, &sample()).unwrap();
-    f.store.delete_draft(f.acct, first.id).unwrap();
+    f.store.delete_draft(f.acct, first.id, first.rev).unwrap();
     // Another draft must not get the ID the open panel still holds.
     let next = f.store.save_draft(f.acct, &sample()).unwrap();
     assert_ne!(next.id, first.id);
@@ -136,7 +137,7 @@ fn list_newest_first() {
 fn delete_removes() {
     let mut f = fixture();
     let id = f.store.save_draft(f.acct, &sample()).unwrap().id;
-    f.store.delete_draft(f.acct, id).unwrap();
+    f.store.delete_draft(f.acct, id, 1).unwrap();
     assert!(f.store.get_draft(f.acct, id).unwrap().is_none());
     assert!(f.store.list_drafts(f.acct).unwrap().is_empty());
 }
@@ -152,7 +153,7 @@ fn migrate_from_v3_keeps_old_drafts() {
     // Turn the file back into a V3 database with one old-style draft.
     {
         let c = rusqlite::Connection::open(&path).unwrap();
-        c.execute_batch(UNDO_V8).unwrap();
+        c.execute_batch(UNDO_V9_V8).unwrap();
         c.execute_batch(
             "DROP TABLE outbox;
              ALTER TABLE drafts DROP COLUMN kind;

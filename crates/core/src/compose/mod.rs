@@ -87,6 +87,9 @@ pub struct Draft {
     /// The content revision this copy was read at (0: not saved yet). A save
     /// based on an older revision becomes a draft of its own.
     pub rev: i64,
+    /// Gmail's copy was sent or deleted there: this text may have gone out
+    /// already. A save never clears it; see [`crate::store::Store::allow_send`].
+    pub removed: bool,
 }
 
 /// Where a draft is after a save.
