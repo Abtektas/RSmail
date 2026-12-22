@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { typingIn } from './keys';
   import { api, type ActionName, type BodyInfo, type Message, type Scope, type ThreadDetail } from './api';
   import { performReporting, toolbarActions } from './actions';
   import { ACTION_ICONS } from './actionIcons';
@@ -6,6 +7,7 @@
   import { linkTarget, type LinkTarget } from './linkTarget';
   import Attachments from './Attachments.svelte';
   import LinkDialog from './LinkDialog.svelte';
+  import ReplyBox from './ReplyBox.svelte';
   import MessageFrame from './MessageFrame.svelte';
   import { strings } from './strings';
 
@@ -19,11 +21,18 @@
   let plain = $state<Record<string, boolean>>({});
   let images = $state<Record<string, boolean>>({});
   let confirmLink = $state<LinkTarget | null>(null);
+  /** The reply box under the last message; `n` reopens it on each button press. */
+  let reply = $state<{ mode: 'reply' | 'reply_all' | 'forward'; n: number } | null>(null);
+
+  function startReply(mode: 'reply' | 'reply_all' | 'forward') {
+    reply = { mode, n: (reply?.n ?? 0) + 1 };
+  }
   const now = new Date();
 
   $effect(() => {
     const id = thrid;
     thread = null;
+    reply = null;
     expanded = {};
     bodies = {};
     confirmLink = null;
@@ -79,7 +88,7 @@
   }
 
   function onkeydown(e: KeyboardEvent) {
-    if (e.key !== 'Escape' || e.defaultPrevented || e.target instanceof HTMLInputElement) return;
+    if (e.key !== 'Escape' || e.defaultPrevented || typingIn(e.target)) return;
     e.preventDefault();
     onclose();
   }
@@ -100,6 +109,9 @@
             <svg viewBox="0 0 24 24" aria-hidden="true">{#each ACTION_ICONS[a] as d}<path {d} />{/each}</svg>
           </button>
         {/each}
+        <button class="text" onclick={() => startReply('reply')}>{strings.reply}</button>
+        <button class="text" onclick={() => startReply('reply_all')}>{strings.replyAll}</button>
+        <button class="text" onclick={() => startReply('forward')}>{strings.forward}</button>
       </div>
     {/if}
   </div>
@@ -154,6 +166,11 @@
         </button>
       {/if}
     {/each}
+    {#if reply && thread.messages.length > 0}
+      {#key reply.n}
+        <ReplyBox msgid={thread.messages[thread.messages.length - 1].msgid} mode={reply.mode} onclose={() => (reply = null)} />
+      {/key}
+    {/if}
   {/if}
 </article>
 
@@ -201,6 +218,16 @@
     fill: none;
     stroke: currentColor;
     stroke-width: 2;
+  }
+  .toolbar .text {
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--bg);
+    color: var(--ink2);
+    font: inherit;
+    font-size: 13px;
+    padding: 2px 10px;
+    margin-left: 4px;
   }
   .toolbar {
     margin-left: auto;

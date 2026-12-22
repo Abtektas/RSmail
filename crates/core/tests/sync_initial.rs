@@ -119,10 +119,12 @@ async fn resume_keeps_the_original_modseq() {
 #[tokio::test]
 async fn categories_backfilled() {
     let mut f = fixture();
-    let mut imap = imap_with(3);
+    let mut imap = imap_with(5);
     imap.set_category(1, "primary");
     imap.set_category(2, "promotions");
     imap.set_category(3, "social");
+    imap.set_category(4, "updates");
+    imap.set_category(5, "forums");
     initial::run(&mut imap, &mut f.store, f.acct, 500)
         .await
         .unwrap();
@@ -137,8 +139,9 @@ async fn categories_backfilled() {
             .map(|t| t.thrid)
             .collect::<Vec<_>>()
     };
-    assert_eq!(ids(View::Inbox(Category::Primary)), vec![1]);
-    assert_eq!(ids(View::Inbox(Category::Promotions)), vec![3, 2]);
+    // Categories without a tab of their own are listed in Primary.
+    assert_eq!(ids(View::Inbox(Category::Primary)), vec![5, 4, 3, 1]);
+    assert_eq!(ids(View::Inbox(Category::Promotions)), vec![2]);
 }
 
 #[tokio::test]

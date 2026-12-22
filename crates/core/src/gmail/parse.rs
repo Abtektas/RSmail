@@ -3,7 +3,7 @@
 
 use crate::gmail::FlagUpdate;
 use crate::gmail::labels::normalize_label;
-use crate::store::{Flags, MessageMeta};
+use crate::store::{Flags, MessageMeta, Sender};
 use async_imap::imap_proto::AttributeValue;
 use mail_parser::{Message, MessageParser};
 
@@ -37,19 +37,7 @@ pub(crate) fn message_meta(attrs: &[AttributeValue<'_>]) -> Option<MessageMeta> 
     }
     let parsed = headers.and_then(|h| MessageParser::default().parse_headers(h));
     let h = parsed.as_ref();
-    let sender = h.and_then(trusted_sender);
-    // Without a trusted address, keep the header as written: a display
-    // string built from a loose parse could show an address the mail is
-    // not from.
-    let from = match (&sender, h) {
-        (Some(_), Some(m)) => m
-            .from()
-            .and_then(|l| l.mailboxes().next().map(format_mailbox))
-            .unwrap_or_default(),
-        (None, Some(m)) => raw_from(m),
-        _ => String::new(),
-    };
-    let (from_name, from_email) = sender.map_or((None, None), |(n, a)| (n, Some(a)));
+    let sender = h.map(sender_of).unwrap_or_default();
     Some(MessageMeta {
         gm_msgid: gm_msgid?,
         gm_thrid: gm_thrid?,
@@ -60,9 +48,9 @@ pub(crate) fn message_meta(attrs: &[AttributeValue<'_>]) -> Option<MessageMeta> 
         size,
         modseq,
         subject: h.and_then(|m| m.subject()).unwrap_or_default().to_owned(),
-        from,
-        from_name,
-        from_email,
+        from: sender.raw,
+        from_name: sender.name,
+        from_email: sender.address,
         to: h
             .and_then(|m| m.to())
             .map(|l| l.mailboxes().map(format_mailbox).collect())
@@ -126,6 +114,39 @@ fn parse_flags(raw: &[std::borrow::Cow<'_, str>]) -> Flags {
         }
     }
     f
+}
+
+/// The sender of a raw message, read from its headers. `None` when the
+/// parser cannot read them.
+pub(crate) fn read_sender(raw: &[u8]) -> Option<Sender> {
+    std::panic::catch_unwind(|| {
+        MessageParser::default()
+            .parse_headers(raw)
+            .map(|m| sender_of(&m))
+    })
+    .ok()
+    .flatten()
+}
+
+/// The sender fields to store for a message.
+fn sender_of(m: &Message<'_>) -> Sender {
+    match trusted_sender(m) {
+        Some((name, address)) => Sender {
+            name,
+            address: Some(address),
+            raw: m
+                .from()
+                .and_then(|l| l.mailboxes().next().map(format_mailbox))
+                .unwrap_or_default(),
+        },
+        // Without a trusted address, keep the header as written: a display
+        // string built from a loose parse could show an address the mail is
+        // not from.
+        None => Sender {
+            raw: raw_from(m),
+            ..Sender::default()
+        },
+    }
 }
 
 /// Display name and address of the `From:` mailbox, or `None` when the
