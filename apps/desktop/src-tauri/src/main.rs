@@ -6,11 +6,13 @@ mod dto;
 mod events;
 mod platform;
 mod scheme;
+mod settings;
 mod state;
+mod tray;
 
 use rsmail_core::service::{MailService, default_data_dir};
 use state::AppState;
-use tauri::{DragDropEvent, Manager, WindowEvent};
+use tauri::{DragDropEvent, Manager, RunEvent, WindowEvent};
 
 /// Process start, for the `RSMAIL_TIMING` cold-start log.
 pub static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -54,13 +56,24 @@ fn main() {
             if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
                 window.state::<AppState>().set_dropped(paths.clone());
             }
+            // Closing only hides: sync goes on. Cmd+Q and the tray quit.
+            if let WindowEvent::CloseRequested { api, .. } = event
+                && window.label() == "main"
+            {
+                api.prevent_close();
+                tray::hide_window(window);
+            }
         })
         .setup(|app| {
+            platform::macos::prevent_app_nap();
+            tray::hide_after_fullscreen(app.handle());
+            tray::setup(app.handle())?;
             // Signed in before: open the mailbox and sync. Otherwise the
             // window shows the sign-in screen.
             if let Ok(svc) = default_data_dir().and_then(|d| MailService::open(&d)) {
                 app.state::<AppState>().start(app.handle(), svc);
             }
+            tray::refresh(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -95,6 +108,12 @@ fn main() {
             commands::cancel_send,
             commands::address_suggestions,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running RSmail");
+        .build(tauri::generate_context!())
+        .expect("error while running RSmail")
+        .run(|app, event| {
+            // A click on the Dock icon.
+            if let RunEvent::Reopen { .. } = event {
+                tray::show_window(app);
+            }
+        });
 }
