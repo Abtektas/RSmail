@@ -46,6 +46,33 @@ cargo test --workspace
 sh scripts/build-app.sh   # signed RSmail.app; needs a code-signing identity
 ```
 
+### Signing
+
+`scripts/build-app.sh` puts the app in `target/release/bundle/macos/`. Run it
+from `/Applications`: "Open at login" remembers where the app is.
+
+Local builds are signed with one stable identity and are not notarised, because
+nothing is distributed yet. An ad-hoc signature changes with every build, so
+macOS may treat a rebuild as another app and ask again for notification and
+Keychain access. In the [spike](docs/spike-results.md), an ad-hoc build also
+got a wrong answer to its permission request.
+
+The script uses `$RSMAIL_SIGNING_IDENTITY` if it is set, else the first valid
+"Apple Development" certificate in your keychain. A free one, created in Xcode,
+is enough.
+
+## Notifications
+
+RSmail notifies about new unread mail in Primary.
+
+- They work only in the built app bundle. Under `tauri dev` they are off.
+- macOS asks for permission once and remembers the answer. To change it later,
+  use System Settings → Notifications → RSmail.
+- With the macOS setting "Show previews: Never", a banner shows only the app
+  name. What a locked screen shows is also decided in System Settings.
+- To keep sender and subject out of notifications whatever macOS does, turn off
+  "Show sender and subject" in the menu bar menu.
+
 ## Trying it: `mailctl`
 
 The core can also be driven by a small CLI.
