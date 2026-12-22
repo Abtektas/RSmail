@@ -2,6 +2,7 @@
 
 pub mod labels;
 mod parse;
+pub(crate) use parse::{read_sender, trusted_sender};
 mod session;
 
 pub use session::GmailSession;

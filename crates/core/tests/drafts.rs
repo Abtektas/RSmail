@@ -101,6 +101,12 @@ fn migrate_from_v3_keeps_old_drafts() {
              ALTER TABLE drafts DROP COLUMN attachments_json;
              ALTER TABLE drafts DROP COLUMN text;
              ALTER TABLE drafts DROP COLUMN created_at;
+             DROP INDEX messages_sender_unchecked;
+             ALTER TABLE messages DROP COLUMN sender_checked;
+             ALTER TABLE messages DROP COLUMN from_name;
+             ALTER TABLE messages DROP COLUMN from_email;
+             DROP INDEX remote_cache_blob;
+             ALTER TABLE remote_cache DROP COLUMN size;
              PRAGMA user_version = 3;",
         )
         .unwrap();

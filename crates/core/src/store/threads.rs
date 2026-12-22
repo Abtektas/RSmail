@@ -1,16 +1,19 @@
 //! The `threads` table: a per-thread summary cache of `messages`, kept in
 //! step inside the same transaction, so the list view reads one table.
 
+use crate::store::Sender;
 use crate::{AccountId, Result};
 use rusqlite::types::Value;
 use rusqlite::{Connection, Transaction, params, params_from_iter};
 
-/// Inbox tab. Gmail has five categories; we show two tabs.
+/// Inbox tab. Gmail has five categories; we show two tabs. As in Gmail,
+/// mail of a category without its own tab is listed in Primary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Category {
-    /// `primary`, and messages whose category is not known yet.
+    /// Everything but `promotions`: `primary`, `updates`, `social`,
+    /// `forums`, and messages whose category is not known yet.
     Primary,
-    /// Every non-primary category (promotions, social, updates, forums).
+    /// Only `promotions`.
     Promotions,
 }
 
@@ -38,7 +41,7 @@ pub struct ThreadSummary {
     pub last_date: i64,
     pub subject: String,
     /// Distinct senders, in order of their first message.
-    pub participants: String,
+    pub participants: Vec<Sender>,
     pub unread_count: u32,
     pub message_count: u32,
     /// Bit set of system labels on any message of the thread:
@@ -104,11 +107,11 @@ fn view_cond(view: &View, args: &mut Vec<Value>) -> String {
     match view {
         View::Inbox(Category::Primary) => {
             args.push(Value::Text("\\Inbox".into()));
-            format!("{HAS_LABEL} AND {THREAD_CATEGORY} = 'primary'")
+            format!("{HAS_LABEL} AND {THREAD_CATEGORY} <> 'promotions'")
         }
         View::Inbox(Category::Promotions) => {
             args.push(Value::Text("\\Inbox".into()));
-            format!("{HAS_LABEL} AND {THREAD_CATEGORY} <> 'primary'")
+            format!("{HAS_LABEL} AND {THREAD_CATEGORY} = 'promotions'")
         }
         View::Label(name) => {
             args.push(Value::Text(name.clone()));
@@ -160,7 +163,7 @@ pub(super) fn list(
     };
     args.push(Value::Integer(limit.into()));
     let sql = format!(
-        "SELECT t.id, t.last_date, t.subject, t.participants, t.unread_count,
+        "SELECT t.id, t.last_date, t.subject, t.unread_count,
                 t.message_count, t.label_mask,
                 (SELECT s.snippet FROM messages s
                  WHERE s.account_id = t.account_id AND s.gm_thrid = t.id
@@ -168,7 +171,12 @@ pub(super) fn list(
                  ORDER BY s.internal_date DESC LIMIT 1),
                 EXISTS (SELECT 1 FROM messages a
                         WHERE a.account_id = t.account_id AND a.gm_thrid = t.id
-                          AND a.has_attachments = 1)
+                          AND a.has_attachments = 1),
+                (SELECT json_group_array(json_object(
+                            'name', p.from_name, 'address', p.from_email, 'raw', p.from_addr))
+                 FROM (SELECT from_name, from_email, from_addr, min(internal_date) AS d
+                       FROM messages WHERE account_id = t.account_id AND gm_thrid = t.id
+                       GROUP BY from_addr, from_email ORDER BY d) p)
          FROM threads t
          WHERE t.account_id = ?
            AND EXISTS (SELECT 1 FROM messages m
@@ -183,12 +191,12 @@ pub(super) fn list(
             thrid: r.get::<_, i64>(0)? as u64,
             last_date: r.get(1)?,
             subject: r.get(2)?,
-            participants: r.get(3)?,
-            unread_count: r.get(4)?,
-            message_count: r.get(5)?,
-            label_mask: r.get(6)?,
-            snippet: r.get(7)?,
-            has_attachments: r.get(8)?,
+            participants: serde_json::from_str(&r.get::<_, String>(8)?).unwrap_or_default(),
+            unread_count: r.get(3)?,
+            message_count: r.get(4)?,
+            label_mask: r.get(5)?,
+            snippet: r.get(6)?,
+            has_attachments: r.get(7)?,
         })
     })?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)

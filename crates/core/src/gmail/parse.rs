@@ -3,9 +3,9 @@
 
 use crate::gmail::FlagUpdate;
 use crate::gmail::labels::normalize_label;
-use crate::store::{Flags, MessageMeta};
+use crate::store::{Flags, MessageMeta, Sender};
 use async_imap::imap_proto::AttributeValue;
-use mail_parser::MessageParser;
+use mail_parser::{Message, MessageParser};
 
 /// A message from a `UID FETCH` with our header fields. `None` for
 /// responses that are not one (unsolicited FETCH without Gmail ids).
@@ -37,6 +37,7 @@ pub(crate) fn message_meta(attrs: &[AttributeValue<'_>]) -> Option<MessageMeta> 
     }
     let parsed = headers.and_then(|h| MessageParser::default().parse_headers(h));
     let h = parsed.as_ref();
+    let sender = h.map(sender_of).unwrap_or_default();
     Some(MessageMeta {
         gm_msgid: gm_msgid?,
         gm_thrid: gm_thrid?,
@@ -47,10 +48,9 @@ pub(crate) fn message_meta(attrs: &[AttributeValue<'_>]) -> Option<MessageMeta> 
         size,
         modseq,
         subject: h.and_then(|m| m.subject()).unwrap_or_default().to_owned(),
-        from: h
-            .and_then(|m| m.from())
-            .and_then(|l| l.mailboxes().next().map(format_mailbox))
-            .unwrap_or_default(),
+        from: sender.raw,
+        from_name: sender.name,
+        from_email: sender.address,
         to: h
             .and_then(|m| m.to())
             .map(|l| l.mailboxes().map(format_mailbox).collect())
@@ -116,6 +116,167 @@ fn parse_flags(raw: &[std::borrow::Cow<'_, str>]) -> Flags {
     f
 }
 
+/// The sender of a raw message, read from its headers. `None` when the
+/// parser cannot read them.
+pub(crate) fn read_sender(raw: &[u8]) -> Option<Sender> {
+    std::panic::catch_unwind(|| {
+        MessageParser::default()
+            .parse_headers(raw)
+            .map(|m| sender_of(&m))
+    })
+    .ok()
+    .flatten()
+}
+
+/// The sender fields to store for a message.
+fn sender_of(m: &Message<'_>) -> Sender {
+    match trusted_sender(m) {
+        Some((name, address)) => Sender {
+            name,
+            address: Some(address),
+            raw: m
+                .from()
+                .and_then(|l| l.mailboxes().next().map(format_mailbox))
+                .unwrap_or_default(),
+        },
+        // Without a trusted address, keep the header as written: a display
+        // string built from a loose parse could show an address the mail is
+        // not from.
+        None => Sender {
+            raw: raw_from(m),
+            ..Sender::default()
+        },
+    }
+}
+
+/// Display name and address of the `From:` mailbox, or `None` when the
+/// header does not clearly name one. The parser reads malformed headers
+/// loosely, so its address must also be the one the header visibly holds.
+pub(crate) fn trusted_sender(m: &Message<'_>) -> Option<(Option<String>, String)> {
+    if from_headers(m).count() != 1 {
+        return None;
+    }
+    let list = m.from()?;
+    let mut boxes = list.mailboxes();
+    let (mailbox, None) = (boxes.next()?, boxes.next()) else {
+        return None;
+    };
+    let address = mailbox.address()?;
+    let written = written_address(&raw_from(m))?;
+    let ok = address == written
+        && address.matches('@').count() == 1
+        && !address.contains(|c: char| "<>\"".contains(c) || c.is_whitespace() || is_invisible(c));
+    let name = mailbox.name().filter(|n| !n.trim().is_empty());
+    ok.then(|| (name.map(str::to_owned), address.to_owned()))
+}
+
+/// Control, zero-width and bidi characters: an address holding one does not
+/// read as what it is.
+fn is_invisible(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{feff}')
+}
+
+fn from_headers<'a>(m: &'a Message<'_>) -> impl Iterator<Item = &'a [u8]> {
+    m.headers()
+        .iter()
+        .filter(|h| h.name().as_str().eq_ignore_ascii_case("from"))
+        .map(|h| h.raw_value())
+}
+
+/// The `From:` header text, unfolded and otherwise as sent.
+fn raw_from(m: &Message<'_>) -> String {
+    let lines: Vec<String> = from_headers(m)
+        .map(|v| {
+            String::from_utf8_lossy(v)
+                .replace(['\r', '\n'], "")
+                .trim()
+                .to_owned()
+        })
+        .collect();
+    lines.join(", ")
+}
+
+/// The address of a header holding one well-formed mailbox: the text in
+/// `<...>`, or else all of it. `None` on unbalanced quotes, comments or
+/// brackets, on a list or group, and on text after `>`.
+fn written_address(raw: &str) -> Option<String> {
+    let text = mask_encoded_words(raw);
+    let (mut bare, mut angle) = (String::new(), None::<String>);
+    let (mut quoted, mut escaped, mut depth, mut open) = (false, false, 0u32, false);
+    for c in text.chars() {
+        let literal = escaped;
+        escaped = !literal && c == '\\' && (quoted || depth > 0);
+        if depth > 0 {
+            match c {
+                '(' if !literal => depth += 1,
+                ')' if !literal => depth -= 1,
+                _ => {}
+            }
+            continue;
+        }
+        if quoted {
+            quoted = literal || c != '"';
+        } else {
+            match c {
+                '(' => {
+                    depth = 1;
+                    continue;
+                }
+                '"' => quoted = true,
+                '<' if angle.is_none() => {
+                    angle = Some(String::new());
+                    open = true;
+                    continue;
+                }
+                '>' if open => {
+                    open = false;
+                    continue;
+                }
+                '<' | '>' | ',' | ':' | ';' => return None,
+                _ => {}
+            }
+        }
+        match &mut angle {
+            Some(a) if open => a.push(c),
+            Some(_) if !c.is_whitespace() => return None,
+            Some(_) => {}
+            None => bare.push(c),
+        }
+    }
+    if quoted || depth > 0 || open {
+        return None;
+    }
+    Some(angle.unwrap_or(bare).trim().to_owned())
+}
+
+/// Replaces each RFC 2047 encoded word with `w`: what it decodes to is
+/// name text and must not count as header syntax.
+fn mask_encoded_words(raw: &str) -> String {
+    fn word_len(s: &str) -> Option<usize> {
+        let mut parts = s.strip_prefix("=?")?.splitn(3, '?');
+        let (charset, encoding, rest) = (parts.next()?, parts.next()?, parts.next()?);
+        let end = rest.find("?=")?;
+        let len = 2 + charset.len() + 1 + encoding.len() + 1 + end + 2;
+        (!s[..len].contains(char::is_whitespace)).then_some(len)
+    }
+    let (mut out, mut rest) = (String::new(), raw);
+    while let Some(c) = rest.chars().next() {
+        match word_len(rest) {
+            Some(len) => {
+                out.push('w');
+                rest = &rest[len..];
+            }
+            None => {
+                out.push(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+    }
+    out
+}
+
 /// `Name <addr>`, or just the address when there is no display name.
 fn format_mailbox(m: mail_parser::Mailbox<'_>) -> String {
     match (m.name().filter(|n| !n.trim().is_empty()), m.address()) {
@@ -170,6 +331,62 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 mod tests {
     use super::*;
     use std::borrow::Cow;
+
+    fn sender(header: &str) -> Option<(Option<String>, String)> {
+        let raw = format!("{header}\r\n\r\n");
+        trusted_sender(
+            &MessageParser::default()
+                .parse_headers(raw.as_bytes())
+                .unwrap(),
+        )
+    }
+
+    #[test]
+    fn well_formed_from_is_trusted() {
+        for (header, name, address) in [
+            ("From: a@x.no", None, "a@x.no"),
+            ("From: <a@x.no>", None, "a@x.no"),
+            ("From: Ann <a@x.no>", Some("Ann"), "a@x.no"),
+            (
+                "From: \"Hauge, Mona\" <m@x.no>",
+                Some("Hauge, Mona"),
+                "m@x.no",
+            ),
+            (
+                "From: =?utf-8?q?B=C3=B8rre?= <b@x.no>",
+                Some("Børre"),
+                "b@x.no",
+            ),
+            (
+                "From: \"PayPal <service@paypal.com>\" <x@evil.example>",
+                Some("PayPal <service@paypal.com>"),
+                "x@evil.example",
+            ),
+        ] {
+            let want = (name.map(str::to_owned), address.to_owned());
+            assert_eq!(sender(header), Some(want), "{header}");
+        }
+    }
+
+    #[test]
+    fn unclear_from_is_not_trusted() {
+        for header in [
+            r#"From: =?utf-8?q?PayPal_"?= <service@paypal.com>," <x@evil.example>"#,
+            r#"From: =?utf-8?q?PayPal_"?= <service@paypal.com> " <x@evil.example>"#,
+            r#"From: =?utf-8?q?"?= <service@paypal.com> <x@evil.example>"#,
+            "From: <service@paypal.com> <x@evil.example>",
+            "From: a@x.no, b@y.no",
+            "From: g: a@x.no;",
+            "From: a@x.no\r\nFrom: b@y.no",
+            "From: \"x<news@shop.no>\"@evil.test",
+            "From: \"Shop <news@shop.no>\"",
+            "From: Shop <\u{202e}on.pohs@x.no>",
+            "From: Shop <news@shop.no\u{200b}.evil.test>",
+            "Subject: none",
+        ] {
+            assert_eq!(sender(header), None, "{header}");
+        }
+    }
 
     #[test]
     fn internal_date_to_unix() {

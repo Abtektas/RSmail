@@ -1,3 +1,4 @@
+import type { Sender } from './api';
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 const dayStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
@@ -23,7 +24,7 @@ export function formatFullDate(unix: number): string {
   return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}, ${hm}`;
 }
 
-/** Display names of a comma-separated address list; quoted commas are kept. */
+/** Display names of a comma-separated recipient list; quoted commas are kept. */
 export function senderNames(list: string): string {
   const names: string[] = [];
   let cur = '';
@@ -48,10 +49,9 @@ export function senderNames(list: string): string {
   return names.join(', ');
 }
 
-/** The bare address of `Name <a@b>`, lower-cased. */
-export function senderAddress(from: string): string {
-  const m = from.match(/<([^>]+)>/);
-  return (m ? m[1] : from).trim().toLowerCase();
+/** Display name, else the address, else the `From:` text as sent. */
+export function senderName(s: Sender): string {
+  return s.name || s.address || s.raw;
 }
 
 export function formatSize(bytes: number): string {
@@ -60,9 +60,9 @@ export function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-const EXECUTABLE = /\.(app|pkg|mpkg|command|sh|dmg|tool|terminal|workflow|scpt|jar)$/i;
+const EXECUTABLE = /\.(app|pkg|mpkg|command|sh|dmg|tool|terminal|workflow|scpt|jar|webloc|inetloc|fileloc|url)$/i;
 
-/** Files that can run code when opened: warn first. */
+/** Files that can run code, or open a link nobody saw: warn first. */
 export function isExecutable(name: string): boolean {
   return EXECUTABLE.test(name.trim());
 }

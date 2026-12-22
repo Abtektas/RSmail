@@ -18,7 +18,13 @@ pub static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLoc
 fn main() {
     STARTED.get_or_init(std::time::Instant::now);
     tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
+        .plugin(
+            // No JS opener: links open only through `commands::open_link`,
+            // after the user confirms them.
+            tauri_plugin_opener::Builder::default()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())
         .register_asynchronous_uri_scheme_protocol("mail", |ctx, request, responder| {

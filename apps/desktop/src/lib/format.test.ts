@@ -11,7 +11,7 @@ test('formats_list_dates', () => {
   expect(formatListDate(at('2025-12-09T08:00:00'), now)).toBe('9 Dec 2025');
 });
 
-import { senderNames } from './format';
+import { senderName, senderNames } from './format';
 
 test('formats_participants', () => {
   expect(senderNames('Ahmet Burak <a@x.com>')).toBe('Ahmet Burak');
@@ -25,6 +25,13 @@ test('formats_participants', () => {
 import { isExecutable } from './format';
 
 test('flags_executable_attachments', () => {
-  for (const n of ['Setup.app', 'x.PKG', 'run.command', 'a.sh', 'disk.dmg']) expect(isExecutable(n)).toBe(true);
+  for (const n of ['Setup.app', 'x.PKG', 'run.command', 'a.sh', 'disk.dmg', 'invoice.webloc', 'a.url']) expect(isExecutable(n)).toBe(true);
   for (const n of ['a.pdf', 'photo.jpg', 'app.txt']) expect(isExecutable(n)).toBe(false);
+});
+
+test('sender_name_never_parses_the_raw_text', () => {
+  const raw = 'PayPal <service@paypal.com> <x@evil.example>';
+  expect(senderName({ name: 'Ann', address: 'a@x.com', raw: '' })).toBe('Ann');
+  expect(senderName({ name: null, address: 'a@x.com', raw: '' })).toBe('a@x.com');
+  expect(senderName({ name: null, address: null, raw })).toBe(raw);
 });

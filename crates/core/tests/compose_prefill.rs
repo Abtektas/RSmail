@@ -5,6 +5,7 @@ fn orig() -> Original {
     Original {
         gm_msgid: 7,
         from: "Ali Veli <ali@x.com>".into(),
+        sender: Some("Ali Veli <ali@x.com>".into()),
         reply_to: None,
         to: vec!["burak@x.com".into(), "Can <can@x.com>".into()],
         cc: vec![
@@ -31,6 +32,16 @@ fn reply_targets_reply_to_then_from() {
     let mut o = orig();
     o.reply_to = Some("list@x.com".into());
     assert_eq!(reply(&o, "burak@x.com", false, 0).to, ["list@x.com"]);
+}
+
+#[test]
+fn unclear_sender_is_quoted_but_not_a_recipient() {
+    let mut o = orig();
+    o.from = "a@x.com <b@x.com>, <c@x.com>".into();
+    o.sender = None;
+    let d = reply(&o, "burak@x.com", false, 0);
+    assert!(d.to.is_empty());
+    assert!(d.html.contains("b@x.com"));
 }
 
 #[test]
@@ -118,6 +129,7 @@ fn quote_falls_back_to_escaped_text() {
 fn reply_to_own_message_goes_to_its_recipients() {
     let mut o = orig();
     o.from = "Burak <BURAK@x.com>".into();
+    o.sender = Some(o.from.clone());
     let d = reply(&o, "burak@x.com", false, 0);
     assert_eq!(d.to, ["Can <can@x.com>"], "own address never a recipient");
     let d = reply(&o, "burak@x.com", true, 0);
@@ -137,6 +149,7 @@ fn quote_is_marked_for_reopening() {
 fn reply_to_note_to_self_goes_to_me() {
     let mut o = orig();
     o.from = "Burak <burak@x.com>".into();
+    o.sender = Some(o.from.clone());
     o.to = vec!["Burak <BURAK@x.com>".into()];
     o.cc = vec![];
     let d = reply(&o, "burak@x.com", false, 0);

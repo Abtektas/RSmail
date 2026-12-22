@@ -21,6 +21,7 @@ use crate::smtp::SmtpSender;
 use crate::store::Store;
 use crate::sync::bodies::{self, ByteBudget, DEFAULT_DAILY_BYTES};
 use crate::sync::incremental::{self, ReconcileCursor, SyncReport};
+use crate::sync::senders::{self, SenderCursor};
 use crate::sync::{initial, unix_now};
 use crate::{AccountId, AuthError, CoreError, Result};
 use std::future::Future;
@@ -166,6 +167,7 @@ impl Scheduler {
             next_deep: now,
             deep: None,
             after_send: AFTER_SEND.len(),
+            senders: Some(SenderCursor::default()),
         };
         // A queued action wakes the worker and cuts a body slice short,
         // like an IDLE change does.
@@ -248,6 +250,8 @@ struct Worker<C> {
     deep: Option<ReconcileCursor>,
     /// Next entry of [`AFTER_SEND`]; past its end when no send was recent.
     after_send: usize,
+    /// Where the sender backfill goes on; `None` when it is done.
+    senders: Option<SenderCursor>,
     budget: ByteBudget,
 }
 
@@ -376,6 +380,8 @@ where
                 return Ok(true);
             }
             self.deep = None;
+            // Messages the backfill had to pass over get another try.
+            self.senders = Some(SenderCursor::default());
             self.next_deep = Instant::now() + self.cfg.deep_every;
         }
         if !initial_done {
@@ -386,6 +392,16 @@ where
                 self.next_deep = Instant::now() + self.cfg.deep_every;
             }
             return Ok(true);
+        }
+        if let Some(cur) = &mut self.senders {
+            let (threads, done) =
+                senders::step(conn, &mut self.store, &self.blobs, self.acct, cur).await?;
+            if done {
+                self.senders = None;
+            }
+            if !threads.is_empty() {
+                self.bus.emit(CoreEvent::ThreadsChanged(threads));
+            }
         }
         let stored = bodies::run_slice(
             conn,
@@ -402,7 +418,7 @@ where
             let threads = self.store.thread_ids(self.acct, &stored)?;
             self.bus.emit(CoreEvent::ThreadsChanged(threads));
         }
-        Ok(stored.len() >= self.cfg.body_slice as usize || stop())
+        Ok(stored.len() >= self.cfg.body_slice as usize || self.senders.is_some() || stop())
     }
 
     fn publish(&self, report: &SyncReport) -> Result<()> {

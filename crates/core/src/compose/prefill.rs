@@ -13,7 +13,10 @@ pub const QUOTE_MARK: &str = "<!--rsmail-quote-->";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Original {
     pub gm_msgid: u64,
+    /// Display string for the quote; never a reply target.
     pub from: String,
+    /// `Name <addr>`, only when `From:` clearly names one address.
+    pub sender: Option<String>,
     pub reply_to: Option<String>,
     pub to: Vec<String>,
     pub cc: Vec<String>,
@@ -57,7 +60,12 @@ pub fn addr_key(s: &str) -> String {
 /// `tz_offset_secs` is the local UTC offset used in the quote line.
 pub fn reply(orig: &Original, me: &str, all: bool, tz_offset_secs: i32) -> Draft {
     let me = addr_key(me);
-    let target = orig.reply_to.clone().unwrap_or_else(|| orig.from.clone());
+    // Empty when the mail names no clear address: the user fills in To.
+    let target = orig
+        .reply_to
+        .clone()
+        .or_else(|| orig.sender.clone())
+        .unwrap_or_default();
     // Replying to one's own message goes to the people it was sent to, as
     // in Gmail.
     let own = addr_key(&target) == me;
