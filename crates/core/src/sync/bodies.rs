@@ -68,11 +68,13 @@ pub async fn run(
     acct: AccountId,
     budget: &mut ByteBudget,
 ) -> Result<u32> {
-    run_slice(imap, store, blobs, acct, budget, u32::MAX, || false).await
+    let stored = run_slice(imap, store, blobs, acct, budget, u32::MAX, || false).await?;
+    Ok(stored.len() as u32)
 }
 
 /// Like [`run`], but stops after `max` downloads, or as soon as `stop`
-/// returns true, so a caller can check for new mail in between.
+/// returns true, so a caller can check for new mail in between. Returns the
+/// `gm_msgid`s downloaded: their list rows now have a snippet.
 pub async fn run_slice(
     imap: &mut impl ImapOps,
     store: &mut Store,
@@ -81,9 +83,9 @@ pub async fn run_slice(
     budget: &mut ByteBudget,
     max: u32,
     stop: impl Fn() -> bool,
-) -> Result<u32> {
+) -> Result<Vec<u64>> {
     budget.load(store)?;
-    let mut downloaded = 0;
+    let mut downloaded = Vec::new();
     for folder in SpecialUse::SYNCED {
         let id = store.ensure_special_folder(acct, folder.attr())?;
         if store.folder_state(id)?.uidvalidity == 0 {
@@ -100,7 +102,7 @@ pub async fn run_slice(
                 selected = true;
             }
             for (msgid, uid, size) in batch {
-                if downloaded >= max || stop() || !budget.allows(size.into()) {
+                if downloaded.len() >= max as usize || stop() || !budget.allows(size.into()) {
                     return Ok(downloaded);
                 }
                 let raw = match imap.fetch_raw(uid).await {
@@ -117,7 +119,7 @@ pub async fn run_slice(
                 let parsed = crate::mime::parse(&raw);
                 store.store_body(acct, msgid, &hash, raw.len() as u64, &parsed)?;
                 budget.spend(store, raw.len() as u64)?;
-                downloaded += 1;
+                downloaded.push(msgid);
             }
         }
     }

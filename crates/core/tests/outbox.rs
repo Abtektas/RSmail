@@ -1,8 +1,9 @@
 mod common;
 
 use common::{Fixture, fixture};
+use rsmail_core::CoreError;
 use rsmail_core::blobs::BlobStore;
-use rsmail_core::compose::mime::build;
+use rsmail_core::compose::mime::{ComposeError, build};
 use rsmail_core::compose::{Draft, DraftId, DraftKind};
 use rsmail_core::events::{CoreEvent, EventBus};
 use rsmail_core::outbox::send_due;
@@ -122,14 +123,14 @@ async fn draft_hidden_while_queued() {
 async fn cancel_before_due_keeps_draft() {
     let mut e = env();
     let (draft, id, _) = queue(&mut e, 110);
-    assert!(e.f.store.cancel_send(id).unwrap());
+    assert!(e.f.store.cancel_send(e.f.acct, id).unwrap());
     assert_eq!(run(&mut e, 200).await, 0);
     assert!(e.smtp.sent().is_empty());
     let listed = e.f.store.list_drafts(e.f.acct).unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].id, Some(draft));
     assert!(
-        !e.f.store.cancel_send(id).unwrap(),
+        !e.f.store.cancel_send(e.f.acct, id).unwrap(),
         "second cancel is a no-op"
     );
 }
@@ -139,7 +140,7 @@ async fn cancel_loses_to_started_send() {
     let mut e = env();
     let (_, id, _) = queue(&mut e, 110);
     assert!(e.f.store.start_send(id).unwrap());
-    assert!(!e.f.store.cancel_send(id).unwrap());
+    assert!(!e.f.store.cancel_send(e.f.acct, id).unwrap());
     // The row is `sending`: a crash-restart puts it back and it goes once.
     e.f.store.requeue_sending(e.f.acct).unwrap();
     assert_eq!(run(&mut e, 200).await, 1);
@@ -248,4 +249,36 @@ async fn transient_error_tells_the_user() {
         draft_id: draft.0,
         reason: "421 try later".into(),
     }));
+}
+
+#[tokio::test]
+async fn one_live_row_per_draft() {
+    let mut e = env();
+    let (draft, id, _) = queue(&mut e, 110);
+    let d = e.f.store.get_draft(e.f.acct, draft).unwrap().unwrap();
+    let built = build(&d, FROM, &e.blobs, 0).unwrap();
+    let blob = e.blobs.put(&built.raw).unwrap();
+    let acct = e.f.acct;
+    let again = |s: &mut rsmail_core::store::Store| s.enqueue_send(acct, draft, &built, &blob, 110);
+    let queued = |r| matches!(r, Err(CoreError::Compose(ComposeError::AlreadyQueued)));
+    assert!(queued(again(&mut e.f.store)), "scheduled");
+    assert!(e.f.store.start_send(id).unwrap());
+    assert!(queued(again(&mut e.f.store)), "sending");
+    e.f.store.fail_send(id, "550").unwrap();
+    let second = again(&mut e.f.store).unwrap();
+    assert!(e.f.store.cancel_send(acct, second).unwrap());
+    again(&mut e.f.store).unwrap();
+    assert_eq!(run(&mut e, 110).await, 1);
+    assert_eq!(e.smtp.sent().len(), 1);
+    // Sent, so the draft is gone: a late second send must not go out.
+    assert!(matches!(again(&mut e.f.store), Err(CoreError::NotFound)));
+}
+
+#[tokio::test]
+async fn cancel_is_scoped_to_the_account() {
+    let mut e = env();
+    let (_, id, _) = queue(&mut e, 110);
+    let other = e.f.store.ensure_account("other@example.com").unwrap();
+    assert!(!e.f.store.cancel_send(other, id).unwrap());
+    assert_eq!(run(&mut e, 110).await, 1, "still queued");
 }

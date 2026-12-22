@@ -396,15 +396,20 @@ pub async fn new_forward(
         .into())
 }
 
-/// Reads files the user picked or dropped; only their paths cross the
-/// bridge.
+/// Reads files the user dropped on the window; only their paths cross the
+/// bridge. Any other path is refused: the window must not be able to read
+/// files the user did not hand over.
 #[tauri::command]
 pub fn attach_files(
     state: State<'_, AppState>,
     paths: Vec<String>,
 ) -> CmdResult<Vec<dto::AttachmentDto>> {
+    let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    if !state.all_dropped(&paths) {
+        return Err("only files dropped on the window can be attached".into());
+    }
     Ok(svc(&state)?
-        .attach_files(paths.into_iter().map(PathBuf::from).collect())
+        .attach_files(paths)
         .map_err(err)?
         .into_iter()
         .map(Into::into)

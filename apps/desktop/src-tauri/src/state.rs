@@ -7,6 +7,7 @@ use rsmail_core::gmail::{GmailSession, Idle, ImapOps};
 use rsmail_core::service::MailService;
 use rsmail_core::sync::scheduler::SchedulerHandle;
 use serde_json::json;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -23,6 +24,8 @@ pub struct AppState {
     sync: Mutex<Option<SchedulerHandle>>,
     /// The event may fire before the window listens; `health` reports it too.
     busy: AtomicBool,
+    /// The files of the last drop on the window.
+    dropped: Mutex<Vec<PathBuf>>,
 }
 
 impl AppState {
@@ -32,6 +35,17 @@ impl AppState {
 
     pub fn sync_busy(&self) -> bool {
         self.busy.load(Ordering::Relaxed)
+    }
+
+    /// Remembers what the user dropped, as the system reported it.
+    pub fn set_dropped(&self, paths: Vec<PathBuf>) {
+        *self.dropped.lock().unwrap() = paths;
+    }
+
+    /// Whether every path was in the user's last drop.
+    pub fn all_dropped(&self, paths: &[PathBuf]) -> bool {
+        let dropped = self.dropped.lock().unwrap();
+        paths.iter().all(|p| dropped.contains(p))
     }
 
     /// Installs the signed-in service, forwards its events and starts sync.
@@ -125,6 +139,18 @@ mod tests {
             async move { Ok::<_, CoreError>(c) }
         })
         .unwrap()
+    }
+
+    #[test]
+    fn only_paths_of_the_last_drop_are_allowed() {
+        let state = AppState::default();
+        let (a, b) = (PathBuf::from("/tmp/a.pdf"), PathBuf::from("/tmp/b.pdf"));
+        assert!(!state.all_dropped(std::slice::from_ref(&a)));
+        state.set_dropped(vec![a.clone()]);
+        assert!(state.all_dropped(std::slice::from_ref(&a)));
+        assert!(!state.all_dropped(&[a.clone(), b.clone()]));
+        state.set_dropped(vec![b]);
+        assert!(!state.all_dropped(&[a]), "an older drop no longer counts");
     }
 
     #[tokio::test(start_paused = true)]

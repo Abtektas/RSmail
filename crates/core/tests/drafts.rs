@@ -23,6 +23,7 @@ fn sample() -> Draft {
             name: "rapor.pdf".into(),
             mime: "application/pdf".into(),
             size: 1234,
+            content_id: Some("img1@x".into()),
         }],
         updated_at: 100,
     }

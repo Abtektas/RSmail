@@ -5,7 +5,7 @@
 use super::Store;
 use crate::blobs::BlobHash;
 use crate::compose::DraftId;
-use crate::compose::mime::Built;
+use crate::compose::mime::{Built, ComposeError};
 use crate::{AccountId, CoreError, Result};
 use rusqlite::params;
 
@@ -25,7 +25,8 @@ pub struct OutboxRow {
 
 impl Store {
     /// Queues `built` (already stored as `raw_blob`) to go out at
-    /// `send_after`.
+    /// `send_after`. Fails if the draft is already waiting or being sent,
+    /// or is gone (sent meanwhile): one draft never goes out twice.
     pub fn enqueue_send(
         &mut self,
         acct: AccountId,
@@ -36,10 +37,15 @@ impl Store {
     ) -> Result<OutboxId> {
         let rcpt = serde_json::to_string(&built.envelope)
             .map_err(|e| CoreError::Parse(format!("outbox rcpt: {e}")))?;
-        self.conn.execute(
+        // One statement, so two processes cannot both pass the check.
+        let added = self.conn.execute(
             "INSERT INTO outbox(account_id, draft_id, message_id, raw_blob, rcpt_json, state,
                                 send_after)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'scheduled', ?6)",
+             SELECT ?1, ?2, ?3, ?4, ?5, 'scheduled', ?6
+             WHERE EXISTS (SELECT 1 FROM drafts WHERE id = ?2 AND account_id = ?1)
+               AND NOT EXISTS (SELECT 1 FROM outbox
+                               WHERE account_id = ?1 AND draft_id = ?2
+                                 AND state IN ('scheduled', 'sending'))",
             params![
                 acct,
                 draft.0,
@@ -49,14 +55,21 @@ impl Store {
                 send_after
             ],
         )?;
+        if added == 0 {
+            return Err(match self.get_draft(acct, draft)? {
+                Some(_) => ComposeError::AlreadyQueued.into(),
+                None => CoreError::NotFound,
+            });
+        }
         Ok(OutboxId(self.conn.last_insert_rowid()))
     }
 
-    /// Undo: true only if the send had not started.
-    pub fn cancel_send(&mut self, id: OutboxId) -> Result<bool> {
+    /// Undo: true only if `id` is a send of `acct` that had not started.
+    pub fn cancel_send(&mut self, acct: AccountId, id: OutboxId) -> Result<bool> {
         Ok(self.conn.execute(
-            "UPDATE outbox SET state = 'cancelled' WHERE id = ?1 AND state = 'scheduled'",
-            [id.0],
+            "UPDATE outbox SET state = 'cancelled'
+             WHERE id = ?1 AND account_id = ?2 AND state = 'scheduled'",
+            params![id.0, acct],
         )? == 1)
     }
 

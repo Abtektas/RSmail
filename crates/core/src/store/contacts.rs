@@ -1,12 +1,38 @@
 //! Address suggestions for the compose fields, from stored mail.
 
 use super::Store;
+use crate::compose::mime::parse_address;
 use crate::compose::prefill::addr_key;
 use crate::{AccountId, Result};
 use rusqlite::params;
 use std::collections::HashMap;
 
 impl Store {
+    /// `me` with the display name of the newest sent mail that has one:
+    /// `Name <me>`, or just `me`. Only mail Gmail labels `\Sent` counts:
+    /// anyone can put this address in the From of a mail they send here.
+    pub fn sender_address(&self, acct: AccountId, me: &str) -> Result<String> {
+        let mut stmt = self.conn.prepare(
+            "SELECT m.from_addr FROM messages m
+             JOIN message_labels ml ON ml.message_id = m.id
+             JOIN labels l ON l.id = ml.label_id
+             WHERE m.account_id = ?1 AND l.name = '\\Sent'
+               AND instr(lower(m.from_addr), '<' || lower(?2) || '>') > 0
+             ORDER BY m.internal_date DESC, m.id DESC",
+        )?;
+        let rows = stmt.query_map(params![acct, me], |r| r.get::<_, String>(0))?;
+        for row in rows {
+            if let Some((name, email)) = parse_address(&row?)
+                && email.eq_ignore_ascii_case(me)
+                && !name.is_empty()
+                && !name.eq_ignore_ascii_case(me)
+            {
+                return Ok(format!("{name} <{me}>"));
+            }
+        }
+        Ok(me.to_owned())
+    }
+
     /// Addresses seen in From, To or Cc whose address or display name starts
     /// with `prefix` (case-insensitive), most used first, then most recent.
     /// `me` is never suggested.
