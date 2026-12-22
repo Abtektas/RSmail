@@ -66,6 +66,15 @@ this from the repository root:
 sh scripts/build-app.sh
 ```
 
+## Logs
+
+The app writes one log file a day to `~/Library/Logs/RSmail/`. Set `RSMAIL_LOG`
+to `off`, `error`, `warn`, `debug` or `trace` to change the level from `info`.
+
+Users may share these files. Log only counts, ids, durations and error classes
+(`CoreError::class`), never the text of an error, a mail or an address.
+`crates/core/tests/log_redaction.rs` checks this for sync and sending.
+
 ## Checks
 
 CI runs these commands on every pull request. Run them from the repository root

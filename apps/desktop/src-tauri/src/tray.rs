@@ -8,6 +8,7 @@ use crate::notify;
 use crate::platform::macos::on_fullscreen_exit;
 use crate::settings::{self, SettingsFile};
 use crate::state::AppState;
+use rsmail_core::error::io_class;
 use rsmail_core::service::default_data_dir;
 use rsmail_core::store::{Category, View};
 use serde_json::Value;
@@ -232,7 +233,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
                 _ => return,
             };
             if let Ok(Err(e)) = saved {
-                eprintln!("settings not saved: {e}");
+                tracing::warn!(class = io_class(&e), "settings not saved");
             }
         })
         .build(app)?;

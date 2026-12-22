@@ -86,7 +86,10 @@ A new message has no category when `NewMail` is emitted. `messages.category` is 
 
 ### Logging
 
-- `tracing` with `tracing-appender`, one file a day, level `info`; `RSMAIL_LOG` overrides it.
+- `tracing` with `tracing-appender`, one file a day (UTC), level `info`; `RSMAIL_LOG` overrides it with another level (`off` to `trace`).
+- Kept: today's file and those of the 7 days before.
+- Only RSmail's own lines, at every level: a library may log what it sends and receives.
+- Without a writable log directory the lines go to stderr.
 - Replaces the `eprintln!` calls in the shell.
 
 ## Privacy

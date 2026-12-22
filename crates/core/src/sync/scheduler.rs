@@ -16,6 +16,9 @@
 //! upload cut short and looked up in Gmail a second later may not be found
 //! there yet, and would go out twice. The session's own timeout ends a pass
 //! that hangs on a dead connection.
+//!
+//! What it logs is for a file the user may share: counts, ids, durations
+//! and [`CoreError::class`], never the text of a mail or of an error.
 
 use crate::blobs::BlobStore;
 use crate::events::{CoreEvent, EventBus, SyncHealth, SyncProblem};
@@ -230,6 +233,10 @@ fn needs_sign_in(e: &CoreError) -> bool {
     SyncProblem::of(e) == SyncProblem::SignedOut
 }
 
+fn ms_since(t: Instant) -> u64 {
+    t.elapsed().as_millis() as u64
+}
+
 fn next_backoff(b: &mut Duration) -> Duration {
     let d = *b;
     *b = (*b * 2).min(BACKOFF_MAX);
@@ -276,7 +283,9 @@ where
 {
     async fn run(mut self) {
         let mut backoff = BACKOFF_MIN;
+        tracing::info!("sync started");
         loop {
+            let started = Instant::now();
             let mut conn = match (self.connect)().await {
                 Ok(c) => c,
                 Err(e) => {
@@ -295,9 +304,13 @@ where
                 continue;
             }
             self.connected = true;
+            tracing::info!(ms = ms_since(started), "connected");
             loop {
+                let started = Instant::now();
                 match self.pass(&mut conn).await {
                     Ok(more_bodies) => {
+                        let ms = ms_since(started);
+                        tracing::info!(ms, more = more_bodies, "sync pass done");
                         backoff = BACKOFF_MIN;
                         let now = unix_now();
                         self.last_success = Some((Instant::now(), now));
@@ -394,6 +407,9 @@ where
         // User actions first: the pass below must not look at stale server
         // state for messages the user already moved.
         let sent = ops::drain(conn, &mut self.store, self.acct, &self.bus, unix_now()).await?;
+        if sent.done + sent.failed > 0 {
+            tracing::info!(done = sent.done, failed = sent.failed, "actions sent");
+        }
         if !sent.threads.is_empty() {
             self.bus.emit(CoreEvent::ThreadsChanged(sent.threads));
         }
@@ -454,6 +470,7 @@ where
         )
         .await?;
         if !stored.is_empty() {
+            tracing::info!(count = stored.len(), "bodies stored");
             // The rows got their snippet and attachment mark.
             let threads = self.store.thread_ids(self.acct, &stored)?;
             self.bus.emit(CoreEvent::ThreadsChanged(threads));
@@ -486,6 +503,15 @@ where
                 .emit(CoreEvent::ThreadsChanged(report.threads.clone()));
         }
         let inbox = self.store.with_label(self.acct, &report.new, "\\Inbox")?;
+        if !report.is_empty() {
+            tracing::info!(
+                new = report.new.len(),
+                new_in_inbox = inbox.len(),
+                changed = report.changed.len(),
+                removed = report.removed.len(),
+                "changes from Gmail"
+            );
+        }
         if !inbox.is_empty() {
             self.bus.emit(CoreEvent::NewMail(inbox));
         }
@@ -497,6 +523,7 @@ where
     async fn after_error(&mut self, e: &CoreError, backoff: &mut Duration) -> bool {
         self.connected = false;
         self.problem = Some(SyncProblem::of(e));
+        tracing::warn!(class = e.class(), "sync failed");
         // No pass reaches the outbox now: say so for mail already due, or
         // it waits unseen (it is in neither Drafts nor Sent).
         for row in self
@@ -553,12 +580,15 @@ where
             match woke {
                 Some(w) => {
                     if matches!(w, Woke::Wake) {
+                        tracing::info!("woken: sync over new connections");
                         self.next_deep = Instant::now();
                     }
                     return w;
                 }
                 None => {
                     self.warned = true;
+                    let min = self.since().elapsed().as_secs() / 60;
+                    tracing::warn!(min, "no successful sync for a while");
                     self.emit_status();
                 }
             }
@@ -666,8 +696,9 @@ where
         }
     }
 
-    /// `false` means shut down. The worker reports errors; this only waits.
+    /// `false` means shut down. The worker reports errors to the window.
     async fn pause(&mut self, e: &CoreError, backoff: &mut Duration) -> bool {
+        tracing::warn!(class = e.class(), "IDLE connection failed");
         let d = if needs_sign_in(e) {
             FOREVER
         } else {

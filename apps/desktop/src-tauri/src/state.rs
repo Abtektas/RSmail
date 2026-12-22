@@ -113,6 +113,7 @@ impl AppState {
                 // Another process (e.g. `mailctl sync`) syncs now; take
                 // over once it quits.
                 self.busy.store(true, Ordering::Relaxed);
+                tracing::warn!("another process syncs: waiting for it");
                 let _ = app.emit("sync-busy", json!({ "busy": true }));
                 let (app, svc) = (app.clone(), svc.clone());
                 tauri::async_runtime::spawn(async move {
@@ -123,11 +124,11 @@ impl AppState {
                             st.busy.store(false, Ordering::Relaxed);
                             let _ = app.emit("sync-busy", json!({ "busy": false }));
                         }
-                        Err(e) => eprintln!("sync did not start: {e}"),
+                        Err(e) => tracing::error!(class = e.class(), "sync did not start"),
                     }
                 });
             }
-            Err(e) => eprintln!("sync did not start: {e}"),
+            Err(e) => tracing::error!(class = e.class(), "sync did not start"),
         }
         *self.svc.write().unwrap() = Some(svc);
         notify::ask(app);

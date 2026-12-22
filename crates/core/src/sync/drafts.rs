@@ -101,11 +101,13 @@ pub async fn push(
             Ok(b) if b.raw.len() <= MAX_APPEND_BYTES => b,
             Ok(_) => {
                 store.refuse_upload(*id, draft.rev, "too large for Gmail Drafts")?;
+                tracing::warn!(draft = id.0, class = "too_large", "draft not uploaded");
                 continue;
             }
             // A lost file, for example. It must not stop the sync pass.
             Err(e) => {
                 store.refuse_upload(*id, draft.rev, &e.to_string())?;
+                tracing::warn!(draft = id.0, class = e.class(), "draft not uploaded");
                 continue;
             }
         };
@@ -118,10 +120,14 @@ pub async fn push(
         }
         match imap.append_draft(&built.raw).await {
             Ok(()) => settle(imap, store, blobs, acct, &up, me).await?,
-            Err(CoreError::Rejected(reason)) => store.fail_upload(&up, Some(&reason), None)?,
+            Err(CoreError::Rejected(reason)) => {
+                store.fail_upload(&up, Some(&reason), None)?;
+                tracing::warn!(draft = id.0, class = "rejected", "draft not uploaded");
+            }
             Err(CoreError::Throttled) => {
                 let next = now + backoff(store.upload_attempts(*id)?);
                 store.fail_upload(&up, None, Some(next))?;
+                tracing::warn!(draft = id.0, class = "throttled", "draft not uploaded");
             }
             // It may be in Gmail: `recover` finds out on the next connection.
             Err(e) => return Err(e),

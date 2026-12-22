@@ -120,7 +120,7 @@ pub fn post(note: &Note) {
     let block = RcBlock::new(|error: *mut NSError| {
         // SAFETY: null, or an error that lives as long as this call.
         if let Some(e) = unsafe { error.as_ref() } {
-            eprintln!("notification not posted: {} {}", e.domain(), e.code());
+            tracing::warn!(domain = %e.domain(), code = e.code(), "notification not posted");
         }
     });
     center().addNotificationRequest_withCompletionHandler(&request, Some(&block));

@@ -50,4 +50,62 @@ pub enum CoreError {
     SyncBusy,
 }
 
+impl CoreError {
+    /// What a log may say about this error: its kind and a numeric code.
+    /// The text of an error can hold an address, a subject, a file name or
+    /// a URL, so it never goes to a log.
+    pub fn class(&self) -> String {
+        match self {
+            Self::Db(e) => match e.sqlite_error() {
+                Some(f) => format!("db {}", f.extended_code),
+                None => "db".into(),
+            },
+            Self::Io(e) => io_class(e),
+            Self::Imap(_) => "imap".into(),
+            Self::Auth(AuthError::InvalidGrant) => "auth invalid_grant".into(),
+            Self::Auth(AuthError::Network(_)) => "auth network".into(),
+            Self::Auth(AuthError::Keychain(_)) => "auth keychain".into(),
+            Self::Auth(AuthError::Denied(_)) => "auth denied".into(),
+            Self::Parse(_) => "parse".into(),
+            Self::Compose(_) => "compose".into(),
+            Self::Throttled => "throttled".into(),
+            Self::Rejected(_) => "rejected".into(),
+            Self::NotFound => "not_found".into(),
+            Self::Refused(_) => "refused".into(),
+            Self::SyncBusy => "sync_busy".into(),
+        }
+    }
+}
+
+/// [`CoreError::class`] for an I/O error on its own.
+pub fn io_class(e: &std::io::Error) -> String {
+    match e.raw_os_error() {
+        Some(code) => format!("io {:?} {code}", e.kind()),
+        None => format!("io {:?}", e.kind()),
+    }
+}
+
 pub type Result<T> = std::result::Result<T, CoreError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io;
+
+    #[test]
+    fn a_class_has_the_code_but_not_the_text() {
+        let class = |e: CoreError| e.class();
+        let secret = || "anna@example.com".to_string();
+        assert_eq!(class(CoreError::Imap(secret())), "imap");
+        assert_eq!(class(CoreError::Rejected(secret())), "rejected");
+        assert_eq!(class(AuthError::Network(secret()).into()), "auth network");
+        assert_eq!(class(AuthError::Keychain(secret()).into()), "auth keychain");
+        let e = io::Error::new(io::ErrorKind::TimedOut, secret());
+        assert_eq!(class(e.into()), "io TimedOut");
+        let e = io::Error::from_raw_os_error(61);
+        assert_eq!(class(e.into()), "io ConnectionRefused 61");
+        let e = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(5), Some(secret()));
+        assert_eq!(class(e.into()), "db 5");
+        assert_eq!(class(rusqlite::Error::InvalidQuery.into()), "db");
+    }
+}

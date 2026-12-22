@@ -31,6 +31,18 @@ pub enum SmtpError {
     AfterData(String),
 }
 
+impl SmtpError {
+    /// What a log may say about this error: the server's text can hold an
+    /// address.
+    pub fn class(&self) -> &'static str {
+        match self {
+            Self::Permanent(_) => "permanent",
+            Self::Transient(_) => "transient",
+            Self::AfterData(_) => "after_data",
+        }
+    }
+}
+
 pub type SendFuture<'a> = Pin<Box<dyn Future<Output = Result<(), SmtpError>> + Send + 'a>>;
 
 /// Object safe, so the service and the scheduler hold an
@@ -115,6 +127,7 @@ impl GmailSmtp {
             .map(drop)
             .map_err(|e| {
                 let code = e.status().and_then(|c| c.to_string().parse::<u16>().ok());
+                tracing::warn!(code, tls = e.is_tls(), "SMTP error");
                 classify(code, e.is_tls(), e.to_string())
             })
     }

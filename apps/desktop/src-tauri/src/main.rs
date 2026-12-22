@@ -5,6 +5,7 @@ mod autostart;
 mod commands;
 mod dto;
 mod events;
+mod logging;
 mod notify;
 mod platform;
 mod scheme;
@@ -16,11 +17,12 @@ use rsmail_core::service::{MailService, default_data_dir};
 use state::AppState;
 use tauri::{DragDropEvent, Manager, RunEvent, WindowEvent};
 
-/// Process start, for the `RSMAIL_TIMING` cold-start log.
+/// Process start, for the cold-start line in the log.
 pub static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 fn main() {
     STARTED.get_or_init(std::time::Instant::now);
+    logging::start();
     let mut context = tauri::generate_context!();
     // A login start shows no window. Set before the window is made, so it
     // never flashes; a normal start keeps the configured visible window.
@@ -87,6 +89,8 @@ fn main() {
             }
         })
         .setup(|app| {
+            // A second start has already quit.
+            tracing::info!(version = rsmail_core::VERSION, "RSmail started");
             platform::macos::prevent_app_nap();
             let handle = app.handle().clone();
             platform::macos::on_wake(move || handle.state::<AppState>().wake());
@@ -94,8 +98,9 @@ fn main() {
             tray::setup(app.handle())?;
             // Signed in before: open the mailbox and sync. Otherwise the
             // window shows the sign-in screen.
-            if let Ok(svc) = default_data_dir().and_then(|d| MailService::open(&d)) {
-                app.state::<AppState>().start(app.handle(), svc);
+            match default_data_dir().and_then(|d| MailService::open(&d)) {
+                Ok(svc) => app.state::<AppState>().start(app.handle(), svc),
+                Err(e) => tracing::warn!(class = e.class(), "no mailbox opened"),
             }
             tray::refresh(app.handle());
             Ok(())

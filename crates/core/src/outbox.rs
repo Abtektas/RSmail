@@ -70,6 +70,7 @@ pub async fn send_due(
             Ok(true) => {}
             Ok(false) => {
                 store.stop_send(row.id, row.draft_id, CHANGED_IN_GMAIL, now)?;
+                tracing::warn!(draft = row.draft_id.0, "send held back: changed in Gmail");
                 bus.emit(CoreEvent::SendFailed {
                     draft_id: row.draft_id.0,
                     reason: CHANGED_IN_GMAIL.to_owned(),
@@ -86,7 +87,7 @@ pub async fn send_due(
         let raw = match blobs.get(&row.raw_blob) {
             Ok(raw) if !row.rcpt.is_empty() => raw,
             Ok(_) => {
-                fail(store, bus, &row, "no recipients stored")?;
+                fail(store, bus, &row, "no_recipients", "no recipients stored")?;
                 continue;
             }
             Err(e) => {
@@ -94,6 +95,7 @@ pub async fn send_due(
                     store,
                     bus,
                     &row,
+                    &e.class(),
                     &format!("the message could not be read: {e}"),
                 )?;
                 continue;
@@ -104,10 +106,19 @@ pub async fn send_due(
                 done(store, bus, acct, &row, now)?;
                 sent += 1;
             }
-            Err(SmtpError::Permanent(reason)) => fail(store, bus, &row, &reason)?,
+            Err(ref e @ SmtpError::Permanent(ref reason)) => {
+                fail(store, bus, &row, e.class(), reason)?
+            }
             Err(e @ (SmtpError::Transient(_) | SmtpError::AfterData(_))) => {
                 let next = now + backoff(row.attempts + 1);
                 store.retry_send(row.id, &e.to_string(), next)?;
+                tracing::warn!(
+                    draft = row.draft_id.0,
+                    class = e.class(),
+                    failed_attempts = row.attempts + 1,
+                    retry_in_s = next - now,
+                    "send failed for now"
+                );
                 bus.emit(CoreEvent::SendRetrying {
                     draft_id: row.draft_id.0,
                     reason: e.to_string(),
@@ -119,9 +130,17 @@ pub async fn send_due(
     Ok(sent)
 }
 
-/// The row will not be sent; its draft is the user's again.
-fn fail(store: &mut Store, bus: &EventBus, row: &OutboxRow, reason: &str) -> Result<()> {
+/// The row will not be sent; its draft is the user's again. The log gets
+/// `class`, not `reason`.
+fn fail(
+    store: &mut Store,
+    bus: &EventBus,
+    row: &OutboxRow,
+    class: &str,
+    reason: &str,
+) -> Result<()> {
     store.fail_send(row.id, reason)?;
+    tracing::warn!(draft = row.draft_id.0, class, "send failed for good");
     bus.emit(CoreEvent::SendFailed {
         draft_id: row.draft_id.0,
         reason: reason.to_owned(),
@@ -146,6 +165,11 @@ fn done(
     now: i64,
 ) -> Result<()> {
     store.finish_send(acct, row.id, now)?;
+    tracing::info!(
+        draft = row.draft_id.0,
+        failed_attempts = row.attempts,
+        "sent"
+    );
     bus.emit(CoreEvent::Sent {
         draft_id: row.draft_id.0,
     });
