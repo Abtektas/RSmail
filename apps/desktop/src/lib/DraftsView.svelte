@@ -6,10 +6,11 @@
   import { confirm } from './ConfirmDialog.svelte';
   import { formatListDate } from './format';
   import { strings } from './strings';
+  import { today } from './today';
 
   let drafts = $state<DraftSummary[] | null>(null);
   let error = $state<string | null>(null);
-  const now = new Date();
+  const now = $derived(new Date($today));
 
   async function load() {
     try {

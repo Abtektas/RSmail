@@ -13,6 +13,7 @@
   import { openSaved } from './composeStore';
   import { strings } from './strings';
   import { showToast } from './toast';
+  import { today } from './today';
 
   let {
     thrid,
@@ -49,7 +50,7 @@
     if (draft) openSaved(draft);
     else showToast(strings.draftNotReady, null);
   }
-  const now = new Date();
+  const now = $derived(new Date($today));
 
   /** Messages shown while the window had the focus. Marking the thread
    * unread must not be undone by the reload that follows. */
