@@ -36,7 +36,14 @@
     const onkey = (e: KeyboardEvent) => {
       // No handler behind the modal sees any key; default actions still run.
       e.stopPropagation();
-      if (e.key === 'Escape' || (e.key === 'Enter' && e.target !== deleteButton)) {
+      if (e.key === 'Tab') {
+        // Keep the focus on the dialog's buttons, not on the views behind.
+        e.preventDefault();
+        const buttons = [...(deleteButton?.parentElement?.querySelectorAll('button') ?? [])];
+        const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+        const next = e.shiftKey ? (at <= 0 ? buttons.length - 1 : at - 1) : (at + 1) % buttons.length;
+        buttons[next]?.focus();
+      } else if (e.key === 'Escape' || (e.key === 'Enter' && e.target !== deleteButton)) {
         e.preventDefault();
         answer(false);
       }
