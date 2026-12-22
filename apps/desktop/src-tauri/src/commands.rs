@@ -6,6 +6,7 @@ use crate::platform::macos::{sanitize_filename, set_quarantine};
 use crate::state::{AppState, Service};
 use rsmail_core::mime::{Disposition, PartInfo};
 use rsmail_core::service::{MailService, UndoToken, default_data_dir};
+use rsmail_core::store::OutboxId;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, State};
@@ -197,6 +198,12 @@ fn link_allowed(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn webview_has_no_opener_permission() {
+        // The webview must not open URLs around the link confirmation.
+        assert!(!include_str!("../capabilities/default.json").contains("opener:"));
+    }
+
+    #[test]
     fn open_link_allows_only_web_and_mail() {
         use super::link_allowed;
         assert!(link_allowed("https://dnb.no/x"));
@@ -312,4 +319,129 @@ pub async fn search_server(
         .await
         .map_err(err)?;
     Ok(hits.into_iter().map(Into::into).collect())
+}
+
+// ---- Compose ----
+
+/// Saves the draft and returns it as stored (with its id).
+#[tauri::command]
+pub fn save_draft(state: State<'_, AppState>, draft: dto::DraftDto) -> CmdResult<dto::DraftDto> {
+    let s = svc(&state)?;
+    let id = s.save_draft(draft.try_into()?).map_err(err)?;
+    let saved = s.get_draft(id).map_err(err)?.ok_or("draft vanished")?;
+    Ok(saved.into())
+}
+
+#[tauri::command]
+pub fn get_draft(state: State<'_, AppState>, id: String) -> CmdResult<Option<dto::DraftDto>> {
+    Ok(svc(&state)?
+        .get_draft(dto::parse_draft_id(&id)?)
+        .map_err(err)?
+        .map(Into::into))
+}
+
+#[tauri::command]
+pub fn list_drafts(state: State<'_, AppState>) -> CmdResult<Vec<dto::DraftSummaryDto>> {
+    Ok(svc(&state)?
+        .list_drafts()
+        .map_err(err)?
+        .into_iter()
+        .map(Into::into)
+        .collect())
+}
+
+#[tauri::command]
+pub fn discard_draft(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    svc(&state)?
+        .discard_draft(dto::parse_draft_id(&id)?)
+        .map_err(err)
+}
+
+/// A reply draft, not saved yet. `tz_offset` is the window's UTC offset in
+/// seconds, for the quote line.
+#[tauri::command]
+pub async fn new_reply(
+    state: State<'_, AppState>,
+    msgid: String,
+    all: bool,
+    tz_offset: i32,
+) -> CmdResult<dto::DraftDto> {
+    let s = svc(&state)?;
+    Ok(s.new_reply(dto::parse_id(&msgid)?, all, tz_offset)
+        .await
+        .map_err(err)?
+        .into())
+}
+
+#[tauri::command]
+pub async fn new_forward(
+    state: State<'_, AppState>,
+    msgid: String,
+    tz_offset: i32,
+) -> CmdResult<dto::DraftDto> {
+    let s = svc(&state)?;
+    Ok(s.new_forward(dto::parse_id(&msgid)?, tz_offset)
+        .await
+        .map_err(err)?
+        .into())
+}
+
+/// Reads files the user picked or dropped; only their paths cross the
+/// bridge.
+#[tauri::command]
+pub fn attach_files(
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+) -> CmdResult<Vec<dto::AttachmentDto>> {
+    Ok(svc(&state)?
+        .attach_files(paths.into_iter().map(PathBuf::from).collect())
+        .map_err(err)?
+        .into_iter()
+        .map(Into::into)
+        .collect())
+}
+
+/// Opens the system file picker and attaches what the user chose. The
+/// window gets no file-system permission of its own.
+#[tauri::command]
+pub async fn pick_attachments(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> CmdResult<Vec<dto::AttachmentDto>> {
+    let Some(picked) = app.dialog().file().blocking_pick_files() else {
+        return Ok(Vec::new());
+    };
+    let paths = picked
+        .into_iter()
+        .map(|f| f.into_path().map_err(err))
+        .collect::<CmdResult<Vec<_>>>()?;
+    Ok(svc(&state)?
+        .attach_files(paths)
+        .map_err(err)?
+        .into_iter()
+        .map(Into::into)
+        .collect())
+}
+
+/// Queues the draft; it goes out after the undo window. Returns the outbox
+/// id for `cancel_send`.
+#[tauri::command]
+pub fn send(state: State<'_, AppState>, draft_id: String) -> CmdResult<String> {
+    let out = svc(&state)?
+        .send(dto::parse_draft_id(&draft_id)?)
+        .map_err(err)?;
+    Ok(out.0.to_string())
+}
+
+#[tauri::command]
+pub fn cancel_send(state: State<'_, AppState>, outbox_id: String) -> CmdResult<bool> {
+    let id = outbox_id
+        .parse()
+        .map_err(|_| format!("bad id {outbox_id:?}"))?;
+    svc(&state)?.cancel_send(OutboxId(id)).map_err(err)
+}
+
+#[tauri::command]
+pub fn address_suggestions(state: State<'_, AppState>, prefix: String) -> CmdResult<Vec<String>> {
+    svc(&state)?.address_suggestions(&prefix, 8).map_err(err)
 }

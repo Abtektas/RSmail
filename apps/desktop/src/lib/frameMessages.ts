@@ -1,5 +1,5 @@
 /** Messages a mail frame may send: its height, or a clicked link. */
-export type FrameMessage = { h: number } | { open: string; text: string };
+export type FrameMessage = { h: number } | { open: string };
 
 /**
  * Accepts a `message` event only from `frame` (the mail's own iframe
@@ -16,28 +16,8 @@ export function acceptFrameMessage(ev: MessageEvent, frame: Window | null | unde
   }
   if ('open' in d) {
     if (typeof d.open !== 'string' || d.open.length > 4096) return null;
-    const text = typeof d.text === 'string' ? d.text.slice(0, 500) : '';
-    return { open: d.open, text };
+    // The script also sends the link text; it is not trustworthy and is dropped.
+    return { open: d.open };
   }
   return null;
-}
-
-function host(s: string): string | null {
-  try {
-    const u = new URL(/^[a-z][a-z0-9+.-]*:/i.test(s) ? s : `https://${s}`);
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
-    return u.hostname.replace(/^www\./, '').toLowerCase();
-  } catch {
-    return null;
-  }
-}
-
-/** The link text looks like a web address on another host than the target. */
-export function linkMismatch(text: string, href: string): boolean {
-  const t = text.trim();
-  if (!/^(https?:\/\/)?[\w-]+(\.[\w-]+)+(\/\S*)?$/i.test(t)) return false;
-  const shown = host(t);
-  const target = host(href);
-  if (!shown || !target) return false;
-  return shown !== target && !target.endsWith(`.${shown}`);
 }
