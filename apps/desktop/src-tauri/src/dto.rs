@@ -1,6 +1,8 @@
 //! What the window receives. Gmail ids exceed 2^53, so every id is a
 //! decimal string here.
 
+use rsmail_core::blobs::BlobHash;
+use rsmail_core::compose::{AttachmentRef, Draft, DraftId, DraftKind};
 use rsmail_core::events::SyncHealth;
 use rsmail_core::search::{SearchHit, Segment};
 use rsmail_core::service::ThreadDetail;
@@ -271,6 +273,137 @@ impl From<SearchHit> for Hit {
     }
 }
 
+/// A draft as the window edits it. Ids are strings: JavaScript numbers
+/// lose precision above 2^53.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftDto {
+    pub id: Option<String>,
+    pub kind: DraftKind,
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub bcc: Vec<String>,
+    pub subject: String,
+    pub html: String,
+    pub text: String,
+    pub in_reply_to: Option<String>,
+    pub references: Option<String>,
+    pub forward_of: Option<String>,
+    pub attachments: Vec<AttachmentDto>,
+    pub updated_at: i64,
+}
+
+/// A file attached to a draft. `blob` names bytes already in the store;
+/// the bytes themselves never cross the bridge.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentDto {
+    pub blob: String,
+    pub name: String,
+    pub mime: String,
+    pub size: u64,
+    /// Set for an image the body shows by `cid:`.
+    #[serde(default)]
+    pub content_id: Option<String>,
+}
+
+impl From<AttachmentRef> for AttachmentDto {
+    fn from(a: AttachmentRef) -> Self {
+        AttachmentDto {
+            blob: a.blob.0,
+            name: a.name,
+            mime: a.mime,
+            size: a.size,
+            content_id: a.content_id,
+        }
+    }
+}
+
+impl From<AttachmentDto> for AttachmentRef {
+    fn from(a: AttachmentDto) -> Self {
+        AttachmentRef {
+            blob: BlobHash(a.blob),
+            name: a.name,
+            mime: a.mime,
+            size: a.size,
+            content_id: a.content_id,
+        }
+    }
+}
+
+impl From<Draft> for DraftDto {
+    fn from(d: Draft) -> Self {
+        DraftDto {
+            id: d.id.map(|i| i.0.to_string()),
+            kind: d.kind,
+            to: d.to,
+            cc: d.cc,
+            bcc: d.bcc,
+            subject: d.subject,
+            html: d.html,
+            text: d.text,
+            in_reply_to: d.in_reply_to,
+            references: d.references,
+            forward_of: d.forward_of.map(|i| i.to_string()),
+            attachments: d.attachments.into_iter().map(Into::into).collect(),
+            updated_at: d.updated_at,
+        }
+    }
+}
+
+impl TryFrom<DraftDto> for Draft {
+    type Error = String;
+
+    fn try_from(d: DraftDto) -> Result<Self, String> {
+        Ok(Draft {
+            id: d.id.as_deref().map(parse_draft_id).transpose()?,
+            kind: d.kind,
+            to: d.to,
+            cc: d.cc,
+            bcc: d.bcc,
+            subject: d.subject,
+            html: d.html,
+            text: d.text,
+            in_reply_to: d.in_reply_to,
+            references: d.references,
+            forward_of: d.forward_of.as_deref().map(parse_id).transpose()?,
+            attachments: d.attachments.into_iter().map(Into::into).collect(),
+            updated_at: d.updated_at,
+        })
+    }
+}
+
+pub fn parse_draft_id(s: &str) -> Result<DraftId, String> {
+    s.parse().map(DraftId).map_err(|_| format!("bad id {s:?}"))
+}
+
+/// One row of the Drafts list.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftSummaryDto {
+    pub id: String,
+    pub kind: DraftKind,
+    pub to: Vec<String>,
+    pub subject: String,
+    pub preview: String,
+    pub attachments: usize,
+    pub updated_at: i64,
+}
+
+impl From<Draft> for DraftSummaryDto {
+    fn from(d: Draft) -> Self {
+        DraftSummaryDto {
+            id: d.id.map(|i| i.0.to_string()).unwrap_or_default(),
+            kind: d.kind,
+            preview: d.preview(120),
+            to: d.to,
+            subject: d.subject,
+            attachments: d.attachments.len(),
+            updated_at: d.updated_at,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,6 +432,71 @@ mod tests {
             assert_eq!(Action::from(name), action);
         }
         assert!(serde_json::from_str::<ActionName>("\"notSpam\"").is_err());
+    }
+
+    fn draft() -> Draft {
+        Draft {
+            id: Some(DraftId(5)),
+            kind: DraftKind::ReplyAll,
+            to: vec!["Ali <ali@x.com>".into()],
+            cc: vec!["c@x.com".into()],
+            bcc: vec![],
+            subject: "Re: hi".into(),
+            html: "<p>hi</p>".into(),
+            text: String::new(),
+            in_reply_to: Some("<m@x>".into()),
+            references: Some("<r@x> <m@x>".into()),
+            forward_of: Some(18_446_744_073_709_551_000),
+            attachments: vec![AttachmentRef {
+                blob: BlobHash("a".repeat(64)),
+                name: "r.pdf".into(),
+                mime: "application/pdf".into(),
+                size: 12,
+                content_id: Some("img1@x".into()),
+            }],
+            updated_at: 99,
+        }
+    }
+
+    #[test]
+    fn draft_dto_round_trip() {
+        let dto = DraftDto::from(draft());
+        let json = serde_json::to_value(&dto).unwrap();
+        assert_eq!(json["id"], "5");
+        assert_eq!(json["kind"], "reply_all");
+        assert_eq!(json["forwardOf"], "18446744073709551000");
+        assert_eq!(json["inReplyTo"], "<m@x>");
+        assert_eq!(json["attachments"][0]["blob"], "a".repeat(64));
+        assert_eq!(json["attachments"][0]["size"], 12);
+        assert_eq!(json["attachments"][0]["contentId"], "img1@x");
+        assert_eq!(json["updatedAt"], 99);
+        let back: DraftDto = serde_json::from_value(json).unwrap();
+        assert_eq!(Draft::try_from(back).unwrap(), draft());
+    }
+
+    #[test]
+    fn new_draft_from_window_has_no_id() {
+        let json = serde_json::json!({
+            "id": null, "kind": "new", "to": ["a@x.com"], "cc": [], "bcc": [],
+            "subject": "s", "html": "<p></p>", "text": "", "inReplyTo": null,
+            "references": null, "forwardOf": null, "attachments": [], "updatedAt": 0
+        });
+        let d = Draft::try_from(serde_json::from_value::<DraftDto>(json).unwrap()).unwrap();
+        assert_eq!(d.id, None);
+        assert_eq!(d.to, ["a@x.com"]);
+        let mut bad = DraftDto::from(draft());
+        bad.id = Some("x".into());
+        assert!(Draft::try_from(bad).is_err());
+    }
+
+    #[test]
+    fn draft_summary_shape() {
+        let json = serde_json::to_value(DraftSummaryDto::from(draft())).unwrap();
+        assert_eq!(json["id"], "5");
+        assert_eq!(json["subject"], "Re: hi");
+        assert_eq!(json["to"][0], "Ali <ali@x.com>");
+        assert_eq!(json["preview"], "hi");
+        assert_eq!(json["attachments"], 1);
     }
 
     #[test]

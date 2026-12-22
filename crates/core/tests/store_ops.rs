@@ -730,3 +730,46 @@ fn write_transaction_waits_for_other_connection() {
     writer.unwrap().join().unwrap().unwrap();
     assert_eq!(f.store.kv_get("race").unwrap().as_deref(), Some("second"));
 }
+
+#[test]
+fn undo_after_other_ops_finished_undoes_its_own_op() {
+    // Finished ops leave the table; their ids must not be handed out again,
+    // or an Undo reaches another conversation.
+    let mut f = fixture();
+    let metas = [
+        meta(1, 7, 100, Flags::empty(), &["\\Inbox"]),
+        meta(2, 8, 200, Flags::empty(), &["\\Inbox"]),
+    ];
+    f.store.upsert_messages(f.acct, f.all_mail, &metas).unwrap();
+    let mut ids = Vec::new();
+    for thrid in [7, 8] {
+        let a = f
+            .store
+            .apply_action(f.acct, thrid, Scope::Mail, Action::Archive)
+            .unwrap();
+        f.store.start_op(a.ops[0]).unwrap();
+        f.store.finish_op(a.ops[0]).unwrap();
+        ids.push(a.ops[0]);
+    }
+    assert_ne!(ids[0], ids[1]);
+    let u = f.store.undo(f.acct, &ids[1..]).unwrap();
+    assert_eq!(u.threads, vec![8]);
+}
+
+#[test]
+fn undo_leaves_another_accounts_op_alone() {
+    let mut f = fixture();
+    let m = [meta(1, 7, 100, Flags::empty(), &["\\Inbox"])];
+    f.store.upsert_messages(f.acct, f.all_mail, &m).unwrap();
+    let other = f.store.ensure_account("other@example.com").unwrap();
+    let all = f.store.ensure_special_folder(other, "\\All").unwrap();
+    f.store.upsert_messages(other, all, &m).unwrap();
+    let a = f
+        .store
+        .apply_action(f.acct, 7, Scope::Mail, Action::Archive)
+        .unwrap();
+    let u = f.store.undo(other, &a.ops).unwrap();
+    assert!(u.ops.is_empty() && u.threads.is_empty(), "{u:?}");
+    // Its own account can still undo it.
+    assert_eq!(f.store.undo(f.acct, &a.ops).unwrap().threads, vec![7]);
+}

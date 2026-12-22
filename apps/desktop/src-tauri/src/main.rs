@@ -10,7 +10,7 @@ mod state;
 
 use rsmail_core::service::{MailService, default_data_dir};
 use state::AppState;
-use tauri::Manager;
+use tauri::{DragDropEvent, Manager, WindowEvent};
 
 /// Process start, for the `RSMAIL_TIMING` cold-start log.
 pub static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -18,7 +18,13 @@ pub static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLoc
 fn main() {
     STARTED.get_or_init(std::time::Instant::now);
     tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
+        .plugin(
+            // No JS opener: links open only through `commands::open_link`,
+            // after the user confirms them.
+            tauri_plugin_opener::Builder::default()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())
         .register_asynchronous_uri_scheme_protocol("mail", |ctx, request, responder| {
@@ -42,6 +48,12 @@ fn main() {
                 };
                 responder.respond(response);
             });
+        })
+        .on_window_event(|window, event| {
+            // Runs before the window can ask to attach the files.
+            if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
+                window.state::<AppState>().set_dropped(paths.clone());
+            }
         })
         .setup(|app| {
             // Signed in before: open the mailbox and sync. Otherwise the
@@ -68,6 +80,17 @@ fn main() {
             commands::save_attachment,
             commands::search_local,
             commands::search_server,
+            commands::save_draft,
+            commands::get_draft,
+            commands::list_drafts,
+            commands::discard_draft,
+            commands::new_reply,
+            commands::new_forward,
+            commands::attach_files,
+            commands::pick_attachments,
+            commands::send,
+            commands::cancel_send,
+            commands::address_suggestions,
         ])
         .run(tauri::generate_context!())
         .expect("error while running RSmail");

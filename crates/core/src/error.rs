@@ -30,6 +30,9 @@ pub enum CoreError {
     Auth(#[from] AuthError),
     #[error("parse error: {0}")]
     Parse(String),
+    /// The draft cannot be sent as it is.
+    #[error("{0}")]
+    Compose(#[from] crate::compose::mime::ComposeError),
     /// The server asked us to slow down (bandwidth or rate limit).
     #[error("throttled by server")]
     Throttled,

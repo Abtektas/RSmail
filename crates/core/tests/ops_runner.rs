@@ -599,6 +599,43 @@ async fn failed_delete_forever_restores_row() {
     assert_eq!(f.store.thread_messages(f.acct, 7).unwrap().len(), 1);
 }
 
+#[tokio::test]
+async fn failed_delete_forever_restores_row_after_reconnect() {
+    // The connection drops while the rows are fetched back: no sync pass
+    // would ever bring them in again, so the op has to stay queued.
+    let (mut f, mut imap, bus) = setup(&[]).await;
+    in_trash(&mut f, &mut imap, &[(5, 7)]);
+    let mut rx = bus.subscribe();
+    f.store
+        .apply_action(f.acct, 7, Scope::Trash, Action::DeleteForever)
+        .unwrap();
+    let failures = |rx: &mut tokio::sync::broadcast::Receiver<CoreEvent>| {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|e| matches!(e, CoreEvent::OpFailed { .. }))
+            .count()
+    };
+    imap.fail_command("EXPUNGE", CoreError::Rejected("no".into()));
+    imap.fail_command("SEARCH_MSGID", CoreError::Imap("connection lost".into()));
+    assert!(
+        drain(&mut imap, &mut f.store, f.acct, &bus, 0)
+            .await
+            .is_err()
+    );
+    assert_eq!(f.store.op_counts(f.acct).unwrap(), (1, 0));
+    assert_eq!(failures(&mut rx), 0);
+
+    imap.fail_command("EXPUNGE", CoreError::Rejected("no".into()));
+    let r = drain(&mut imap, &mut f.store, f.acct, &bus, 1_000)
+        .await
+        .unwrap();
+    assert_eq!((r.done, r.failed), (0, 1));
+    assert_eq!(failures(&mut rx), 1);
+    assert_eq!(
+        f.store.message_location(f.acct, 5).unwrap(),
+        Some((trash_id(&f), 1))
+    );
+}
+
 /// Someone adds a label in Gmail web while the op waits in the queue. Sync
 /// does not touch a row with a pending op, so the change reaches the store
 /// only if the runner reads the message back when the op ends.
