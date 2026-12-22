@@ -4,7 +4,7 @@ import { tick } from 'svelte';
 import { vi } from 'vitest';
 import { api, type DraftSummary } from './api';
 import { emptyDraft } from './compose';
-import { composer } from './composeStore';
+import { composer, panels } from './composeStore';
 import ConfirmDialog from './ConfirmDialog.svelte';
 import DraftsView from './DraftsView.svelte';
 import { strings } from './strings';
@@ -57,9 +57,52 @@ test('drafts_view_lists_and_reopens', async () => {
   expect(discard).toHaveBeenCalledWith('2');
 });
 
+test('drafts_view_shows_what_gmail_lacks', async () => {
+  vi.spyOn(api, 'listDrafts').mockResolvedValue([
+    row('1', 'fine', 3),
+    { ...row('2', 'waiting', 2), synced: false },
+    { ...row('3', 'refused', 1), synced: false, syncError: 'over quota' },
+  ]);
+  render(DraftsView);
+  await flush();
+  expect(screen.getAllByText(strings.notInGmail)).toHaveLength(1);
+  expect(screen.getByText(strings.gmailRefused('over quota'))).toBeTruthy();
+});
+
 test('drafts_view_empty', async () => {
   vi.spyOn(api, 'listDrafts').mockResolvedValue([]);
   render(DraftsView);
   await flush();
   expect(screen.getByText(strings.noDrafts)).toBeTruthy();
+});
+
+test('draft_that_is_open_already_is_not_opened_again', async () => {
+  vi.spyOn(api, 'listDrafts').mockResolvedValue([row('1', 'mine', 1)]);
+  vi.spyOn(api, 'getDraft').mockResolvedValue({ ...emptyDraft(), id: '1' });
+  const open = { id: () => '1', focus: vi.fn(), discard: vi.fn() };
+  panels.add(open);
+  render(DraftsView);
+  await flush();
+  await fireEvent.click(screen.getByText('mine'));
+  await flush();
+  panels.delete(open);
+  expect(open.focus).toHaveBeenCalled();
+  expect(get(composer)).toBeNull();
+});
+
+test('discard_goes_through_the_open_panel', async () => {
+  vi.spyOn(api, 'listDrafts').mockResolvedValue([row('1', 'mine', 1)]);
+  const direct = vi.spyOn(api, 'discardDraft').mockResolvedValue();
+  const open = { id: () => '1', focus: vi.fn(), discard: vi.fn().mockResolvedValue(undefined) };
+  panels.add(open);
+  render(ConfirmDialog);
+  render(DraftsView);
+  await flush();
+  await fireEvent.click(screen.getByRole('button', { name: strings.discardDraft }));
+  await flush();
+  await fireEvent.click(screen.getByText(strings.discard));
+  await flush();
+  panels.delete(open);
+  expect(open.discard).toHaveBeenCalled();
+  expect(direct).not.toHaveBeenCalled();
 });

@@ -9,7 +9,9 @@
   import LinkDialog from './LinkDialog.svelte';
   import ReplyBox from './ReplyBox.svelte';
   import MessageFrame from './MessageFrame.svelte';
+  import { openSaved } from './composeStore';
   import { strings } from './strings';
+  import { showToast } from './toast';
 
   let { thrid, scope, onclose }: { thrid: string; scope?: Scope; onclose: () => void } = $props();
 
@@ -26,6 +28,14 @@
 
   function startReply(mode: 'reply' | 'reply_all' | 'forward') {
     reply = { mode, n: (reply?.n ?? 0) + 1 };
+  }
+  /** A reply answers the last mail, not a draft under it. */
+  const answered = $derived(thread?.messages.filter((m) => !m.draft).at(-1));
+
+  async function edit(m: Message) {
+    const draft = await api.draftOfMessage(m.msgid).catch(() => null);
+    if (draft) openSaved(draft);
+    else showToast(strings.draftNotReady, null);
   }
   const now = new Date();
 
@@ -109,9 +119,11 @@
             <svg viewBox="0 0 24 24" aria-hidden="true">{#each ACTION_ICONS[a] as d}<path {d} />{/each}</svg>
           </button>
         {/each}
-        <button class="text" onclick={() => startReply('reply')}>{strings.reply}</button>
-        <button class="text" onclick={() => startReply('reply_all')}>{strings.replyAll}</button>
-        <button class="text" onclick={() => startReply('forward')}>{strings.forward}</button>
+        {#if answered}
+          <button class="text" onclick={() => startReply('reply')}>{strings.reply}</button>
+          <button class="text" onclick={() => startReply('reply_all')}>{strings.replyAll}</button>
+          <button class="text" onclick={() => startReply('forward')}>{strings.forward}</button>
+        {/if}
       </div>
     {/if}
   </div>
@@ -123,10 +135,12 @@
           <header>
             <div class="who">
               <!-- bdi: a bidi control in the name must not reorder the address. -->
+              {#if m.draft}<span class="draft">{strings.draftLabel}</span>{/if}
               <b><bdi>{senderName(m.from)}</bdi></b>
               {#if m.from.address}<span class="addr"><bdi>{m.from.address}</bdi></span>{/if}
               {#if m.to.length}<div class="to">{strings.to} {senderNames(m.to.join(', '))}</div>{/if}
             </div>
+            {#if m.draft}<button class="edit" onclick={() => edit(m)}>{strings.editDraft}</button>{/if}
             <time class="tabular">{formatFullDate(m.date)}</time>
           </header>
           {#if !body || body.state === 'loading'}
@@ -160,15 +174,15 @@
         </section>
       {:else}
         <button class="collapsed" onclick={() => open(m)}>
-          <b><bdi>{senderName(m.from)}</bdi></b>
+          <b>{#if m.draft}<span class="draft">{strings.draftLabel}</span>{/if}<bdi>{senderName(m.from)}</bdi></b>
           <span class="snip">{m.snippet ?? ''}</span>
           <time class="tabular">{formatListDate(m.date, now)}</time>
         </button>
       {/if}
     {/each}
-    {#if reply && thread.messages.length > 0}
+    {#if reply && answered}
       {#key reply.n}
-        <ReplyBox msgid={thread.messages[thread.messages.length - 1].msgid} mode={reply.mode} onclose={() => (reply = null)} />
+        <ReplyBox msgid={answered.msgid} mode={reply.mode} onclose={() => (reply = null)} />
       {/key}
     {/if}
   {/if}
@@ -270,6 +284,17 @@
     margin-bottom: 10px;
     font-size: 13px;
   }
+  .draft {
+    margin-right: 6px;
+    color: var(--warn);
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .edit {
+    align-self: flex-start;
+    margin-left: auto;
+  }
+  .edit,
   .tools button,
   .fail button {
     border: 1px solid var(--line);

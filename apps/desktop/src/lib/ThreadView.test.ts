@@ -2,7 +2,9 @@ import { fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { vi } from 'vitest';
 
-const { getThread, loadBody, markRead, act, openLink } = vi.hoisted(() => ({
+const { getThread, loadBody, markRead, act, openLink, draftOfMessage, newReply } = vi.hoisted(() => ({
+  draftOfMessage: vi.fn(),
+  newReply: vi.fn(),
   openLink: vi.fn(),
   getThread: vi.fn(),
   loadBody: vi.fn(),
@@ -11,9 +13,12 @@ const { getThread, loadBody, markRead, act, openLink } = vi.hoisted(() => ({
 }));
 vi.mock('./api', async (orig) => ({
   ...(await orig<typeof import('./api')>()),
-  api: { getThread, loadBody, markRead, act, allowSender: vi.fn(), openLink },
+  api: { getThread, loadBody, markRead, act, allowSender: vi.fn(), openLink, draftOfMessage, newReply },
 }));
 
+import { get } from 'svelte/store';
+import { emptyDraft } from './compose';
+import { composer } from './composeStore';
 import ThreadView from './ThreadView.svelte';
 import { strings } from './strings';
 
@@ -169,4 +174,24 @@ test('sender_name_cannot_reorder_the_address', async () => {
   await flush();
   expect((await screen.findByText(from.address)).tagName).toBe('BDI');
   expect(document.querySelector('.who b > bdi')?.textContent).toBe(from.name);
+});
+
+test('draft_in_a_thread_can_be_edited_and_is_not_replied_to', async () => {
+  const t = thread('9', false);
+  const mail = { ...t.messages[0], msgid: '20', draft: false };
+  getThread.mockResolvedValue({ ...t, messages: [mail, { ...mail, msgid: '21', draft: true }] });
+  loadBody.mockResolvedValue({ remoteCount: 0, spam: false, attachments: [] });
+  draftOfMessage.mockResolvedValue({ ...emptyDraft(), id: '5' });
+  newReply.mockRejectedValue('stop here');
+  render(ThreadView, { thrid: '9', onclose: () => {} });
+  await flush();
+  expect(screen.getAllByText(strings.draftLabel)).toHaveLength(1);
+  await fireEvent.click(screen.getByRole('button', { name: strings.editDraft }));
+  await flush();
+  expect(draftOfMessage).toHaveBeenCalledWith('21');
+  expect(get(composer)?.draft.id).toBe('5');
+  composer.set(null);
+  await fireEvent.click(screen.getByRole('button', { name: strings.reply }));
+  await flush();
+  expect(newReply).toHaveBeenCalledWith('20', false);
 });

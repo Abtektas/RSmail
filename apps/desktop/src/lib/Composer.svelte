@@ -1,13 +1,16 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import type { Editor } from '@tiptap/core';
-  import { api, type AttachmentRef, type DraftDto, type Id } from './api';
+  import { api, onEvent, type AttachmentRef, type DraftDto, type Id } from './api';
   import AddressInput from './AddressInput.svelte';
-  import { DraftSession, validate } from './compose';
+  import { DraftSession, losesFormatting, validate } from './compose';
+  import { actionError } from './actions';
+  import { panels } from './composeStore';
   import { confirm } from './ConfirmDialog.svelte';
   import { createEditor } from './editor';
   import { formatSize } from './format';
   import { strings } from './strings';
+  import { showToast } from './toast';
 
   let {
     draft,
@@ -16,7 +19,8 @@
     quote = '',
     inline = false,
     unsaved = false,
-    onchange,
+    onreload,
+    caret,
   }: {
     draft: DraftDto;
     onClose: () => void;
@@ -28,12 +32,15 @@
     inline?: boolean;
     /** Save soon even if the user types nothing (e.g. after a reply mode switch). */
     unsaved?: boolean;
-    onchange?: (d: DraftDto) => void;
+    /** Gmail's version replaced the draft and nothing here is unsaved: show `d` instead. */
+    onreload?: (d: DraftDto, caret: number | null) => void;
+    /** Where to put the cursor in the text; `null` leaves the focus alone, unset is a panel the user opened. */
+    caret?: number | null;
   } = $props();
 
   // The panel edits its own copy; the session saves it.
   // svelte-ignore state_referenced_locally
-  const session = new DraftSession(draft, api.saveDraft);
+  const session = new DraftSession(draft, api.saveDraft, (old) => void (split = tellSplit(old)));
   let d = $state(session.draft);
   // svelte-ignore state_referenced_locally
   let showCc = $state(draft.cc.length > 0 || draft.bcc.length > 0);
@@ -45,6 +52,7 @@
   let editorEl = $state<HTMLDivElement>();
   let editor: Editor | null = null;
   let unlistenDrop: (() => void) | null = null;
+  let unlistenDrafts: (() => void) | null = null;
   let closed = false;
   /** Sent, discarded or closed: nothing left to save on destroy. */
   let done = false;
@@ -56,36 +64,170 @@
     ? (new DOMParser().parseFromString(quote, 'text/html').body.textContent ?? '')
     : '';
 
+  /** Files being picked, read or stored. Nothing may close, send or replace the panel's text before they are in it. */
+  const jobs = new Set<Promise<void>>();
+  /** Gmail has a newer version that could not be shown yet. */
+  let stale = false;
+  /** The draft was sent or deleted in Gmail; from here it could go out twice. */
+  let removed = $state(false);
+  let split: Promise<void> = Promise.resolve();
+
+  /** Gone after the first edit of the text: by then it is simplified. */
+  // svelte-ignore state_referenced_locally
+  let simplifies = $state(losesFormatting(userHtml));
+
   const problem = $derived(validate(d));
+  /** Pictures in the text are not listed as files. */
+  const files = $derived(d.attachments.filter((a) => !a.contentId));
 
   function patch(p: Partial<DraftDto>) {
     session.update(p);
     d = session.draft;
-    onchange?.(d);
   }
 
   onMount(() => {
     if (editorEl) {
       // With a quote the text part is left to the core (html2text of the whole body).
-      editor = createEditor(editorEl, userHtml, (html, text) =>
-        patch({ html: html + quote, text: quote ? '' : text }),
+      editor = createEditor(
+        editorEl,
+        userHtml,
+        (html, text) => {
+          simplifies = false;
+          patch({ html: html + quote, text: quote ? '' : text });
+        },
+        { url: imageUrl, paste: (pasted) => track(addImages(pasted)) },
       );
-      if (draft.to.length > 0) editor.commands.focus('start');
+      if (typeof caret === 'number') editor.commands.focus(Math.min(caret, editor.state.doc.content.size));
+      else if (caret === undefined && draft.to.length > 0) editor.commands.focus('start');
     }
     api
-      .onFileDrop((paths) => void attachPaths(paths))
+      .onFileDrop((paths) => track(attachPaths(paths)))
       .then((un) => (closed ? un() : (unlistenDrop = un)))
       .catch(() => {});
+    panels.add(panel);
+    onEvent('drafts-changed', () => void reload())
+      .then((un) => (closed ? un() : (unlistenDrafts = un)))
+      .catch(() => {});
   });
+
+  const panel = { id: () => session.draft.id, focus: () => void editor?.commands.focus(), discard: drop };
+
+  async function tellSplit(old: Id) {
+    // Not known counts as still there.
+    if ((await api.getDraft(old).catch(() => undefined)) === null) removed = true;
+    else showToast(strings.draftSplit, null);
+  }
+
+  /** Shows what went wrong, also when another panel has taken this one's place. */
+  function fail(text: string) {
+    error = text;
+    if (closed) actionError.set({ text });
+  }
+
+  /** Takes over a version from Gmail, unless something here would be lost. Returns whether it did. */
+  async function reload(): Promise<boolean> {
+    const { id, rev } = session.draft;
+    if (!onreload || id === null || done || closed) return false;
+    let fresh: DraftDto | null;
+    try {
+      fresh = await api.getDraft(id);
+    } catch {
+      stale = true;
+      return false;
+    }
+    if (fresh?.rev === rev || session.draft.id !== id || session.draft.rev !== rev) return false;
+    stale = !idle();
+    if (stale) return false;
+    if (!fresh) {
+      // The text stays here; it is saved again only if it is edited or sent.
+      session.detach();
+      d = session.draft;
+      removed = true;
+      error = null;
+      return false;
+    }
+    done = true;
+    onreload(fresh, editor?.view.hasFocus() ? editor.state.selection.from : null);
+    return true;
+  }
+
+  /** Nothing unsaved or under way, and the user is not in a field, where a reload would take the focus. */
+  function idle(): boolean {
+    const fields = [...(root?.querySelectorAll<HTMLInputElement>('.fields input') ?? [])];
+    const typing = fields.some((i) => i === document.activeElement || (!i.matches('.subject') && i.value !== ''));
+    return !done && !closed && !busy && jobs.size === 0 && session.clean && !linkOpen && !typing;
+  }
+
+  function retryReload() {
+    // After the event, when the focus has moved.
+    if (stale) setTimeout(() => void reload());
+  }
+
+  function track(work: Promise<void>) {
+    const job = work.finally(() => {
+      jobs.delete(job);
+      retryReload();
+    });
+    jobs.add(job);
+  }
+
+  /** Waits for files on their way, then saves. */
+  async function settle(): Promise<void> {
+    while (jobs.size > 0) await Promise.allSettled([...jobs]);
+    await session.close();
+  }
+
+  /** Saves and lets go of the draft, for another panel to go on with it. */
+  export async function release(): Promise<DraftDto> {
+    await settle();
+    if (error !== null) {
+      // The other panel would not show that a file is missing.
+      const e = error;
+      error = null;
+      throw e;
+    }
+    done = true;
+    return session.draft;
+  }
+
+  function imageUrl(contentId: string): string | null {
+    const known = session.draft.attachments.some((a) => a.contentId === contentId);
+    if (!known || session.draft.id === null) return null;
+    return `mail://localhost/draft-cid/${session.draft.id}/${encodeURIComponent(contentId)}`;
+  }
+
+  async function addImages(pasted: File[]) {
+    for (const file of pasted) {
+      try {
+        const image = await api.addInlineImage(new Uint8Array(await file.arrayBuffer()));
+        const src = `cid:${image.contentId}`;
+        add([image]);
+        // The window loads the picture from the saved draft.
+        await session.save();
+        d = session.draft;
+        if (editor && !closed) {
+          editor.chain().focus().setImage({ src }).run();
+        } else {
+          // Another panel took its place meanwhile: the picture goes to the end of the text.
+          const typed = d.html.slice(0, d.html.length - quote.length);
+          patch({ html: `${typed}<p><img src="${src}"></p>${quote}` });
+        }
+      } catch (e) {
+        fail(strings.pastedImageFailed(String(e)));
+      }
+    }
+  }
 
   // svelte-ignore state_referenced_locally
   if (unsaved) session.update({});
 
   onDestroy(() => {
     // Replaced or unmounted while open: keep what was typed.
-    if (!done) void session.close().catch(() => {});
+    if (!done) void saveAndUpload().catch(() => {});
     closed = true;
     unlistenDrop?.();
+    unlistenDrafts?.();
+    panels.delete(panel);
     editor?.destroy();
   });
 
@@ -94,7 +236,7 @@
     try {
       add(await api.attachFiles(paths));
     } catch (e) {
-      error = String(e);
+      fail(String(e));
     }
   }
 
@@ -102,7 +244,7 @@
     try {
       add(await api.pickAttachments());
     } catch (e) {
-      error = String(e);
+      fail(String(e));
     }
   }
 
@@ -110,19 +252,32 @@
     if (refs.length > 0) patch({ attachments: [...d.attachments, ...refs] });
   }
 
-  function removeAttachment(i: number) {
-    patch({ attachments: d.attachments.filter((_, j) => j !== i) });
+  function removeAttachment(file: AttachmentRef) {
+    patch({ attachments: d.attachments.filter((a) => a !== file) });
+  }
+
+  async function saveAndUpload() {
+    await settle();
+    // Only speeds the upload up: the draft is saved either way.
+    if (session.draft.id !== null) await api.draftClosed(session.draft.id).catch(() => {});
+  }
+
+  function leave() {
+    done = true;
+    // Replaced meanwhile: `onClose` would close the other panel.
+    if (!closed) onClose();
   }
 
   async function close() {
     if (busy) return;
     busy = true;
+    error = null;
     try {
-      await session.close();
-      done = true;
-      onClose();
+      await saveAndUpload();
+      if (failed()) return;
+      leave();
     } catch (e) {
-      error = String(e);
+      fail(String(e));
       busy = false;
     }
   }
@@ -132,30 +287,49 @@
     busy = true;
     error = null;
     try {
-      await session.close();
+      await settle();
+      if (failed()) return;
+      await split;
+      if (removed) {
+        const ok = await confirm({ title: strings.sendRemovedTitle, body: strings.sendRemovedBody, ok: strings.send });
+        if (!ok) {
+          busy = false;
+          return;
+        }
+        removed = false;
+      }
       if (session.draft.id === null) await session.save();
       const id = session.draft.id as Id;
       const out = await api.send(id, session.draft.rev);
-      done = true;
       onSent?.(out, id);
-      onClose();
+      leave();
     } catch (e) {
-      error = String(e);
+      fail(String(e));
       busy = false;
+      // Refused because Gmail has a newer version? Show that one.
+      if (await reload()) showToast(strings.draftReloaded, null);
     }
+  }
+
+  /** A file on its way did not make it: stay open, so the user sees why. */
+  function failed(): boolean {
+    if (error !== null) busy = false;
+    return error !== null;
   }
 
   async function discard() {
     const ok = await confirm({ title: strings.discardTitle, body: strings.discardBody, ok: strings.discard });
-    if (!ok) return;
+    if (ok) await drop();
+  }
+
+  async function drop() {
     busy = true;
     try {
-      await session.close();
+      await settle();
       if (session.draft.id !== null) await api.discardDraft(session.draft.id);
-      done = true;
-      onClose();
+      leave();
     } catch (e) {
-      error = String(e);
+      fail(String(e));
       busy = false;
     }
   }
@@ -193,6 +367,7 @@
   tabindex="-1"
   aria-label={d.subject || strings.newMessage}
   {onkeydown}
+  onfocusout={retryReload}
 >
   <header>
     <span class="title">{inline ? '' : d.subject || strings.newMessage}</span>
@@ -200,10 +375,13 @@
   </header>
 
   <div class="fields">
+    {#if d.from}
+      <p class="from">{strings.fromAddress(d.from)}</p>
+    {/if}
     <div class="row">
       <div class="grow">
         <!-- svelte-ignore state_referenced_locally -->
-        <AddressInput label="To" value={d.to} onchange={(to) => patch({ to })} autofocus={draft.to.length === 0} />
+        <AddressInput label="To" value={d.to} onchange={(to) => patch({ to })} autofocus={caret === undefined && draft.to.length === 0} />
       </div>
       {#if !showCc}
         <button class="link" onclick={() => (showCc = true)}>{strings.ccBcc}</button>
@@ -268,6 +446,12 @@
     {/if}
   </div>
 
+  {#if removed}
+    <p class="notice">{strings.draftRemoved}</p>
+  {/if}
+  {#if simplifies}
+    <p class="notice">{strings.simplifies}</p>
+  {/if}
   <div class="body" bind:this={editorEl}></div>
 
   {#if quote}
@@ -279,16 +463,16 @@
     {/if}
   {/if}
 
-  {#if d.attachments.length > 0}
+  {#if files.length > 0}
     <ul class="files">
-      {#each d.attachments as a, i (a.blob + i)}
+      {#each files as a, i (a.blob + i)}
         <li>
           <span class="name">{a.name}</span>
           <span class="size">{formatSize(a.size)}</span>
           <button
             class="icon"
             aria-label={strings.removeAttachment(a.name)}
-            onclick={() => removeAttachment(i)}>×</button
+            onclick={() => removeAttachment(a)}>×</button
           >
         </li>
       {/each}
@@ -297,7 +481,7 @@
 
   <footer>
     <button class="send" disabled={problem !== null || busy} onclick={send}>{strings.send}</button>
-    <button class="icon" aria-label={strings.attach} title={strings.attach} onclick={pick}>📎</button>
+    <button class="icon" aria-label={strings.attach} title={strings.attach} onclick={() => track(pick())}>📎</button>
     <span class="msg" class:warn={error !== null}>{error ?? problem ?? ''}</span>
     <button class="icon" aria-label={strings.discardDraft} title={strings.discardDraft} onclick={discard}>🗑</button>
   </footer>
@@ -427,6 +611,23 @@
   .body :global(.editor-body) {
     min-height: 100%;
     outline: none;
+  }
+  .body :global(img) {
+    max-width: 100%;
+    height: auto;
+  }
+  .from {
+    margin: 0;
+    padding: 6px 0 0;
+    color: var(--ink2);
+    font-size: 13px;
+  }
+  .notice {
+    margin: 0;
+    padding: 6px 12px;
+    background: var(--card);
+    color: var(--ink2);
+    font-size: 12px;
   }
   .body :global(blockquote) {
     margin: 0 0 0 0.8ex;
