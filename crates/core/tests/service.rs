@@ -343,7 +343,7 @@ mod reader {
         // Cache image 0 so the allowed call needs no network.
         let parsed = svc.cached_body(20).unwrap().unwrap();
         let url = rsmail_core::render::remote_urls(&parsed).remove(0);
-        let h = BlobStore::new(dir.path().join("blobs"))
+        let h = BlobStore::new(dir.path().join("remote"))
             .put(b"GIF89a")
             .unwrap();
         Store::open(&svc.db_path())

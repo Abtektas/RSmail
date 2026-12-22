@@ -143,7 +143,7 @@ message_labels(message_id, label_id)            -- many-to-many
 threads(id = gm_thrid, account_id, last_date, subject, participants,
         unread_count, message_count, label_mask) -- ready-made summary for the list
 parts(message_id, idx, mime, filename, size, content_id, disposition, blob)
-blobs(hash, size, refcount)                     -- files: blobs/ab/cd/<sha256>
+blobs(hash, size, refcount)                     -- files: blobs/ab/cd/<sha256>; cached remote images: remote/ab/cd/<sha256>
 ops(id, account_id, kind, payload, state, attempts, next_attempt_at,
     last_error, created_at)                     -- persistent action queue
 drafts(id, account_id, gm_msgid NULL, in_reply_to, html, to_json, ...,
