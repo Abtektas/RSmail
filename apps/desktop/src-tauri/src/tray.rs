@@ -8,7 +8,7 @@ use crate::state::AppState;
 use rsmail_core::service::default_data_dir;
 use rsmail_core::store::{Category, View};
 use serde_json::Value;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -93,32 +93,36 @@ fn triangle(x: i32, y: i32) -> bool {
 }
 
 /// Shows the unread count of the open mailbox in the tray and the Dock.
-/// Call on the main thread.
 pub fn refresh(app: &AppHandle) {
-    let text = app
-        .state::<AppState>()
-        .service()
-        .and_then(|s| s.unread_threads(View::Inbox(Category::Primary)).ok())
-        .and_then(count_text);
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.set_badge_label(text.clone());
-    }
-    if let Some(tray) = app.tray_by_id(TRAY) {
-        let _ = tray.set_title(text);
-    }
+    update(app, |_| {});
 }
 
-/// Redraws after `change`. The event may come from any thread, and the
-/// tray may only be touched on the main one.
-fn update(app: &AppHandle, status: &Arc<Mutex<Status>>, change: impl FnOnce(&mut Status)) {
-    change(&mut status.lock().unwrap());
-    let (handle, status) = (app.clone(), status.clone());
-    let _ = app.run_on_main_thread(move || {
-        let warns = status.lock().unwrap().warns();
-        if let Some(tray) = handle.tray_by_id(TRAY) {
-            let _ = tray.set_icon_templated(Some(icon(warns)));
-        }
-        refresh(&handle);
+/// Applies `change` and redraws. The count is read off the main thread: on
+/// a large mailbox the first one after a start takes a good part of a
+/// second. The tray itself may only be touched on the main thread.
+fn update(app: &AppHandle, change: impl FnOnce(&mut Status)) {
+    change(&mut app.state::<Mutex<Status>>().lock().unwrap());
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // One at a time, so an older count cannot replace a newer one.
+        static ORDER: Mutex<()> = Mutex::new(());
+        let _order = ORDER.lock().unwrap();
+        let text = app
+            .state::<AppState>()
+            .service()
+            .and_then(|s| s.unread_threads(View::Inbox(Category::Primary)).ok())
+            .and_then(count_text);
+        let warns = app.state::<Mutex<Status>>().lock().unwrap().warns();
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(w) = handle.get_webview_window("main") {
+                let _ = w.set_badge_label(text.clone());
+            }
+            if let Some(tray) = handle.tray_by_id(TRAY) {
+                let _ = tray.set_icon_templated(Some(icon(warns)));
+                let _ = tray.set_title(text);
+            }
+        });
     });
 }
 
@@ -181,16 +185,16 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         })
         .build(app)?;
 
-    let status = Arc::new(Mutex::new(Status::default()));
-    let (a, s) = (app.clone(), status.clone());
-    app.listen_any("threads-changed", move |_| update(&a, &s, |_| {}));
-    let (a, s) = (app.clone(), status.clone());
+    app.manage(Mutex::new(Status::default()));
+    let a = app.clone();
+    app.listen_any("threads-changed", move |_| refresh(&a));
+    let a = app.clone();
     app.listen_any("sync-status", move |e| {
-        update(&a, &s, |st| st.sync_status(e.payload()))
+        update(&a, |st| st.sync_status(e.payload()))
     });
     let a = app.clone();
     app.listen_any("sync-busy", move |e| {
-        update(&a, &status, |st| st.sync_busy(e.payload()))
+        update(&a, |st| st.sync_busy(e.payload()))
     });
     Ok(())
 }
