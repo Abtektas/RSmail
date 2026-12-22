@@ -1,0 +1,111 @@
+# Contributing to RSmail
+
+Bug reports, feature ideas and pull requests are welcome.
+
+Report security vulnerabilities privately, as described in
+[SECURITY.md](SECURITY.md), never in a public issue.
+
+## Requirements
+
+- macOS. RSmail stores its sign-in in the macOS Keychain, and CI runs the Rust
+  checks on macOS only.
+- Rust, current stable, with `rustfmt` and `clippy`.
+- For the desktop app: npm and Node.js 22 (22.22.2 or later), 24 (24.15 or
+  later) or 26 and later. The test dependencies set these versions.
+
+## Repository layout
+
+| Path | Contents |
+| --- | --- |
+| `crates/core` | Sync, storage, search and mail parsing; no UI dependency |
+| `apps/mailctl` | Command-line interface to the core |
+| `apps/desktop` | Svelte frontend of the desktop app |
+| `apps/desktop/src-tauri` | Tauri backend of the desktop app |
+| `docs` | Design document, roadmap and setup guide |
+| `spikes` | Early experiments, outside the Cargo workspace |
+
+## Set up a Google OAuth client
+
+Building and the default tests need no Google account. Signing in does, and
+RSmail ships no shared client, so create your own by following
+[docs/setup-gcp.md](docs/setup-gcp.md). The desktop app reads it from
+`~/.config/mailclient/client_secret.json`. Keep that file out of the repository.
+
+## Build and run
+
+Run `mailctl` from the repository root:
+
+```sh
+cargo run -p mailctl -- login --client ~/.config/mailclient/client_secret.json
+cargo run -p mailctl -- sync
+```
+
+`sync` keeps running until you press Ctrl-C.
+
+Run the desktop app in development mode:
+
+```sh
+cd apps/desktop
+npm ci
+npm run tauri dev
+```
+
+Both share one local mailbox in `~/Library/Application Support/mailclient/`.
+Actions such as archive and delete change the real Gmail account, so consider
+using a test account.
+
+`cargo run` and `tauri dev` sign the binary with your first valid "Apple
+Development" identity, or with the one in `RSMAIL_SIGNING_IDENTITY`. Without an
+identity they run unsigned, and macOS may ask for Keychain access again after
+a rebuild.
+
+To build a release `RSmail.app`, run `npm ci` in `apps/desktop` once, then run
+this from the repository root:
+
+```sh
+sh scripts/build-app.sh
+```
+
+## Checks
+
+CI runs these commands on every pull request. Run them from the repository root
+before you push:
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+CI also scans the commits for secrets with gitleaks.
+
+CI does not run the frontend checks yet. If you change `apps/desktop`, run them
+yourself:
+
+```sh
+cd apps/desktop
+npm ci
+npm run check
+npm test
+npm run build
+```
+
+Some Rust tests are marked `#[ignore]` because they use the real Keychain or a
+real Gmail account. You do not need them for a pull request. Do not run
+`cargo test -- --ignored` without reading `crates/core/tests/live.rs` first:
+some of those tests change mail in the account.
+
+## Pull requests
+
+- Branch from `main` and keep each pull request to one topic.
+- Add or update tests when behaviour changes.
+- Explain what changed and why, and how you tested it.
+- Never include credentials, tokens, real mail or personal data in code, test
+  fixtures, commits, logs or screenshots.
+
+## License
+
+RSmail is licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at
+the user's option. Unless you explicitly state otherwise, any contribution you
+intentionally submit for inclusion in RSmail, as defined in the Apache-2.0
+license, is dual licensed as above, without any additional terms or conditions.
