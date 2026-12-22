@@ -11,6 +11,22 @@ pub struct Fixture {
     pub all_mail: FolderId,
 }
 
+/// Takes back migration 8, for tests that build an older database.
+pub const UNDO_V8: &str = "
+    DROP TABLE draft_trash;
+    DROP INDEX drafts_remote;
+    ALTER TABLE drafts DROP COLUMN rev;
+    ALTER TABLE drafts DROP COLUMN synced_rev;
+    ALTER TABLE drafts DROP COLUMN from_addr;
+    ALTER TABLE drafts DROP COLUMN gm_thrid;
+    ALTER TABLE drafts DROP COLUMN remote_digest;
+    ALTER TABLE drafts DROP COLUMN upload_mid;
+    ALTER TABLE drafts DROP COLUMN upload_rev;
+    ALTER TABLE drafts DROP COLUMN sync_after;
+    ALTER TABLE drafts DROP COLUMN sync_attempts;
+    ALTER TABLE drafts DROP COLUMN sync_error;
+";
+
 pub fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(&dir.path().join("mail.db")).unwrap();

@@ -31,6 +31,7 @@ pub enum Outgoing {
         reason: String,
     },
     OutboxChanged,
+    DraftsChanged,
 }
 
 fn merge(into: &mut Vec<u64>, ids: Vec<u64>) {
@@ -82,12 +83,14 @@ pub async fn forward(mut rx: broadcast::Receiver<CoreEvent>, mut emit: impl FnMu
                 emit(Outgoing::SendRetrying { draft_id, reason })
             }
             Ok(CoreEvent::OutboxChanged) => emit(Outgoing::OutboxChanged),
+            Ok(CoreEvent::DraftsChanged) => emit(Outgoing::DraftsChanged),
             Err(RecvError::Lagged(_)) => {
                 pending
                     .get_or_insert_with(|| (Instant::now() + WINDOW, Vec::new()))
                     .1
                     .clear();
                 emit(Outgoing::ThreadsChanged(Vec::new()));
+                emit(Outgoing::DraftsChanged);
                 pending = None;
             }
             Err(RecvError::Closed) => {

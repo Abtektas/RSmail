@@ -5,13 +5,21 @@
 //! first looked up by its Message-ID (a transient failure is checked too:
 //! the extra search is cheap and safe); only if Gmail does not have it is it
 //! sent again.
+//!
+//! The draft is checked too: if Gmail no longer has it as RSmail knows it,
+//! the mail is held back. The phone can still send it right after that
+//! check; IMAP has no lock against it.
 
 use crate::blobs::BlobStore;
 use crate::events::{CoreEvent, EventBus};
 use crate::gmail::{ImapOps, SpecialUse};
 use crate::smtp::{SmtpError, SmtpSender};
 use crate::store::{OutboxRow, Store};
+use crate::sync::drafts;
 use crate::{AccountId, Result};
+
+const CHANGED_IN_GMAIL: &str =
+    "this draft was sent, changed or deleted in Gmail; check it before you send it again";
 
 /// Seconds to wait before attempt `n + 1` after `n` failed attempts.
 fn backoff(attempts: u32) -> i64 {
@@ -55,6 +63,22 @@ pub async fn send_due(
                     store.retry_send(row.id, &e.to_string(), now)?;
                     return Err(e);
                 }
+            }
+        }
+        // The same draft may have been sent, changed or deleted in Gmail.
+        match drafts::may_send(imap, store, blobs, acct, row.draft_id, from).await {
+            Ok(true) => {}
+            Ok(false) => {
+                store.stop_send(row.id, row.draft_id, CHANGED_IN_GMAIL, now)?;
+                bus.emit(CoreEvent::SendFailed {
+                    draft_id: row.draft_id.0,
+                    reason: CHANGED_IN_GMAIL.to_owned(),
+                });
+                continue;
+            }
+            Err(e) => {
+                store.retry_send(row.id, &e.to_string(), now)?;
+                return Err(e);
             }
         }
         // A broken row (lost raw message, unreadable recipients) fails on

@@ -2,7 +2,7 @@
 //! decimal string here.
 
 use rsmail_core::blobs::BlobHash;
-use rsmail_core::compose::{AttachmentRef, Draft, DraftId, DraftKind};
+use rsmail_core::compose::{AttachmentRef, Draft, DraftId, DraftKind, DraftSync};
 use rsmail_core::events::{SyncHealth, SyncProblem};
 use rsmail_core::search::{SearchHit, Segment};
 use rsmail_core::service::ThreadDetail;
@@ -208,6 +208,7 @@ pub struct Message {
     pub snippet: Option<String>,
     pub has_attachments: bool,
     pub unread: bool,
+    pub draft: bool,
 }
 
 impl From<MessageSummary> for Message {
@@ -221,6 +222,7 @@ impl From<MessageSummary> for Message {
             snippet: m.snippet,
             has_attachments: m.has_attachments,
             unread: !m.flags.contains(Flags::SEEN),
+            draft: m.labels.iter().any(|l| l == "\\Draft"),
         }
     }
 }
@@ -312,6 +314,12 @@ pub struct DraftDto {
     pub forward_of: Option<String>,
     pub attachments: Vec<AttachmentDto>,
     pub updated_at: i64,
+    /// The saved revision this copy started from; 0 before the first save.
+    #[serde(default)]
+    pub rev: i64,
+    /// Sender, if it is not the account address.
+    #[serde(default)]
+    pub from: Option<String>,
 }
 
 /// A file attached to a draft. `blob` names bytes already in the store;
@@ -368,6 +376,8 @@ impl From<Draft> for DraftDto {
             forward_of: d.forward_of.map(|i| i.to_string()),
             attachments: d.attachments.into_iter().map(Into::into).collect(),
             updated_at: d.updated_at,
+            rev: d.rev,
+            from: d.from,
         }
     }
 }
@@ -390,6 +400,8 @@ impl TryFrom<DraftDto> for Draft {
             forward_of: d.forward_of.as_deref().map(parse_id).transpose()?,
             attachments: d.attachments.into_iter().map(Into::into).collect(),
             updated_at: d.updated_at,
+            rev: d.rev,
+            from: d.from,
         })
     }
 }
@@ -409,10 +421,14 @@ pub struct DraftSummaryDto {
     pub preview: String,
     pub attachments: usize,
     pub updated_at: i64,
+    /// Gmail has the latest content.
+    pub synced: bool,
+    /// Why Gmail refused it.
+    pub sync_error: Option<String>,
 }
 
-impl From<Draft> for DraftSummaryDto {
-    fn from(d: Draft) -> Self {
+impl From<(Draft, DraftSync)> for DraftSummaryDto {
+    fn from((d, sync): (Draft, DraftSync)) -> Self {
         DraftSummaryDto {
             id: d.id.map(|i| i.0.to_string()).unwrap_or_default(),
             kind: d.kind,
@@ -421,6 +437,8 @@ impl From<Draft> for DraftSummaryDto {
             subject: d.subject,
             attachments: d.attachments.len(),
             updated_at: d.updated_at,
+            synced: sync.synced,
+            sync_error: sync.error,
         }
     }
 }
@@ -489,6 +507,8 @@ mod tests {
                 content_id: Some("img1@x".into()),
             }],
             updated_at: 99,
+            rev: 4,
+            from: Some("work@x.com".into()),
         }
     }
 
@@ -504,6 +524,8 @@ mod tests {
         assert_eq!(json["attachments"][0]["size"], 12);
         assert_eq!(json["attachments"][0]["contentId"], "img1@x");
         assert_eq!(json["updatedAt"], 99);
+        assert_eq!(json["rev"], 4);
+        assert_eq!(json["from"], "work@x.com");
         let back: DraftDto = serde_json::from_value(json).unwrap();
         assert_eq!(Draft::try_from(back).unwrap(), draft());
     }
@@ -525,12 +547,21 @@ mod tests {
 
     #[test]
     fn draft_summary_shape() {
-        let json = serde_json::to_value(DraftSummaryDto::from(draft())).unwrap();
+        let json = serde_json::to_value(DraftSummaryDto::from((
+            draft(),
+            DraftSync {
+                synced: true,
+                ..Default::default()
+            },
+        )))
+        .unwrap();
         assert_eq!(json["id"], "5");
         assert_eq!(json["subject"], "Re: hi");
         assert_eq!(json["to"][0], "Ali <ali@x.com>");
         assert_eq!(json["preview"], "hi");
         assert_eq!(json["attachments"], 1);
+        assert_eq!(json["synced"], true);
+        assert!(json["syncError"].is_null());
     }
 
     #[test]

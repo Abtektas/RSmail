@@ -67,6 +67,7 @@
       }),
       onEvent('new-mail', refresh),
       onEvent('outbox-changed', countDrafts),
+      onEvent('drafts-changed', countDrafts),
       onEvent('send-failed', countDrafts),
       onEvent('sent', () => {
         showToast(strings.sent, null);

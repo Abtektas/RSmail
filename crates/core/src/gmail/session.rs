@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
@@ -113,6 +114,7 @@ impl GmailSession {
                     NameAttribute::All => SpecialUse::All,
                     NameAttribute::Junk => SpecialUse::Junk,
                     NameAttribute::Trash => SpecialUse::Trash,
+                    NameAttribute::Drafts => SpecialUse::Drafts,
                     _ => continue,
                 };
                 folders.insert(special, n.name().to_owned());
@@ -184,8 +186,8 @@ impl GmailSession {
 
 /// Error for a tagged NO or BAD. Gmail's temporary faults (and a NO on
 /// anything but a write command) are not the server refusing the request,
-/// so a retry can still work; only a NO on `UID STORE`, `UID MOVE` or
-/// `UID EXPUNGE` without such a sign is [`CoreError::Rejected`].
+/// so a retry can still work; only a NO on `UID STORE`, `UID MOVE`,
+/// `UID EXPUNGE` or `APPEND` without such a sign is [`CoreError::Rejected`].
 fn no_or_bad(verb: &str, is_no: bool, info: &str) -> CoreError {
     let up = info.to_ascii_uppercase();
     // Response codes count only in brackets: "limit" in prose is not one.
@@ -203,7 +205,7 @@ fn no_or_bad(verb: &str, is_no: bool, info: &str) -> CoreError {
     if temporary {
         return CoreError::Throttled;
     }
-    let write = ["UID STORE", "UID MOVE", "UID EXPUNGE"]
+    let write = ["UID STORE", "UID MOVE", "UID EXPUNGE", "APPEND"]
         .iter()
         .any(|w| verb.starts_with(w));
     if is_no && write {
@@ -429,6 +431,86 @@ impl ImapOps for GmailSession {
             )
             .await?;
         Ok(found.first().copied())
+    }
+
+    async fn search_thrid(&mut self, gm_thrid: u64) -> Result<Vec<u32>> {
+        self.uid_search(
+            "UID SEARCH X-GM-THRID",
+            &format!("UID SEARCH X-GM-THRID {gm_thrid}"),
+        )
+        .await
+    }
+
+    async fn search_message_id(&mut self, id: &str) -> Result<Vec<u32>> {
+        if !id.is_ascii() || id.contains(['\r', '\n', '"', '\\']) {
+            return Err(CoreError::Imap("bad Message-ID".into()));
+        }
+        self.uid_search(
+            "UID SEARCH HEADER",
+            &format!("UID SEARCH HEADER Message-ID \"<{id}>\""),
+        )
+        .await
+    }
+
+    async fn append_draft(&mut self, raw: &[u8]) -> Result<()> {
+        let path = self
+            .folders
+            .get(&SpecialUse::Drafts)
+            .ok_or_else(|| CoreError::Imap("no \\Drafts folder".into()))?
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        let head = format!("APPEND \"{path}\" (\\Draft \\Seen)");
+        let done = append(self.conn()?, &head, raw).await;
+        if !matches!(
+            done,
+            Ok(()) | Err(CoreError::Rejected(_) | CoreError::Throttled)
+        ) {
+            // The server may still wait for the literal: the next command
+            // would be read as mail content.
+            self.session = None;
+        }
+        done
+    }
+}
+
+/// Sends `head`, waits for the go-ahead and sends `raw` as the literal.
+/// `async-imap`'s own `append` gives up on any untagged response before the
+/// go-ahead and drops the reason of a refusal.
+async fn append<T>(conn: &mut async_imap::Session<T>, head: &str, raw: &[u8]) -> Result<()>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    let id = conn
+        .run_command(format!("{head} {{{}}}", raw.len()))
+        .await
+        .map_err(imap_err)?;
+    let mut sent = false;
+    loop {
+        let resp = conn
+            .read_response()
+            .await?
+            .ok_or_else(|| CoreError::Imap("connection closed".into()))?;
+        match resp.parsed() {
+            Response::Continue { .. } if !sent => {
+                sent = true;
+                let stream = conn.get_mut();
+                stream.write_all(raw).await?;
+                stream.write_all(b"\r\n").await?;
+                stream.flush().await?;
+            }
+            Response::Done {
+                tag,
+                status,
+                outcome,
+            } if *tag == id => {
+                if sent && matches!(status, Status::Ok) {
+                    return Ok(());
+                }
+                let info = outcome.information.as_deref().unwrap_or("");
+                return Err(no_or_bad("APPEND", matches!(status, Status::No), info));
+            }
+            _ => {}
+        }
     }
 }
 

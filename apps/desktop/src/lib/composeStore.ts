@@ -9,11 +9,24 @@ import { SEND_UNDO_MS, showToast } from './toast';
  * The one compose panel. Opening another replaces it; the panel being
  * replaced saves itself as a draft. `n` makes each opening a new panel.
  */
-export const composer = writable<{ draft: DraftDto; quote: string; n: number } | null>(null);
+export const composer = writable<{ draft: DraftDto; quote: string; n: number; caret?: number | null } | null>(null);
 let opened = 0;
 
-export function openComposer(draft: DraftDto) {
-  composer.set({ draft, quote: splitQuote(draft.html).quote, n: ++opened });
+/** `caret` is for a panel that is shown again: where the cursor was, or `null` if it was elsewhere. */
+export function openComposer(draft: DraftDto, caret?: number | null) {
+  composer.set({ draft, quote: splitQuote(draft.html).quote, n: ++opened, caret });
+}
+
+/** Every open compose panel, also a reply box in a thread. */
+export const panels = new Set<{ id: () => Id | null; focus: () => void; discard: () => Promise<void> }>();
+
+export const panelOf = (id: Id | null) => [...panels].find((p) => p.id() === id);
+
+/** Opens a saved draft. If a panel has it already, that one may hold newer text: go there. */
+export function openSaved(draft: DraftDto) {
+  const open = panelOf(draft.id);
+  if (open) open.focus();
+  else openComposer(draft);
 }
 
 export function closeComposer() {
@@ -36,9 +49,9 @@ export function showSendToast(outboxId: Id, draftId: Id) {
 }
 
 /** Queues a saved draft and shows the send toast. */
-export async function sendDraft(draftId: Id): Promise<void> {
+export async function sendDraft(draftId: Id, rev: number): Promise<void> {
   try {
-    showSendToast(await api.send(draftId), draftId);
+    showSendToast(await api.send(draftId, rev), draftId);
   } catch (e) {
     actionError.set({ text: String(e) });
   }

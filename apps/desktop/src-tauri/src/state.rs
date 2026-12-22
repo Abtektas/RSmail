@@ -143,6 +143,7 @@ fn emit(app: &AppHandle, o: Outgoing) {
             json!({ "draftId": draft_id.to_string(), "reason": reason }),
         ),
         Outgoing::OutboxChanged => app.emit("outbox-changed", json!({})),
+        Outgoing::DraftsChanged => app.emit("drafts-changed", json!({})),
     };
 }
 

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api, onEvent, type DraftSummary } from './api';
-  import { composer, openComposer } from './composeStore';
+  import { composer, openSaved, panelOf } from './composeStore';
   import { confirm } from './ConfirmDialog.svelte';
   import { formatListDate } from './format';
   import { strings } from './strings';
@@ -21,7 +21,7 @@
 
   onMount(() => {
     void load();
-    const offs = (['outbox-changed', 'sent', 'send-failed'] as const).map((n) =>
+    const offs = (['outbox-changed', 'drafts-changed', 'sent', 'send-failed'] as const).map((n) =>
       onEvent(n, () => void load()).catch(() => null),
     );
     // A panel closing (saved, sent or discarded) changes the list.
@@ -38,13 +38,16 @@
 
   async function reopen(d: DraftSummary) {
     const full = await api.getDraft(d.id).catch(() => null);
-    if (full) openComposer(full);
+    if (full) openSaved(full);
   }
 
   async function discard(d: DraftSummary) {
     const ok = await confirm({ title: strings.discardTitle, body: strings.discardBody, ok: strings.discard });
     if (!ok) return;
-    await api.discardDraft(d.id);
+    // An open panel has to go too, or it would save the draft again.
+    const open = panelOf(d.id);
+    if (open) await open.discard();
+    else await api.discardDraft(d.id);
     await load();
   }
 </script>
@@ -64,6 +67,11 @@
               <span class="subject" data-testid="draft-subject">{d.subject || strings.noSubject}</span>
               <span class="preview">{d.preview}</span>
             </span>
+            {#if d.syncError}
+              <span class="state warn">{strings.gmailRefused(d.syncError)}</span>
+            {:else if !d.synced}
+              <span class="state">{strings.notInGmail}</span>
+            {/if}
             <span class="when tabular">{formatListDate(d.updatedAt, now)}</span>
           </button>
           <button class="icon" aria-label={strings.discardDraft} title={strings.discardDraft} onclick={() => discard(d)}
@@ -96,8 +104,7 @@
   .row {
     flex: 1;
     min-width: 0;
-    display: grid;
-    grid-template-columns: 180px minmax(0, 1fr) auto;
+    display: flex;
     gap: 12px;
     padding: 9px 12px;
     border: 0;
@@ -107,6 +114,21 @@
     font-size: 14px;
     text-align: left;
   }
+  .to {
+    flex: 0 0 180px;
+  }
+  .text {
+    flex: 1;
+  }
+  .state {
+    color: var(--mute);
+    font-size: 12px;
+    max-width: 40%;
+  }
+  .state.warn {
+    color: var(--warn);
+  }
+  .state,
   .to,
   .text {
     overflow: hidden;

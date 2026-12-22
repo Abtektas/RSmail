@@ -55,16 +55,17 @@ fn give_body(f: &mut Fixture, id: u64, raw: &[u8]) {
 fn upgrade_from_v4(f: Fixture) -> Fixture {
     let path = f.dir.path().join("mail.db");
     drop(f.store);
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute_batch(
-            "DROP INDEX messages_sender_unchecked;
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(common::UNDO_V8).unwrap();
+    conn.execute_batch(
+        "DROP INDEX messages_sender_unchecked;
              ALTER TABLE messages DROP COLUMN sender_checked;
              ALTER TABLE messages DROP COLUMN from_email;
              ALTER TABLE messages DROP COLUMN from_name;
              PRAGMA user_version = 4;",
-        )
-        .unwrap();
+    )
+    .unwrap();
+    drop(conn);
     Fixture {
         store: Store::open(&path).unwrap(),
         ..f
@@ -242,6 +243,7 @@ async fn scheduler_fills_an_upgraded_mailbox() {
         Outbound {
             smtp: Arc::new(NoSmtp),
             from: "user@example.com".into(),
+            draft_saved: Arc::default(),
         },
     );
     tokio::time::sleep(Duration::from_secs(30)).await;

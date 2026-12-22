@@ -20,6 +20,7 @@ use crate::outbox;
 use crate::smtp::SmtpSender;
 use crate::store::Store;
 use crate::sync::bodies::{self, ByteBudget, DEFAULT_DAILY_BYTES};
+use crate::sync::drafts;
 use crate::sync::incremental::{self, ReconcileCursor, SyncReport};
 use crate::sync::senders::{self, SenderCursor};
 use crate::sync::{initial, unix_now};
@@ -120,6 +121,9 @@ pub struct Outbound {
     pub smtp: Arc<dyn SmtpSender>,
     /// The account address, the SMTP envelope sender.
     pub from: String,
+    /// Notified when a draft was saved, so the worker looks at when its
+    /// upload is due.
+    pub draft_saved: Arc<Notify>,
 }
 
 pub struct Scheduler;
@@ -169,6 +173,7 @@ impl Scheduler {
             deep: None,
             after_send: AFTER_SEND.len(),
             senders: Some(SenderCursor::default()),
+            uploads_resumed: false,
         };
         // A queued action wakes the worker and cuts a body slice short,
         // like an IDLE change does.
@@ -253,6 +258,8 @@ struct Worker<C> {
     /// Where the sender backfill goes on; `None` when it is done.
     senders: Option<SenderCursor>,
     budget: ByteBudget,
+    /// Uploads left over from the last run were made due.
+    uploads_resumed: bool,
 }
 
 impl<C, Fut, S> Worker<C>
@@ -337,6 +344,21 @@ where
     async fn pass(&mut self, conn: &mut S) -> Result<bool> {
         // This pass sees every change made until now.
         self.dirty.store(false, Ordering::SeqCst);
+        if !self.uploads_resumed {
+            self.store.resume_uploads(self.acct, unix_now())?;
+            self.uploads_resumed = true;
+        }
+        if drafts::recover(
+            conn,
+            &mut self.store,
+            &self.blobs,
+            self.acct,
+            &self.outbound.from,
+        )
+        .await?
+        {
+            self.bus.emit(CoreEvent::DraftsChanged);
+        }
         // Mail whose undo window ended goes before anything else.
         let mails = outbox::send_due(
             conn,
@@ -372,6 +394,10 @@ where
         self.publish(&report)?;
         let report = incremental::shallow(conn, &mut self.store, self.acct).await?;
         self.publish(&report)?;
+        let mut more_drafts = false;
+        if initial_done {
+            more_drafts = self.sync_drafts(conn).await?;
+        }
         if initial_done && (self.deep.is_some() || Instant::now() >= self.next_deep) {
             // After the new mail is out: on a large mailbox this takes a
             // minute or more, so a queued action or an IDLE change stops it
@@ -422,7 +448,26 @@ where
             let threads = self.store.thread_ids(self.acct, &stored)?;
             self.bus.emit(CoreEvent::ThreadsChanged(threads));
         }
-        Ok(stored.len() >= self.cfg.body_slice as usize || self.senders.is_some() || stop())
+        Ok(stored.len() >= self.cfg.body_slice as usize
+            || self.senders.is_some()
+            || more_drafts
+            || stop())
+    }
+
+    /// Changes made in Gmail first, so an upload does not replace a version
+    /// nobody has seen here. Returns whether more drafts wait to be read.
+    async fn sync_drafts(&mut self, conn: &mut S) -> Result<bool> {
+        let (store, blobs, acct) = (&mut self.store, &self.blobs, self.acct);
+        let me = &self.outbound.from;
+        let pulled = drafts::pull(conn, store, blobs, acct, me, unix_now()).await?;
+        if pulled.changed {
+            self.bus.emit(CoreEvent::DraftsChanged);
+        }
+        if drafts::push(conn, store, blobs, acct, me, unix_now()).await? {
+            self.bus.emit(CoreEvent::DraftsChanged);
+        }
+        drafts::empty_trash_list(conn, store, acct, unix_now()).await?;
+        Ok(pulled.more)
     }
 
     fn publish(&self, report: &SyncReport) -> Result<()> {
@@ -477,6 +522,11 @@ where
     async fn wait(&mut self, dur: Duration, listen_changed: bool) -> Woke {
         let until = Instant::now() + dur;
         loop {
+            // Every save moves the upload of its draft, so look again.
+            let upload_at = match listen_changed {
+                true => Instant::now() + self.until_next_draft_sync(),
+                false => until,
+            };
             let warn_at = (!self.warned).then(|| self.since() + self.cfg.health_warn_after);
             let woke = tokio::select! {
                 biased;
@@ -484,7 +534,8 @@ where
                 _ = self.wake.changed() => Some(Woke::Wake),
                 _ = self.changed.notified(), if listen_changed => Some(Woke::Changed),
                 _ = sleep_until(warn_at.unwrap_or(until)), if warn_at.is_some_and(|w| w < until) => None,
-                _ = sleep_until(until) => Some(Woke::Timer),
+                _ = sleep_until(until.min(upload_at)) => Some(Woke::Timer),
+                _ = self.outbound.draft_saved.notified(), if listen_changed => continue,
             };
             match woke {
                 Some(w) => return w,
@@ -500,6 +551,14 @@ where
     /// clock has not reached yet cannot spin the loop.
     fn until_next_send(&self) -> Duration {
         match self.store.next_send_at(self.acct) {
+            Ok(Some(at)) => Duration::from_secs((at - unix_now()).max(1) as u64),
+            _ => FOREVER,
+        }
+    }
+
+    /// Time until the next draft upload or removal is due; at least 1 s.
+    fn until_next_draft_sync(&self) -> Duration {
+        match self.store.next_draft_sync_at(self.acct) {
             Ok(Some(at)) => Duration::from_secs((at - unix_now()).max(1) as u64),
             _ => FOREVER,
         }

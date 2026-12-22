@@ -73,6 +73,9 @@ pub enum CoreEvent {
         draft_id: i64,
         reason: String,
     },
+    /// Local drafts changed: Gmail's version was taken over, or an upload
+    /// ended.
+    DraftsChanged,
     /// A queued send changed state (retry scheduled).
     OutboxChanged,
 }

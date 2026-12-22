@@ -2,7 +2,7 @@
 
 pub mod labels;
 mod parse;
-pub(crate) use parse::{read_sender, trusted_sender};
+pub(crate) use parse::{format_mailbox, read_sender, trusted_sender};
 mod session;
 
 pub use session::GmailSession;
@@ -12,7 +12,7 @@ use crate::store::{Flags, MessageMeta};
 use std::future::Future;
 use std::ops::RangeInclusive;
 
-/// The folders we sync, found by their special-use attribute (RFC 6154),
+/// The folders we use, found by their special-use attribute (RFC 6154),
 /// never by their localised name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SpecialUse {
@@ -20,6 +20,9 @@ pub enum SpecialUse {
     All,
     Junk,
     Trash,
+    /// Only to append drafts and look them up: not in [`SpecialUse::SYNCED`],
+    /// because every draft is in All Mail too.
+    Drafts,
 }
 
 impl SpecialUse {
@@ -35,6 +38,7 @@ impl SpecialUse {
             SpecialUse::All => "\\All",
             SpecialUse::Junk => "\\Junk",
             SpecialUse::Trash => "\\Trash",
+            SpecialUse::Drafts => "\\Drafts",
         }
     }
 }
@@ -102,6 +106,16 @@ pub trait ImapOps {
     fn expunge_uids(&mut self, uids: &[u32]) -> impl Future<Output = Result<()>> + Send;
     /// `UID SEARCH X-GM-MSGID <id>` in the selected folder.
     fn search_msgid(&mut self, gm_msgid: u64) -> impl Future<Output = Result<Option<u32>>> + Send;
+    /// `UID SEARCH X-GM-THRID <id>` in the selected folder.
+    fn search_thrid(&mut self, gm_thrid: u64) -> impl Future<Output = Result<Vec<u32>>> + Send;
+    /// UIDs in the selected folder whose Message-ID header is `id` (without
+    /// angle brackets). Plain IMAP, not Gmail's search index, which lags.
+    fn search_message_id(&mut self, id: &str) -> impl Future<Output = Result<Vec<u32>>> + Send;
+    /// Appends a raw draft to the Drafts folder, marked as read. Find it by
+    /// its Message-ID, in All Mail too: the server's APPENDUID is lost in
+    /// `async-imap`. After any error the draft may or may not be there; the
+    /// connection is unusable unless the error is [`CoreError::Rejected`].
+    fn append_draft(&mut self, raw: &[u8]) -> impl Future<Output = Result<()>> + Send;
 }
 
 /// Result of one IDLE round.

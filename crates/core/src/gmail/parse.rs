@@ -278,7 +278,7 @@ fn mask_encoded_words(raw: &str) -> String {
 }
 
 /// `Name <addr>`, or just the address when there is no display name.
-fn format_mailbox(m: mail_parser::Mailbox<'_>) -> String {
+pub(crate) fn format_mailbox(m: mail_parser::Mailbox<'_>) -> String {
     match (m.name().filter(|n| !n.trim().is_empty()), m.address()) {
         (Some(name), Some(addr)) => format!("{name} <{addr}>"),
         (None, Some(addr)) => addr.to_owned(),

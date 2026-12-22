@@ -9,7 +9,7 @@ Design: [2026-12-10-gmail-client-design.md](2026-12-10-gmail-client-design.md). 
 | F1b Reader UI | Tauri shell, thread list, message view, `mail://` scheme, attachments, search | Usable for reading instead of Gmail web | plan, acceptance | 3 weeks |
 | F2 Actions | Op queue, archive, delete, spam, read/unread, undo (star, labels and shortcuts dropped) | The inbox can be managed | plan, acceptance | 2 weeks |
 | F3a Compose and send | TipTap, MIME generation, attachments, local drafts, outbox, 10 s undo | Mail can be sent, is never lost and never goes out twice | plan, acceptance | 3 weeks |
-| F3b Gmail drafts | Syncing drafts with Gmail Drafts, pasted inline images | A draft started on the phone can be edited in RSmail | separate plan | 1 week |
+| F3b Gmail drafts | Syncing drafts with Gmail Drafts, pasted inline images | A draft started on the phone can be edited in RSmail | [design](f3b-gmail-drafts.md), acceptance open | 1 week |
 | F4 Daily use | Notifications, tray, autostart, diagnostics screen, polish | Gmail web stays closed for 1 week | separate plan | 2 weeks |
 | F5 MCP | `apps/mcp`, read-only tools | Claude can search and read mail | separate plan | 1 week |
 | F6 Local LLM | `core::ai`, summaries, classification, embedding search | The UI never waits for the LLM | separate plan | 2 weeks |

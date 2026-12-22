@@ -147,7 +147,8 @@ blobs(hash, size, refcount)                     -- files: blobs/ab/cd/<sha256>; 
 ops(id, account_id, kind, payload, state, attempts, next_attempt_at,
     last_error, created_at)                     -- persistent action queue
 drafts(id, account_id, gm_msgid NULL, in_reply_to, html, to_json, ...,
-       updated_at, server_state)
+       updated_at, rev, synced_rev, ...)        -- synced with Gmail, see f3b-gmail-drafts.md
+draft_trash(id, account_id, gm_msgid, message_id, ...) -- Gmail copies of drafts to remove
 messages_fts (FTS5, external content: subject, from, to, body_text)
 remote_content_allow(account_id, sender_or_domain)
 schema_migrations
@@ -253,7 +254,7 @@ raw message ─ mail-parser ─► body choice (html > text) ─► ammonia sani
 ## 8. Composing pipeline
 
 - **Editor:** TipTap v3 (MIT core), with bold, italic, list, link, quote and image support. Pasted content is cleaned by the ProseMirror schema, Word's `mso-*` leftovers are dropped.
-- **Inline images:** a pasted or dragged image becomes a `cid:` attachment. Bytes go to Rust as binary data, not JSON.
+- **Inline images:** a pasted image becomes a `cid:` attachment; a dropped image file stays an ordinary attachment. Bytes go to Rust as binary data, not JSON.
 - **MIME generation:** `mail-builder` is used. HTML and the plain text produced by `html2text` go into `multipart/alternative`, inline images into `related`, attachments into `mixed`. [T: the generated MIME tree must be verified by a test]
 - **Reply and forward:** a quote header, `In-Reply-To` and `References` are added. Forwarding takes the original attachments from the blob store.
 - Gmail has a 25 MB send limit. A warning appears before sending if it is exceeded.

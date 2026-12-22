@@ -1,7 +1,8 @@
 import { fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { vi } from 'vitest';
-import { api, type DraftDto } from './api';
+import { api, type DraftDto, type EventName } from './api';
+import * as events from '@tauri-apps/api/event';
 import { emptyDraft } from './compose';
 import Composer from './Composer.svelte';
 import ConfirmDialog from './ConfirmDialog.svelte';
@@ -14,7 +15,26 @@ const flush = async () => {
   }
 };
 
+/** What the window listens to, by event name. */
+const listeners = new Map<string, () => void>();
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
+const emit = async (name: EventName) => {
+  listeners.get(name)?.();
+  await flush();
+};
+
+// jsdom has no layout; the editor asks for it when it scrolls to the cursor.
+Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList;
+Range.prototype.getBoundingClientRect ??= () => new DOMRect();
+HTMLElement.prototype.scrollIntoView ??= () => {};
+
 beforeEach(() => {
+  listeners.clear();
+  vi.mocked(events.listen).mockImplementation(async (name, cb) => {
+    listeners.set(name, () => cb({ event: name, id: 0, payload: null as never }));
+    return () => listeners.delete(name);
+  });
+  vi.spyOn(api, 'draftClosed').mockResolvedValue();
   vi.spyOn(api, 'saveDraft').mockImplementation(async (d: DraftDto) => ({ ...d, id: d.id ?? '7' }));
   vi.spyOn(api, 'addressSuggestions').mockResolvedValue([]);
   vi.spyOn(api, 'onFileDrop').mockResolvedValue(() => {});
@@ -57,7 +77,7 @@ test('send_saves_then_queues', async () => {
   await fireEvent.click(screen.getByRole('button', { name: strings.send }));
   await flush();
   expect(api.saveDraft).toHaveBeenCalled();
-  expect(send).toHaveBeenCalledWith('7');
+  expect(send).toHaveBeenCalledWith('7', 0);
   expect(onSent).toHaveBeenCalledWith('42', '7');
   expect(onClose).toHaveBeenCalled();
 });
@@ -178,4 +198,266 @@ test('escape_closes_suggestions_and_the_link_field_first', async () => {
   await flush();
   expect(screen.queryByPlaceholderText(strings.linkPlaceholder)).toBeNull();
   expect(onClose).not.toHaveBeenCalled();
+});
+
+const saved = (over: Partial<DraftDto> = {}): DraftDto => ({
+  ...emptyDraft(),
+  id: '9',
+  rev: 3,
+  to: ['a@x.com'],
+  html: '<p>one</p>',
+  ...over,
+});
+
+test('closing_uploads_the_draft', async () => {
+  render(Composer, { draft: saved(), onClose: vi.fn() });
+  await flush();
+  await fireEvent.input(screen.getByLabelText(strings.subject), { target: { value: 'Hi' } });
+  await escape(screen.getByLabelText(strings.subject));
+  await flush();
+  expect(api.draftClosed).toHaveBeenCalledWith('9');
+});
+
+test('opening_a_draft_changes_nothing', async () => {
+  for (const html of ['<ul><li><p>a</p></li></ul>', '<div dir="ltr">x<br></div>', '<table><tr><td>x</td></tr></table>']) {
+    const { unmount } = render(Composer, { draft: saved({ html }), onClose: vi.fn() });
+    await flush();
+    await new Promise((r) => requestAnimationFrame(r));
+    unmount();
+    await flush();
+    expect(api.saveDraft, html).not.toHaveBeenCalled();
+  }
+});
+
+test('gmail_version_replaces_an_untouched_panel', async () => {
+  const fresh = saved({ rev: 4, html: '<p>phone</p>' });
+  vi.spyOn(api, 'getDraft').mockResolvedValue(fresh);
+  const onreload = vi.fn();
+  render(Composer, { draft: saved(), onClose: vi.fn(), onreload });
+  await flush();
+  await new Promise((r) => requestAnimationFrame(r)); // the cursor is in the text now
+  await emit('drafts-changed');
+  expect(onreload).toHaveBeenCalledWith(fresh, expect.any(Number));
+});
+
+test('gmail_version_does_not_replace_unsaved_text', async () => {
+  vi.spyOn(api, 'getDraft').mockResolvedValue(saved({ rev: 4 }));
+  const onreload = vi.fn();
+  render(Composer, { draft: saved(), onClose: vi.fn(), onreload });
+  await flush();
+  await fireEvent.input(screen.getByLabelText('To'), { target: { value: 'half typed' } });
+  await emit('drafts-changed');
+  await fireEvent.input(screen.getByLabelText('To'), { target: { value: '' } });
+  await fireEvent.input(screen.getByLabelText(strings.subject), { target: { value: 'Hi' } });
+  await emit('drafts-changed');
+  expect(onreload).not.toHaveBeenCalled();
+});
+
+test('skipped_reload_is_made_up_when_the_field_is_left', async () => {
+  const fresh = saved({ rev: 4 });
+  vi.spyOn(api, 'getDraft').mockResolvedValue(fresh);
+  const onreload = vi.fn();
+  render(Composer, { draft: saved(), onClose: vi.fn(), onreload });
+  await flush();
+  await new Promise((r) => requestAnimationFrame(r)); // the panel has set its own focus
+  const subject = screen.getByLabelText(strings.subject);
+  subject.focus();
+  await emit('drafts-changed');
+  expect(onreload).not.toHaveBeenCalled(); // it would take the focus
+  subject.blur();
+  await vi.waitFor(() => expect(onreload).toHaveBeenCalledWith(fresh, null));
+});
+
+test('send_of_a_changed_draft_shows_the_new_version', async () => {
+  const fresh = saved({ rev: 4 });
+  vi.spyOn(api, 'getDraft').mockResolvedValue(fresh);
+  const send = vi.spyOn(api, 'send').mockRejectedValue('changed in Gmail');
+  const onreload = vi.fn();
+  render(Composer, { draft: saved(), onClose: vi.fn(), onreload });
+  await flush();
+  await fireEvent.click(screen.getByRole('button', { name: strings.send }));
+  await flush();
+  expect(send).toHaveBeenCalledWith('9', 3);
+  expect(onreload).toHaveBeenCalledWith(fresh, null);
+});
+
+test('reloaded_panel_leaves_the_focus_alone', async () => {
+  const search = document.body.appendChild(document.createElement('input'));
+  search.focus();
+  render(Composer, { draft: saved(), onClose: vi.fn(), caret: null });
+  await flush();
+  await new Promise((r) => requestAnimationFrame(r));
+  expect(document.activeElement).toBe(search);
+  search.remove();
+});
+
+test('draft_deleted_in_gmail_stays_in_the_panel', async () => {
+  vi.spyOn(api, 'getDraft').mockResolvedValue(null);
+  const onreload = vi.fn();
+  render(Composer, { draft: saved(), onClose: vi.fn(), onreload });
+  await flush();
+  await emit('drafts-changed');
+  expect(onreload).not.toHaveBeenCalled();
+  expect(screen.getByText('one')).toBeTruthy();
+  expect(screen.getByText(strings.draftRemoved)).toBeTruthy();
+  // It may have been sent there: ask before it goes out again.
+  render(ConfirmDialog);
+  const send = vi.spyOn(api, 'send').mockResolvedValue('1');
+  await fireEvent.click(screen.getByRole('button', { name: strings.send }));
+  await flush();
+  expect(screen.getByText(strings.sendRemovedTitle)).toBeTruthy();
+  expect(send).not.toHaveBeenCalled();
+  await fireEvent.click(screen.getAllByRole('button', { name: strings.send }).at(-1)!);
+  await flush();
+  expect(api.saveDraft).toHaveBeenCalledWith(expect.objectContaining({ id: null, rev: 0, html: '<p>one</p>' }));
+  expect(send).toHaveBeenCalledWith('7', 0);
+});
+
+const paste = (el: Element, files: File[], data: Record<string, string> = {}) =>
+  fireEvent.paste(el, { clipboardData: { files, items: [], types: [], getData: (t: string) => data[t] ?? '' } });
+
+/** ProseMirror adds a helper `<img>` of its own. */
+const PICTURE = '.editor-body img:not(.ProseMirror-separator)';
+
+const png = () => {
+  const f = new File([new Uint8Array([1, 2])], 'x.png', { type: 'image/png' });
+  f.arrayBuffer ??= async () => new Uint8Array([1, 2]).buffer;
+  return f;
+};
+
+test('pasted_image_is_saved_then_shown_inline', async () => {
+  const image = { blob: 'b', name: 'image.png', mime: 'image/png', size: 2, contentId: 'ab@rsmail' };
+  const add = vi.spyOn(api, 'addInlineImage').mockResolvedValue(image);
+  const { container } = render(Composer, { draft: saved(), onClose: vi.fn() });
+  await flush();
+  await paste(container.querySelector('.editor-body')!, [png()]);
+  await vi.waitFor(() => expect(container.querySelector(PICTURE)).toBeTruthy());
+  expect(add).toHaveBeenCalledTimes(1);
+  // Saved with the file before the text shows it: the window loads it from the draft.
+  expect(vi.mocked(api.saveDraft).mock.calls[0][0].attachments).toEqual([image]);
+  expect(container.querySelector(PICTURE)!.getAttribute('src')).toBe(
+    'mail://localhost/draft-cid/9/ab%40rsmail',
+  );
+  expect(screen.queryByText('image.png')).toBeNull(); // not listed as a file
+  await escape(container.querySelector('.editor-body')!);
+  await flush();
+  expect(vi.mocked(api.saveDraft).mock.lastCall![0].html).toContain('src="cid:ab@rsmail"');
+});
+
+test('pasted_text_with_a_picture_of_it_stays_text', async () => {
+  const add = vi.spyOn(api, 'addInlineImage');
+  const { container } = render(Composer, { draft: saved(), onClose: vi.fn() });
+  await flush();
+  const html = '<p>cells</p><img src="https://x.com/a.png"><img src="cid:other@x">';
+  await paste(container.querySelector('.editor-body')!, [png()], { 'text/html': html, 'text/plain': 'cells' });
+  await flush();
+  expect(add).not.toHaveBeenCalled();
+  expect(container.querySelector('.editor-body')!.textContent).toContain('cells');
+  expect(container.querySelector(PICTURE)).toBeNull();
+});
+
+test('notice_until_the_text_is_edited', async () => {
+  const table = '<table><tbody><tr><td>x</td></tr></tbody></table>';
+  render(Composer, { draft: saved({ html: table }), onClose: vi.fn() });
+  await flush();
+  expect(screen.getByText(strings.simplifies)).toBeTruthy();
+  // Other fields leave the text as it is.
+  await fireEvent.input(screen.getByLabelText(strings.subject), { target: { value: 'Hi' } });
+  await escape(screen.getByLabelText(strings.subject));
+  await flush();
+  expect(vi.mocked(api.saveDraft).mock.lastCall![0].html).toBe(table);
+});
+
+test('send_waits_for_a_pasted_image', async () => {
+  const image = { blob: 'b', name: 'image.png', mime: 'image/png', size: 2, contentId: 'ab@rsmail' };
+  let stored!: (i: typeof image) => void;
+  vi.spyOn(api, 'addInlineImage').mockReturnValue(new Promise((r) => (stored = r)));
+  const send = vi.spyOn(api, 'send').mockResolvedValue('1');
+  const { container } = render(Composer, { draft: saved(), onClose: vi.fn() });
+  await flush();
+  await paste(container.querySelector('.editor-body')!, [png()]);
+  await fireEvent.click(screen.getByRole('button', { name: strings.send }));
+  await flush();
+  expect(send).not.toHaveBeenCalled();
+  stored(image);
+  await vi.waitFor(() => expect(send).toHaveBeenCalled());
+  expect(vi.mocked(api.saveDraft).mock.lastCall![0].html).toContain('cid:ab@rsmail');
+});
+
+test('failed_image_stops_the_send', async () => {
+  vi.spyOn(api, 'addInlineImage').mockRejectedValue('too large');
+  const send = vi.spyOn(api, 'send').mockResolvedValue('1');
+  const { container } = render(Composer, { draft: saved(), onClose: vi.fn() });
+  await flush();
+  // The send starts while the image is on its way.
+  void paste(container.querySelector('.editor-body')!, [png()]);
+  void fireEvent.click(screen.getByRole('button', { name: strings.send }));
+  await vi.waitFor(() => expect(screen.getByText(strings.pastedImageFailed('too large'))).toBeTruthy());
+  await flush();
+  expect(send).not.toHaveBeenCalled();
+});
+
+test('no_reload_while_the_file_picker_is_open', async () => {
+  let picked!: (f: never[]) => void;
+  vi.spyOn(api, 'pickAttachments').mockReturnValue(new Promise((r) => (picked = r)));
+  vi.spyOn(api, 'getDraft').mockResolvedValue(saved({ rev: 4 }));
+  const onreload = vi.fn();
+  render(Composer, { draft: saved(), onClose: vi.fn(), onreload });
+  await flush();
+  await fireEvent.click(screen.getByRole('button', { name: strings.attach }));
+  await emit('drafts-changed');
+  expect(onreload).not.toHaveBeenCalled();
+  picked([]); // cancelled: now it is safe
+  await vi.waitFor(() => expect(onreload).toHaveBeenCalled());
+});
+
+test('draft_removed_in_gmail_is_not_saved_again_on_close', async () => {
+  vi.spyOn(api, 'getDraft').mockResolvedValue(null);
+  const onClose = vi.fn();
+  render(Composer, { draft: saved(), onClose, onreload: vi.fn() });
+  await flush();
+  await emit('drafts-changed');
+  await fireEvent.click(screen.getByRole('button', { name: strings.closeComposer }));
+  await flush();
+  expect(onClose).toHaveBeenCalled();
+  expect(api.saveDraft).not.toHaveBeenCalled();
+});
+
+test('edited_draft_that_was_sent_in_gmail_asks_before_sending', async () => {
+  vi.spyOn(api, 'getDraft').mockResolvedValue(null);
+  // The row is gone: the core makes a new draft of the text.
+  vi.mocked(api.saveDraft).mockImplementation(async (d) => ({ ...d, id: '10', rev: 1 }));
+  const send = vi.spyOn(api, 'send').mockResolvedValue('1');
+  render(ConfirmDialog);
+  render(Composer, { draft: saved(), onClose: vi.fn(), onreload: vi.fn() });
+  await flush();
+  await fireEvent.input(screen.getByLabelText(strings.subject), { target: { value: 'new' } });
+  await fireEvent.click(screen.getByRole('button', { name: strings.send }));
+  await flush();
+  expect(screen.getByText(strings.sendRemovedTitle)).toBeTruthy();
+  expect(send).not.toHaveBeenCalled();
+});
+
+test('replaced_panel_does_not_close_the_new_one', async () => {
+  let picked!: (f: never[]) => void;
+  vi.spyOn(api, 'pickAttachments').mockReturnValue(new Promise((r) => (picked = r)));
+  const onClose = vi.fn();
+  const { unmount } = render(Composer, { draft: saved(), onClose });
+  await flush();
+  await fireEvent.click(screen.getByRole('button', { name: strings.attach }));
+  await fireEvent.click(screen.getByRole('button', { name: strings.closeComposer }));
+  unmount(); // another panel took its place
+  picked([]);
+  await flush();
+  expect(api.draftClosed).toHaveBeenCalled();
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+test('release_reports_a_file_that_failed', async () => {
+  vi.spyOn(api, 'pickAttachments').mockRejectedValue('gone');
+  const { component } = render(Composer, { draft: saved(), onClose: vi.fn() });
+  await flush();
+  await fireEvent.click(screen.getByRole('button', { name: strings.attach }));
+  await expect(component.release()).rejects.toBe('gone');
+  await expect(component.release()).resolves.toMatchObject({ id: '9' });
 });

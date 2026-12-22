@@ -18,7 +18,7 @@
     const { quote } = splitQuote(pre.html);
     const own = latest.attachments.filter((a) => !oldPrefill.some((p) => p.blob === a.blob));
     return {
-      draft: { ...pre, id: latest.id, html: typed + quote, attachments: [...own, ...pre.attachments] },
+      draft: { ...pre, id: latest.id, rev: latest.rev, html: typed + quote, attachments: [...own, ...pre.attachments] },
       quote,
     };
   }
@@ -45,12 +45,12 @@
     onSent?: (outboxId: Id, draftId: Id) => void;
   } = $props();
 
-  let current = $state<{ draft: DraftDto; quote: string; prefill: AttachmentRef[]; n: number; unsaved: boolean } | null>(
+  let current = $state<{ draft: DraftDto; quote: string; prefill: AttachmentRef[]; n: number; unsaved: boolean; caret?: number | null } | null>(
     null,
   );
   // svelte-ignore state_referenced_locally
   let active = $state<Mode>(mode);
-  let latest: DraftDto | null = null;
+  let panel = $state<ReturnType<typeof Composer>>();
   let error = $state<string | null>(null);
 
   function prefill(m: Mode): Promise<DraftDto> {
@@ -60,19 +60,24 @@
   onMount(async () => {
     try {
       const pre = await prefill(active);
-      latest = pre;
       current = { draft: pre, quote: splitQuote(pre.html).quote, prefill: pre.attachments, n: 0, unsaved: false };
     } catch (e) {
       error = String(e);
     }
   });
 
+  function reload(draft: DraftDto, caret: number | null) {
+    if (!current) return;
+    current = { ...current, draft, quote: splitQuote(draft.html).quote, n: current.n + 1, unsaved: false, caret };
+  }
+
   async function switchTo(m: Mode) {
     if (m === active || !current) return;
     try {
       const pre = await prefill(m);
-      const { draft, quote } = switchDraft(latest ?? current.draft, current.quote, current.prefill, pre);
-      latest = draft;
+      // The old panel saves first: the new one goes on from that revision.
+      const latest = (await panel?.release()) ?? current.draft;
+      const { draft, quote } = switchDraft(latest, current.quote, current.prefill, pre);
       active = m;
       current = { draft, quote, prefill: pre.attachments, n: current.n + 1, unsaved: true };
     } catch (e) {
@@ -93,11 +98,13 @@
   {#if current}
     {#key current.n}
       <Composer
+        bind:this={panel}
         inline
         draft={current.draft}
         quote={current.quote}
         unsaved={current.unsaved}
-        onchange={(d) => (latest = d)}
+        caret={current.caret}
+        onreload={reload}
         onClose={onclose}
         {onSent}
       />

@@ -4,9 +4,10 @@
 
 use crate::auth::{KeychainStore, OAuthClient, TokenManager};
 use crate::blobs::BlobStore;
-use crate::compose::mime::build;
+use crate::compose::import;
+use crate::compose::mime::{ComposeError, MAX_SEND_BYTES, build, random_hex};
 use crate::compose::prefill::{self, Original};
-use crate::compose::{AttachmentRef, Draft, DraftId};
+use crate::compose::{AttachmentRef, Draft, DraftId, DraftSync, SavedDraft};
 use crate::events::{CoreEvent, EventBus, SyncHealth};
 use crate::gmail::{GmailSession, Idle, ImapOps, SpecialUse, trusted_sender};
 use crate::lock::SyncLock;
@@ -108,6 +109,7 @@ pub struct MailService<S> {
     remote_ok: std::sync::Mutex<std::collections::HashMap<u64, Arc<tokio::sync::Semaphore>>>,
     /// Tells the sync worker that an action or a send is waiting.
     ops_queued: Arc<Notify>,
+    draft_saved: Arc<Notify>,
     smtp: Arc<dyn SmtpSender>,
 }
 
@@ -195,6 +197,7 @@ where
             remote: RemoteFetcher::new(),
             remote_ok: Default::default(),
             ops_queued: Arc::new(Notify::new()),
+            draft_saved: Arc::new(Notify::new()),
             smtp: Arc::new(NoSmtp),
         })
     }
@@ -238,6 +241,7 @@ where
             Outbound {
                 smtp: self.smtp.clone(),
                 from: self.email.clone(),
+                draft_saved: self.draft_saved.clone(),
             },
         )
         .hold(lock))
@@ -636,10 +640,82 @@ where
 
     // ---- Compose ----
 
-    /// Saves (inserts or updates) a draft, stamped with the current time.
-    pub fn save_draft(&self, mut draft: Draft) -> Result<DraftId> {
+    /// Saves a draft, stamped with the current time, and schedules its
+    /// upload to Gmail. See [`Store::save_draft`] for when the returned ID is
+    /// a new one.
+    pub fn save_draft(&self, mut draft: Draft) -> Result<SavedDraft> {
         draft.updated_at = unix_now();
-        self.lock().save_draft(self.acct, &draft)
+        let saved = self.lock().save_draft(self.acct, &draft)?;
+        self.draft_saved.notify_one();
+        Ok(saved)
+    }
+
+    /// The draft's panel closed: upload it now instead of after the pause.
+    pub fn draft_closed(&self, id: DraftId) -> Result<()> {
+        self.lock().upload_draft_now(self.acct, id, unix_now())?;
+        self.draft_saved.notify_one();
+        Ok(())
+    }
+
+    pub fn draft_sync(&self, id: DraftId) -> Result<DraftSync> {
+        self.lock().draft_sync(self.acct, id)
+    }
+
+    /// Stores a pasted image for a draft's text. The bytes decide the type;
+    /// anything but PNG, JPEG, GIF and WebP is refused.
+    pub fn add_inline_image(&self, bytes: &[u8]) -> Result<AttachmentRef> {
+        let kind = match bytes {
+            [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => "png",
+            [0xff, 0xd8, 0xff, ..] => "jpeg",
+            [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => "gif",
+            [
+                b'R',
+                b'I',
+                b'F',
+                b'F',
+                _,
+                _,
+                _,
+                _,
+                b'W',
+                b'E',
+                b'B',
+                b'P',
+                ..,
+            ] => "webp",
+            _ => {
+                return Err(CoreError::Refused(
+                    "not a PNG, JPEG, GIF or WebP image".into(),
+                ));
+            }
+        };
+        if bytes.len() > MAX_SEND_BYTES {
+            return Err(ComposeError::TooLarge { bytes: bytes.len() }.into());
+        }
+        Ok(AttachmentRef {
+            blob: self.blobs.put(bytes)?,
+            name: format!("image.{kind}"),
+            mime: format!("image/{kind}"),
+            size: bytes.len() as u64,
+            content_id: Some(format!("{}@rsmail", random_hex())),
+        })
+    }
+
+    /// An inline image of a draft, for its panel.
+    pub fn draft_image(&self, id: DraftId, content_id: &str) -> Result<(String, Vec<u8>)> {
+        let draft = self.get_draft(id)?.ok_or(CoreError::NotFound)?;
+        let img = draft
+            .attachments
+            .into_iter()
+            .find(|a| a.content_id.as_deref() == Some(content_id) && a.mime.starts_with("image/"))
+            .ok_or(CoreError::NotFound)?;
+        Ok((img.mime, self.blobs.get(&img.blob)?))
+    }
+
+    /// The draft to edit for a message with the `\Draft` label, if it was
+    /// read already.
+    pub fn draft_of_message(&self, gm_msgid: u64) -> Result<Option<DraftId>> {
+        self.lock().draft_of_message(self.acct, gm_msgid)
     }
 
     pub fn get_draft(&self, id: DraftId) -> Result<Option<Draft>> {
@@ -651,8 +727,11 @@ where
         self.lock().list_drafts(self.acct)
     }
 
+    /// Deletes a draft; its Gmail copy goes to Trash.
     pub fn discard_draft(&self, id: DraftId) -> Result<()> {
-        self.lock().delete_draft(self.acct, id)
+        self.lock().delete_draft(self.acct, id)?;
+        self.draft_saved.notify_one();
+        Ok(())
     }
 
     /// A reply (or reply all) draft, not yet saved. The original body is
@@ -672,27 +751,9 @@ where
         let parsed = mime::parse(&raw);
         let (html, cids) = parsed.html.as_deref().map(prefill::clean_with_cids).unzip();
         orig.html = html;
-        let cids = cids.unwrap_or_default();
         let mut draft = prefill::forward(&orig, tz_offset_secs);
-        for part in parsed.parts {
-            // What the HTML shows decides, not the declared disposition:
-            // some senders mark `cid:` images as attachments. An inline part
-            // nothing shows goes along as a file, so it is not lost.
-            let content_id = part
-                .content_id
-                .map(|c| c.trim().trim_matches(['<', '>']).to_owned())
-                .filter(|c| cids.contains(c));
-            let bytes = mime::part_bytes(&raw, part.idx).ok_or(CoreError::NotFound)?;
-            draft.attachments.push(AttachmentRef {
-                blob: self.blobs.put(&bytes)?,
-                name: part
-                    .filename
-                    .unwrap_or_else(|| format!("attachment-{}", part.idx)),
-                mime: part.mime,
-                size: bytes.len() as u64,
-                content_id,
-            });
-        }
+        draft.attachments =
+            import::attachments(&raw, parsed.parts, &cids.unwrap_or_default(), &self.blobs)?;
         Ok(draft)
     }
 
@@ -774,15 +835,20 @@ where
     /// Builds the message and queues it to go out after the undo window.
     /// A draft that cannot be sent (no recipient, bad address, too large)
     /// fails here, before anything is queued, as does one already queued.
-    pub fn send(&self, id: DraftId) -> Result<OutboxId> {
+    /// `rev` is the revision the user saw: if Gmail's version replaced it,
+    /// nothing is queued.
+    pub fn send(&self, id: DraftId, rev: i64) -> Result<OutboxId> {
         let draft = self.get_draft(id)?.ok_or(CoreError::NotFound)?;
+        if draft.rev != rev {
+            return Err(ComposeError::Changed.into());
+        }
         let now = unix_now();
         let from = self.lock().sender_address(self.acct, &self.email)?;
         let built = build(&draft, &from, &self.blobs, now)?;
         let raw = self.blobs.put(&built.raw)?;
-        let out = self
-            .lock()
-            .enqueue_send(self.acct, id, &built, &raw, now + UNDO_SEND_SECS)?;
+        let out =
+            self.lock()
+                .enqueue_send(self.acct, id, rev, &built, &raw, now + UNDO_SEND_SECS)?;
         // The worker sets its timer for the end of the window.
         self.ops_queued.notify_one();
         self.bus.emit(CoreEvent::OutboxChanged);

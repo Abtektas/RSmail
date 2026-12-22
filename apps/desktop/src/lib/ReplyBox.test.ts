@@ -80,3 +80,23 @@ test('switch_keeps_typed_text_and_id', () => {
   expect(quote).toBe('<!--rsmail-quote--><p>fwd hdr</p>');
   expect(draft.attachments.map((a) => a.name)).toEqual(['orig.pdf']);
 });
+
+test('switch_goes_on_from_the_saved_draft', async () => {
+  let rev = 0;
+  vi.mocked(api.saveDraft).mockImplementation(async (x: DraftDto) => ({ ...x, id: x.id ?? '3', rev: ++rev }));
+  vi.spyOn(api, 'newReply').mockImplementation(async (_m, all) => pre(all ? { cc: ['c@x.com'] } : {}));
+  const { unmount } = render(ReplyBox, { msgid: '42', mode: 'reply', onclose: vi.fn() });
+  await flush();
+  // Typed and not saved yet when the mode changes.
+  await fireEvent.input(screen.getByLabelText('To'), { target: { value: 'bob@x.com' } });
+  await fireEvent.blur(screen.getByLabelText('To'));
+  await fireEvent.click(screen.getByRole('button', { name: strings.replyAll }));
+  await flush();
+  unmount();
+  await flush();
+  const calls = vi.mocked(api.saveDraft).mock.calls.map(([d]) => [d.id, d.rev]);
+  expect(calls).toEqual([
+    [null, 0],
+    ['3', 1],
+  ]);
+});
