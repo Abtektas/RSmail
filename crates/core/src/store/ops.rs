@@ -131,6 +131,28 @@ struct Payload {
     targets: Vec<Prior>,
 }
 
+/// `kv` key holding the last op id handed out.
+const LAST_OP_ID_KEY: &str = "last_op_id";
+
+/// An op id never used before. A finished op's row is deleted, and SQLite
+/// would give its id to the next op: an Undo would then reach another
+/// conversation.
+fn next_op_id(tx: &Transaction) -> Result<OpId> {
+    let last: i64 = tx.query_row(
+        "SELECT max(COALESCE((SELECT max(id) FROM ops), 0),
+                    COALESCE((SELECT CAST(value AS INTEGER) FROM kv WHERE key = ?1), 0))",
+        [LAST_OP_ID_KEY],
+        |r| r.get(0),
+    )?;
+    let id = last + 1;
+    tx.execute(
+        "INSERT INTO kv (key, value) VALUES (?1, ?2)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        params![LAST_OP_ID_KEY, id.to_string()],
+    )?;
+    Ok(id)
+}
+
 /// Queues an op inside the caller's transaction, so the local change and
 /// its op commit together.
 pub(crate) fn enqueue_op(
@@ -148,11 +170,13 @@ pub(crate) fn enqueue_op(
         targets: targets.unwrap_or_default().to_vec(),
     })
     .map_err(|e| CoreError::Parse(format!("op payload: {e}")))?;
+    let id = next_op_id(tx)?;
     tx.execute(
-        "INSERT INTO ops (account_id, kind, payload, state) VALUES (?1, ?2, ?3, 'queued')",
-        params![acct, kind.as_str(), payload],
+        "INSERT INTO ops (id, account_id, kind, payload, state)
+         VALUES (?1, ?2, ?3, ?4, 'queued')",
+        params![id, acct, kind.as_str(), payload],
     )?;
-    Ok(tx.last_insert_rowid())
+    Ok(id)
 }
 
 #[cfg(any(test, feature = "testing"))]
@@ -363,6 +387,7 @@ pub struct Applied {
 /// What a recent action did: kept in memory so Undo works after the op
 /// finished and its row is gone.
 pub(super) struct UndoEntry {
+    acct: AccountId,
     op: OpId,
     kind: OpKind,
     thrid: u64,
@@ -673,7 +698,7 @@ impl Store {
                         .map_err(|e| CoreError::Parse(format!("op {id} payload: {e}")))?;
                     (Some(state), OpKind::parse(&kind)?, p.thrid, p.messages)
                 }
-                None => match self.undo_log.iter().find(|e| e.op == id) {
+                None => match self.undo_log.iter().find(|e| e.op == id && e.acct == acct) {
                     Some(e) => (None, e.kind, e.thrid, e.messages.clone()),
                     None => continue,
                 },
@@ -758,6 +783,7 @@ fn queue_local(
             threads,
         },
         Some(UndoEntry {
+            acct,
             op,
             kind,
             thrid,
