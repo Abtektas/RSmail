@@ -17,11 +17,33 @@ use tracing_subscriber::layer::{Layer, SubscriberExt};
 /// Today's file and those of the 7 days before.
 const FILES: usize = 8;
 
+/// Where the log files are.
+fn log_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Logs/RSmail"))
+}
+
+/// The newest log file, if there is one.
+pub fn newest_file() -> Option<PathBuf> {
+    newest_in(&log_dir()?)
+}
+
+/// The names hold the date, so the last name is the newest file.
+fn newest_in(dir: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|f| {
+            let name = f.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("rsmail.") && name.ends_with(".log")
+        })
+        .map(|f| f.path())
+        .max()
+}
+
 /// Starts the log. Without a writable log directory the lines go to stderr.
 pub fn start() {
-    let file = std::env::var_os("HOME")
-        .map(|home| PathBuf::from(home).join("Library/Logs/RSmail"))
-        .and_then(|dir| log_file(&dir).ok());
+    let file = log_dir().and_then(|dir| log_file(&dir).ok());
     let has_file = file.is_some();
     let writer = match file {
         Some(file) => BoxMakeWriter::new(file),
@@ -122,6 +144,23 @@ mod tests {
         log_file(dir.path()).unwrap();
         assert_eq!(read(dir.path()).1, FILES + 1);
         assert!(dir.path().join("notes.txt").exists());
+    }
+
+    #[test]
+    fn the_newest_log_file_is_found() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(newest_in(dir.path()), None);
+        assert_eq!(newest_in(&dir.path().join("missing")), None);
+        for name in [
+            "rsmail.2026-12-22.log",
+            "rsmail.2027-01-01.log",
+            "zzz.log",
+            "rsmail.txt",
+        ] {
+            std::fs::write(dir.path().join(name), "").unwrap();
+        }
+        let newest = dir.path().join("rsmail.2027-01-01.log");
+        assert_eq!(newest_in(dir.path()), Some(newest));
     }
 
     #[test]

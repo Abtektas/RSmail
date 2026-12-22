@@ -123,3 +123,51 @@ test('a_click_that_launched_the_app_opens_its_thread', async () => {
   await flush();
   expect(screen.getByText('Hello 9')).toBeTruthy();
 });
+
+test('diagnostics_opens_from_the_tray_and_from_the_sync_line', async () => {
+  vi.spyOn(api, 'health').mockResolvedValue(health(null));
+  vi.spyOn(api, 'getThread').mockImplementation(async (id) => hello(id));
+  vi.spyOn(api, 'diagnostics').mockResolvedValue({
+    health: health(null),
+    history: [],
+    actions: [],
+    notifications: 'allowed',
+    version: '1.2.3',
+  });
+  const shown = () => screen.queryByRole('heading', { name: strings.diagnostics });
+  vi.mocked(api.takeTarget).mockResolvedValueOnce({ kind: 'thread', thrid: '7' });
+  render(App);
+  await flush();
+  expect(screen.getByText('Hello 7')).toBeTruthy();
+  expect(shown()).toBeNull();
+
+  vi.mocked(api.takeTarget).mockResolvedValueOnce({ kind: 'diagnostics' });
+  send['open-target'](null);
+  await flush();
+  expect(shown()).toBeTruthy();
+  expect(screen.queryByText('Hello 7')).toBeNull();
+
+  await fireEvent.click(screen.getByText(strings.views.sent));
+  await flush();
+  expect(shown()).toBeNull();
+
+  await fireEvent.click(screen.getByTitle(strings.diagnostics));
+  await flush();
+  expect(shown()).toBeTruthy();
+});
+
+test('diagnostics_asked_for_before_the_sign_in_opens_after_it', async () => {
+  vi.mocked(api.account).mockResolvedValue(null);
+  vi.spyOn(api, 'signIn').mockResolvedValue('u@example.com');
+  vi.spyOn(api, 'health').mockResolvedValue(health(null));
+  vi.spyOn(api, 'diagnostics').mockRejectedValue('not now');
+  render(App);
+  await flush();
+  send['open-target'](null);
+  await flush();
+  expect(api.takeTarget).not.toHaveBeenCalled();
+  vi.mocked(api.takeTarget).mockResolvedValueOnce({ kind: 'diagnostics' });
+  await fireEvent.click(screen.getByText(strings.signInButton));
+  await flush();
+  expect(screen.getByRole('heading', { name: strings.diagnostics })).toBeTruthy();
+});

@@ -5,6 +5,18 @@ use tokio::sync::broadcast;
 
 const CAPACITY: usize = 256;
 
+/// Longest error text the UI gets, in characters.
+const ERROR_TEXT_MAX: usize = 500;
+
+/// The start of an error text. The text has no limit of its own: that of an
+/// IMAP parse error holds the whole response, mail included.
+pub(crate) fn short_error(text: &str) -> String {
+    match text.char_indices().nth(ERROR_TEXT_MAX) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_owned(),
+    }
+}
+
 /// Why the last sync attempt failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncProblem {
@@ -12,16 +24,17 @@ pub enum SyncProblem {
     SignedOut,
     /// The Keychain could not be read; sync tries again.
     Keychain(String),
-    /// Anything else, such as no network; sync tries again.
-    Failed,
+    /// Anything else, such as no network; sync tries again. The text of the
+    /// error can hold an address: it is for the screen, not for a log.
+    Failed(String),
 }
 
 impl SyncProblem {
-    pub(crate) fn of(e: &CoreError) -> Self {
+    pub fn of(e: &CoreError) -> Self {
         match e {
             CoreError::Auth(AuthError::InvalidGrant | AuthError::Denied(_)) => Self::SignedOut,
             CoreError::Auth(AuthError::Keychain(reason)) => Self::Keychain(reason.clone()),
-            _ => Self::Failed,
+            _ => Self::Failed(short_error(&e.to_string())),
         }
     }
 }
@@ -107,5 +120,22 @@ impl EventBus {
     pub fn emit(&self, event: CoreEvent) {
         // No subscriber is fine: nobody is listening yet.
         let _ = self.tx.send(event);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_error_text_is_cut() {
+        let of = |text: String| match SyncProblem::of(&CoreError::Imap(text)) {
+            SyncProblem::Failed(text) => text,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(of("no route".into()), "imap error: no route");
+        let long = of("ş".repeat(1_000_000));
+        assert_eq!(long.chars().count(), ERROR_TEXT_MAX + 1);
+        assert!(long.ends_with("ş…"));
     }
 }

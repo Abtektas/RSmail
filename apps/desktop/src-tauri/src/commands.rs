@@ -2,8 +2,10 @@
 //! window as strings.
 
 use crate::dto;
+use crate::logging;
 use crate::notify::Target;
 use crate::platform::macos::{sanitize_filename, set_quarantine};
+use crate::platform::notifications;
 use crate::state::{AppState, Service};
 use rsmail_core::mime::{Disposition, PartInfo};
 use rsmail_core::service::{MailService, UndoToken, default_data_dir};
@@ -199,6 +201,14 @@ mod tests {
     fn webview_has_no_opener_permission() {
         // The webview must not open URLs around the link confirmation.
         assert!(!include_str!("../capabilities/default.json").contains("opener:"));
+    }
+
+    #[test]
+    fn notification_settings_open_at_this_app() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let id = conf["identifier"].as_str().unwrap();
+        assert!(super::NOTIFICATION_SETTINGS.ends_with(&format!("?id={id}")));
     }
 
     #[test]
@@ -521,7 +531,8 @@ pub fn thread_open(state: State<'_, AppState>, thrid: Option<String>) -> CmdResu
     Ok(())
 }
 
-/// What the last clicked notification opens; each click is handed out once.
+/// What the last click on a notification or on "Diagnostics" in the tray
+/// opens; each click is handed out once.
 /// A thread that no longer exists opens the Primary tab.
 #[tauri::command]
 pub fn take_target(state: State<'_, AppState>) -> CmdResult<Option<dto::Target>> {
@@ -530,6 +541,60 @@ pub fn take_target(state: State<'_, AppState>) -> CmdResult<Option<dto::Target>>
         Target::Thread(id) if svc.get_thread(id).is_ok() => dto::Target::Thread {
             thrid: id.to_string(),
         },
+        Target::Diagnostics => dto::Target::Diagnostics,
         _ => dto::Target::Primary,
     }))
+}
+
+/// Everything on the Diagnostics screen. Off the main thread: it waits for
+/// macOS to report the notification permission.
+#[tauri::command(async)]
+pub fn diagnostics(state: State<'_, AppState>) -> CmdResult<dto::Diagnostics> {
+    let svc = svc(&state)?;
+    let history = state.sync_history();
+    let problem = state.sync_problem();
+    let mut health: dto::Health = svc.health().map_err(err)?.into();
+    health.sync_busy = state.sync_busy();
+    // The service only knows how old the last sync is; this process knows
+    // the connection itself.
+    health.connected = problem.is_none() && history.first().is_some_and(|e| e.health.connected);
+    health.problem = problem.map(Into::into);
+    Ok(dto::Diagnostics {
+        health,
+        history: history.into_iter().map(Into::into).collect(),
+        actions: svc
+            .unfinished()
+            .map_err(err)?
+            .into_iter()
+            .map(Into::into)
+            .collect(),
+        notifications: notifications::permission().into(),
+        version: rsmail_core::VERSION,
+    })
+}
+
+#[tauri::command]
+pub fn sync_now(state: State<'_, AppState>) -> CmdResult<()> {
+    match state.wake() {
+        true => Ok(()),
+        false => Err("sync is not running".into()),
+    }
+}
+
+/// Shows the newest log file in the Finder.
+#[tauri::command]
+pub fn show_log_file(app: AppHandle) -> CmdResult<()> {
+    let file = logging::newest_file().ok_or("there is no log file")?;
+    app.opener().reveal_item_in_dir(file).map_err(err)
+}
+
+/// RSmail's page in System Settings > Notifications.
+const NOTIFICATION_SETTINGS: &str =
+    "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=dev.rsmail.desktop";
+
+#[tauri::command]
+pub fn open_notification_settings(app: AppHandle) -> CmdResult<()> {
+    app.opener()
+        .open_url(NOTIFICATION_SETTINGS, None::<&str>)
+        .map_err(err)
 }

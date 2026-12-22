@@ -752,3 +752,14 @@ async fn closed_draft_is_uploaded_without_waiting_for_the_next_sync() {
     assert!(drain(&mut r.rx).contains(&CoreEvent::DraftsChanged));
     r.handle.shutdown().await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn status_has_the_text_of_any_other_error() {
+    let mut r = start(mailbox(1), Some(|| CoreError::Imap("no route".into())));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        problems(&drain(&mut r.rx)),
+        [Some(SyncProblem::Failed("imap error: no route".into()))]
+    );
+    r.handle.shutdown().await;
+}

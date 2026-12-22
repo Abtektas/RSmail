@@ -20,7 +20,7 @@ use crate::search::{SearchHit, parse_query};
 use crate::smtp::{GmailSmtp, NoSmtp, SmtpSender};
 use crate::store::{
     Action, Applied, BodyState, InboxMessage, MessageSummary, OpId, OutboxId, Scope, Store,
-    ThreadCursor, ThreadSummary, View,
+    ThreadCursor, ThreadSummary, Unfinished, View,
 };
 use crate::sync::incremental::{self, SyncReport};
 use crate::sync::scheduler::{
@@ -647,6 +647,12 @@ where
             failed_ops,
             problem: None,
         })
+    }
+
+    /// Actions and sends that have not reached Gmail; see
+    /// [`Store::unfinished`].
+    pub fn unfinished(&self) -> Result<Vec<Unfinished>> {
+        self.lock().unfinished(self.acct)
     }
 
     // ---- Compose ----

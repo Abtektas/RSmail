@@ -1,7 +1,7 @@
 <script lang="ts">
   import { typingIn } from './lib/keys';
   import { onMount } from 'svelte';
-  import { api, onEvent, type Counts, scopeOf, type Health, type View } from './lib/api';
+  import { api, onEvent, type Counts, scopeOf, type Health, type Page, type View } from './lib/api';
   import { strings } from './lib/strings';
   import Banner from './lib/Banner.svelte';
   import Sidebar from './lib/Sidebar.svelte';
@@ -14,6 +14,7 @@
   import ConfirmDialog from './lib/ConfirmDialog.svelte';
   import ComposeHost from './lib/ComposeHost.svelte';
   import DraftsView from './lib/DraftsView.svelte';
+  import Diagnostics from './lib/Diagnostics.svelte';
   import { composer, openComposer } from './lib/composeStore';
   import { emptyDraft } from './lib/compose';
   import { showToast } from './lib/toast';
@@ -30,8 +31,8 @@
   let open = $state<{ thrid: string } | null>(null);
   /** The submitted search; `null` shows the list. */
   let search = $state<string | null>(null);
-  /** The Drafts list replaces the thread list. */
-  let drafts = $state(false);
+  /** Drafts and Diagnostics replace the thread list. */
+  let page = $state<Page>('list');
   let draftCount = $state(0);
 
   async function countDrafts() {
@@ -42,6 +43,11 @@
     search = null;
     query = '';
     open = null;
+  }
+
+  function show(p: Page) {
+    page = p;
+    clearSearch();
   }
 
   function onkeydown(e: KeyboardEvent) {
@@ -57,13 +63,13 @@
     syncBusy = health.syncBusy;
   }
 
-  /** Goes where a clicked notification leads. An open composer stays. */
+  /** Goes where a clicked notification or the tray menu leads. An open composer stays. */
   async function followTarget() {
     if (!email) return;
     const target = await api.takeTarget().catch(() => null);
     if (!target) return;
-    clearSearch();
-    drafts = false;
+    if (target.kind === 'diagnostics') return show('diagnostics');
+    show('list');
     view = 'primary';
     if (target.kind === 'thread') open = { thrid: target.thrid };
   }
@@ -125,6 +131,8 @@
     onsignedin={(e) => {
       email = e;
       refresh();
+      // Diagnostics may have been asked for in the tray meanwhile.
+      followTarget();
     }}
   />
 {:else if email}
@@ -132,7 +140,7 @@
     <TitleBar
       bind:value={query}
       onsubmit={(q) => {
-        drafts = false;
+        page = 'list';
         search = q;
         open = null;
       }}
@@ -143,21 +151,14 @@
       {view}
       {counts}
       {health}
-      {drafts}
+      {page}
       {draftCount}
       oncompose={() => openComposer(emptyDraft())}
-      ondrafts={() => {
-        drafts = true;
-        open = null;
-        search = null;
-        query = '';
-      }}
+      ondrafts={() => show('drafts')}
+      ondiagnostics={() => show('diagnostics')}
       onselect={(v) => {
-        drafts = false;
         view = v;
-        open = null;
-        search = null;
-        query = '';
+        show('list');
       }}
     />
     <section>
@@ -171,7 +172,9 @@
       {/if}
       <Banner failures />
       <div class="stage">
-        {#if drafts && search === null}
+        {#if page === 'diagnostics'}
+          <Diagnostics />
+        {:else if page === 'drafts'}
           <DraftsView />
         {:else}
         <ThreadList

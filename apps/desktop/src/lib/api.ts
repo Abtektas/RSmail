@@ -24,9 +24,12 @@ export interface Health {
 }
 
 /** Why the last sync attempt failed; `null` once one succeeds. */
-export type SyncProblem = { kind: 'signed_out' } | { kind: 'keychain'; detail: string } | { kind: 'failed' };
+export type SyncProblem = { kind: 'signed_out' } | { kind: 'keychain'; detail: string } | { kind: 'failed'; detail: string };
 
 export type View = 'primary' | 'promotions' | 'sent' | 'all' | 'spam' | 'trash';
+
+/** What the main area shows: the threads of a view, or a page of its own. */
+export type Page = 'list' | 'drafts' | 'diagnostics';
 
 /** The folder an action works in. */
 export type Scope = 'mail' | 'trash' | 'spam';
@@ -167,8 +170,38 @@ export interface DraftSummary {
   syncError: string | null;
 }
 
-/** Where a clicked notification leads. */
-export type Target = { kind: 'thread'; thrid: Id } | { kind: 'primary' };
+/** One report of the background sync. */
+export interface SyncEvent {
+  at: number;
+  problem: SyncProblem | null;
+  warning: string | null;
+  pendingBodies: number;
+}
+
+/** An action or a send that has not reached Gmail. */
+export interface Unfinished {
+  kind: string;
+  /** Failed for good; otherwise it waits or runs. */
+  failed: boolean;
+  createdAt: number;
+  attempts: number;
+  /** Text from a server: never render it as HTML. */
+  error: string | null;
+}
+
+export type Permission = 'unavailable' | 'not_asked' | 'denied' | 'allowed' | 'unknown';
+
+export interface Diagnostics {
+  health: Health;
+  /** Newest first. */
+  history: SyncEvent[];
+  actions: Unfinished[];
+  notifications: Permission;
+  version: string;
+}
+
+/** Where a clicked notification or the tray menu leads. */
+export type Target = { kind: 'thread'; thrid: Id } | { kind: 'primary' } | { kind: 'diagnostics' };
 
 export type EventName =
   | 'threads-changed'
@@ -228,8 +261,13 @@ export const api = {
   addressSuggestions: (prefix: string) => invoke<string[]>('address_suggestions', { prefix }),
   /** Tells the shell which thread is shown: its new mail needs no notification. */
   threadOpen: (thrid: Id | null) => invoke<void>('thread_open', { thrid }),
-  /** What the last clicked notification opens; `null` if none waits. */
+  /** What the last click on a notification or in the tray opens; `null` if none waits. */
   takeTarget: () => invoke<Target | null>('take_target'),
+  diagnostics: () => invoke<Diagnostics>('diagnostics'),
+  /** Rejects when no sync runs in this process. */
+  syncNow: () => invoke<void>('sync_now'),
+  showLogFile: () => invoke<void>('show_log_file'),
+  openNotificationSettings: () => invoke<void>('open_notification_settings'),
   /** Files dropped on the window, as paths (the bytes stay on disk). */
   onFileDrop: async (cb: (paths: string[]) => void): Promise<UnlistenFn> => {
     const { getCurrentWebview } = await import('@tauri-apps/api/webview');

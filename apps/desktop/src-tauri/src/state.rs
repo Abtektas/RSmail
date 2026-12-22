@@ -4,21 +4,32 @@ use crate::dto;
 use crate::events::{Outgoing, forward};
 use crate::notify::{self, Target};
 use rsmail_core::CoreError;
-use rsmail_core::events::SyncProblem;
+use rsmail_core::events::{SyncHealth, SyncProblem};
 use rsmail_core::gmail::{GmailSession, Idle, ImapOps};
 use rsmail_core::service::MailService;
 use rsmail_core::sync::scheduler::SchedulerHandle;
 use serde_json::json;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 
 /// How often a busy sync lock is tried again.
 const SYNC_RETRY: Duration = Duration::from_secs(60);
 
+/// How many sync events the Diagnostics screen can show.
+const HISTORY: usize = 100;
+
 pub type Service = MailService<GmailSession>;
+
+/// One `SyncStatus`, and when it came (Unix seconds).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncEvent {
+    pub at: i64,
+    pub health: SyncHealth,
+}
 
 #[derive(Default)]
 pub struct AppState {
@@ -29,6 +40,9 @@ pub struct AppState {
     /// Why sync fails now, from the last `SyncStatus`. With no sign-in sync
     /// fails once, before the window listens, so `health` reports it too.
     problem: Mutex<Option<SyncProblem>>,
+    /// The last [`HISTORY`] sync events, newest first. In memory only: the
+    /// texts of errors do not go to the disk with it.
+    history: Mutex<VecDeque<SyncEvent>>,
     /// The files of the last drop on the window.
     dropped: Mutex<Vec<PathBuf>>,
     /// The thread the window shows, focused or not.
@@ -51,6 +65,11 @@ impl AppState {
         self.problem.lock().unwrap().clone()
     }
 
+    /// The last sync events, newest first.
+    pub fn sync_history(&self) -> Vec<SyncEvent> {
+        self.history.lock().unwrap().iter().cloned().collect()
+    }
+
     pub fn open_thread(&self) -> Option<u64> {
         *self.open_thread.lock().unwrap()
     }
@@ -68,16 +87,35 @@ impl AppState {
     }
 
     /// Syncs now, over new connections: the old ones do not survive a sleep.
-    pub fn wake(&self) {
-        if let Some(sync) = &*self.sync.lock().unwrap() {
+    /// `false`: no sync runs in this process.
+    pub fn wake(&self) -> bool {
+        let sync = self.sync.lock().unwrap();
+        if let Some(sync) = &*sync {
             sync.wake_now();
         }
+        sync.is_some()
+    }
+
+    /// Sync could not start, so no event will say why.
+    fn not_started(&self, e: &CoreError) {
+        tracing::error!(class = e.class(), "sync did not start");
+        *self.problem.lock().unwrap() = Some(SyncProblem::of(e));
+        self.busy.store(false, Ordering::Relaxed);
     }
 
     /// Keeps what a window that starts to listen later must still learn.
     fn remember(&self, o: &Outgoing) {
         if let Outgoing::SyncStatus(h) = o {
             *self.problem.lock().unwrap() = h.problem.clone();
+            let at = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64);
+            let mut history = self.history.lock().unwrap();
+            history.truncate(HISTORY - 1);
+            history.push_front(SyncEvent {
+                at,
+                health: h.clone(),
+            });
         }
     }
 
@@ -117,18 +155,18 @@ impl AppState {
                 let _ = app.emit("sync-busy", json!({ "busy": true }));
                 let (app, svc) = (app.clone(), svc.clone());
                 tauri::async_runtime::spawn(async move {
+                    let st = app.state::<AppState>();
                     match acquire_sync(&svc, SYNC_RETRY).await {
                         Ok(h) => {
-                            let st = app.state::<AppState>();
                             *st.sync.lock().unwrap() = Some(h);
                             st.busy.store(false, Ordering::Relaxed);
-                            let _ = app.emit("sync-busy", json!({ "busy": false }));
                         }
-                        Err(e) => tracing::error!(class = e.class(), "sync did not start"),
+                        Err(e) => st.not_started(&e),
                     }
+                    let _ = app.emit("sync-busy", json!({ "busy": false }));
                 });
             }
-            Err(e) => tracing::error!(class = e.class(), "sync did not start"),
+            Err(e) => self.not_started(&e),
         }
         *self.svc.write().unwrap() = Some(svc);
         notify::ask(app);
@@ -215,6 +253,45 @@ mod tests {
         let _sync = svc.start_sync().unwrap();
         wait.recv().await.unwrap();
         assert_eq!(state.sync_problem(), Some(SyncProblem::SignedOut));
+    }
+
+    #[test]
+    fn history_keeps_the_last_100_sync_events_newest_first() {
+        let state = AppState::default();
+        for pending_bodies in 0..150 {
+            state.remember(&Outgoing::SyncStatus(SyncHealth {
+                last_success_at: None,
+                connected: true,
+                warning: None,
+                pending_bodies,
+                pending_ops: 0,
+                failed_ops: 0,
+                problem: None,
+            }));
+            state.remember(&Outgoing::OutboxChanged);
+        }
+        let kept: Vec<u32> = state
+            .sync_history()
+            .iter()
+            .map(|e| e.health.pending_bodies)
+            .collect();
+        assert_eq!(kept, (50..150).rev().collect::<Vec<_>>());
+        assert!(state.sync_history()[0].at > 0);
+    }
+
+    #[test]
+    fn a_sync_that_did_not_start_says_why() {
+        let state = AppState::default();
+        state.busy.store(true, Ordering::Relaxed);
+        state.not_started(&CoreError::Imap("disk".into()));
+        assert!(!state.sync_busy());
+        let why = SyncProblem::Failed("imap error: disk".into());
+        assert_eq!(state.sync_problem(), Some(why));
+    }
+
+    #[test]
+    fn waking_without_a_sync_says_so() {
+        assert!(!AppState::default().wake());
     }
 
     #[test]

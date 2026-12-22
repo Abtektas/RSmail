@@ -286,3 +286,43 @@ async fn cancel_is_scoped_to_the_account() {
     assert!(!e.f.store.cancel_send(other, id).unwrap());
     assert_eq!(run(&mut e, 110).await, 1, "still queued");
 }
+
+#[tokio::test]
+async fn a_failed_send_is_unfinished_until_its_draft_goes_out_again() {
+    let mut e = env();
+    let (draft, id, _) = queue(&mut e, 110);
+    let acct = e.f.acct;
+    let sends = |e: &Env| -> Vec<_> {
+        let rows = e.f.store.unfinished(acct).unwrap();
+        assert!(rows.iter().all(|r| r.kind == "send"));
+        rows.into_iter()
+            .map(|r| (r.failed, r.attempts, r.error))
+            .collect()
+    };
+    assert_eq!(sends(&e), [(false, 0, None)]);
+    e.f.store.fail_send(id, "550 no").unwrap();
+    let failed = (true, 1, Some("550 no".to_owned()));
+    assert_eq!(sends(&e), std::slice::from_ref(&failed));
+
+    let d = e.f.store.get_draft(acct, draft).unwrap().unwrap();
+    let built = build(&d, FROM, &e.blobs, 0).unwrap();
+    let blob = e.blobs.put(&built.raw).unwrap();
+    let again = |e: &mut Env| {
+        e.f.store
+            .enqueue_send(acct, draft, 1, &built, &blob, 110)
+            .unwrap()
+    };
+    let undone = again(&mut e);
+    assert_eq!(sends(&e), [(false, 0, None)], "only the new try");
+    assert!(e.f.store.cancel_send(acct, undone).unwrap());
+    assert_eq!(sends(&e), std::slice::from_ref(&failed), "undone");
+    again(&mut e);
+    assert_eq!(run(&mut e, 110).await, 1);
+    assert!(sends(&e).is_empty(), "sent");
+
+    let (draft, id, _) = queue(&mut e, 110);
+    e.f.store.fail_send(id, "550 no").unwrap();
+    assert_eq!(sends(&e), [failed]);
+    e.f.store.delete_draft(acct, draft, 1).unwrap();
+    assert!(sends(&e).is_empty(), "discarded");
+}

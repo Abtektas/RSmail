@@ -1,13 +1,16 @@
 //! What the window receives. Gmail ids exceed 2^53, so every id is a
 //! decimal string here.
 
+use crate::platform::notifications::Permission;
+use crate::state::SyncEvent;
 use rsmail_core::blobs::BlobHash;
 use rsmail_core::compose::{AttachmentRef, Draft, DraftId, DraftKind, DraftSync};
 use rsmail_core::events::{SyncHealth, SyncProblem};
 use rsmail_core::search::{SearchHit, Segment};
 use rsmail_core::service::ThreadDetail;
 use rsmail_core::store::{
-    Action, Category, Flags, MessageSummary, Scope, Sender, ThreadCursor, ThreadSummary, View,
+    Action, Category, Flags, MessageSummary, Scope, Sender, ThreadCursor, ThreadSummary,
+    Unfinished, View,
 };
 use serde::{Deserialize, Serialize};
 
@@ -120,7 +123,7 @@ pub struct Health {
 pub enum Problem {
     SignedOut,
     Keychain(String),
-    Failed,
+    Failed(String),
 }
 
 impl From<SyncProblem> for Problem {
@@ -128,7 +131,7 @@ impl From<SyncProblem> for Problem {
         match p {
             SyncProblem::SignedOut => Problem::SignedOut,
             SyncProblem::Keychain(reason) => Problem::Keychain(reason),
-            SyncProblem::Failed => Problem::Failed,
+            SyncProblem::Failed(reason) => Problem::Failed(reason),
         }
     }
 }
@@ -148,12 +151,90 @@ impl From<SyncHealth> for Health {
     }
 }
 
-/// Where a clicked notification leads.
+/// What the Diagnostics screen shows. Error texts come from servers: the
+/// window shows them as plain text, and they never go to the log.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Diagnostics {
+    pub health: Health,
+    /// Newest first.
+    pub history: Vec<SyncEventDto>,
+    pub actions: Vec<UnfinishedDto>,
+    pub notifications: PermissionName,
+    pub version: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncEventDto {
+    pub at: i64,
+    pub problem: Option<Problem>,
+    pub warning: Option<String>,
+    pub pending_bodies: u32,
+}
+
+impl From<SyncEvent> for SyncEventDto {
+    fn from(e: SyncEvent) -> Self {
+        SyncEventDto {
+            at: e.at,
+            problem: e.health.problem.map(Into::into),
+            warning: e.health.warning,
+            pending_bodies: e.health.pending_bodies,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnfinishedDto {
+    pub kind: String,
+    pub failed: bool,
+    pub created_at: i64,
+    pub attempts: u32,
+    pub error: Option<String>,
+}
+
+impl From<Unfinished> for UnfinishedDto {
+    fn from(a: Unfinished) -> Self {
+        UnfinishedDto {
+            kind: a.kind,
+            failed: a.failed,
+            created_at: a.created_at,
+            attempts: a.attempts,
+            error: a.error,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionName {
+    Unavailable,
+    NotAsked,
+    Denied,
+    Allowed,
+    Unknown,
+}
+
+impl From<Permission> for PermissionName {
+    fn from(p: Permission) -> Self {
+        match p {
+            Permission::Unavailable => Self::Unavailable,
+            Permission::NotAsked => Self::NotAsked,
+            Permission::Denied => Self::Denied,
+            Permission::Allowed => Self::Allowed,
+            Permission::Unknown => Self::Unknown,
+        }
+    }
+}
+
+/// Where a clicked notification or the tray menu leads.
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Target {
     Thread { thrid: String },
     Primary,
+    Diagnostics,
 }
 
 pub fn ids(v: &[u64]) -> Vec<String> {
@@ -470,6 +551,10 @@ mod tests {
         assert_eq!(
             json(super::SyncProblem::Keychain("locked".into())),
             serde_json::json!({ "kind": "keychain", "detail": "locked" })
+        );
+        assert_eq!(
+            json(super::SyncProblem::Failed("no route".into())),
+            serde_json::json!({ "kind": "failed", "detail": "no route" })
         );
     }
 
