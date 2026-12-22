@@ -1,6 +1,7 @@
 // Prevents an extra console window on Windows in release; harmless on macOS.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod autostart;
 mod commands;
 mod dto;
 mod events;
@@ -20,7 +21,22 @@ pub static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLoc
 
 fn main() {
     STARTED.get_or_init(std::time::Instant::now);
+    let mut context = tauri::generate_context!();
+    // A login start shows no window. Set before the window is made, so it
+    // never flashes; a normal start keeps the configured visible window.
+    if autostart::starts_hidden(std::env::args_os()) {
+        for window in &mut context.config_mut().app.windows {
+            window.visible = false;
+        }
+    }
     let app = tauri::Builder::default()
+        // Must be the first plugin: a second start exits here, before it
+        // opens the mail database.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if !autostart::starts_hidden(args) {
+                tray::show_window(app);
+            }
+        }))
         .plugin(
             // No JS opener: links open only through `commands::open_link`,
             // after the user confirms them.
@@ -29,6 +45,11 @@ fn main() {
                 .build(),
         )
         .plugin(tauri_plugin_dialog::init())
+        // Used from Rust only; the frontend has no capability for it.
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec![autostart::HIDDEN]),
+        ))
         .manage(AppState::default())
         .register_asynchronous_uri_scheme_protocol("mail", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
@@ -113,7 +134,7 @@ fn main() {
             commands::thread_open,
             commands::take_target,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while running RSmail");
     // Before the app launches: `setup` runs too late for the first click.
     notify::setup(app.handle());

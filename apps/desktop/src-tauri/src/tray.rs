@@ -3,6 +3,7 @@
 //! Counts and the warning look follow the events the window gets, so they
 //! work while the window is hidden.
 
+use crate::autostart;
 use crate::notify;
 use crate::platform::macos::on_fullscreen_exit;
 use crate::settings::{self, SettingsFile};
@@ -187,6 +188,16 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         now.show_sender_and_subject,
         None::<&str>,
     )?;
+    autostart::register_again(app);
+    // Outside a bundle it shows the state but cannot change it.
+    let login = CheckMenuItem::with_id(
+        app,
+        "login",
+        "Open at login",
+        autostart::running_from_bundle(),
+        autostart::is_on(app),
+        None::<&str>,
+    )?;
     let quit = MenuItem::with_id(app, "quit", "Quit RSmail", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
@@ -195,6 +206,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
             &PredefinedMenuItem::separator(app)?,
             &notifications,
             &sender,
+            &login,
             &PredefinedMenuItem::separator(app)?,
             &quit,
         ],
@@ -207,6 +219,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
             let saved = match event.id().as_ref() {
                 "open" => return show_window(app),
                 "quit" => return app.exit(0),
+                "login" => return autostart::clicked(app, &login),
                 "notifications" => notifications.is_checked().map(|on| {
                     let saved = app.state::<SettingsFile>().update(|s| s.notifications = on);
                     notify::ask(app);
