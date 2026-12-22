@@ -3,6 +3,7 @@
 //! Counts and the warning look follow the events the window gets, so they
 //! work while the window is hidden.
 
+use crate::platform::macos::on_fullscreen_exit;
 use crate::settings::{self, SettingsFile};
 use crate::state::AppState;
 use rsmail_core::service::default_data_dir;
@@ -31,13 +32,23 @@ pub fn hide_window(window: &Window) {
     }
 }
 
-/// Call when the window was resized or moved: the end of fullscreen has no
-/// event of its own, but both of these follow it.
-pub fn finish_hiding(window: &Window) {
-    if HIDE_AFTER_FULLSCREEN.load(Ordering::Relaxed) && !window.is_fullscreen().unwrap_or(true) {
-        HIDE_AFTER_FULLSCREEN.store(false, Ordering::Relaxed);
-        let _ = window.hide();
-    }
+/// Ends what [`hide_window`] began. Tauri's `is_fullscreen` is no help: it is
+/// false as soon as leaving is asked for, and a window hidden before the
+/// animation has ended comes back. Call once, on the main thread.
+pub fn hide_after_fullscreen(app: &AppHandle) {
+    let app = app.clone();
+    on_fullscreen_exit(move || {
+        if !HIDE_AFTER_FULLSCREEN.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        // Not from here: the window still handles the end of fullscreen.
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.hide();
+            }
+        });
+    });
 }
 
 /// Shows and focuses the window, also from hidden or minimised.
