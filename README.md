@@ -21,6 +21,8 @@ so reading, searching and moving between messages never waits on the network.
 - Archive, delete, spam, restore, delete forever and read/unread, with undo.
 - Keyboard navigation in lists (`j`/`k`, arrows, Enter).
 - `mailctl`, a command-line interface to the core.
+- `rsmail-mcp`, a read-only MCP server, so Claude can search and read the
+  synced mail.
 
 ## Design
 
@@ -62,6 +64,40 @@ cargo run -p mailctl -- health
 The refresh token is kept in the macOS Keychain (service `mailclient`).
 Mail data lives in `~/Library/Application Support/mailclient/`. Neither is
 ever part of this repository.
+
+## MCP server
+
+`rsmail-mcp` gives an MCP client three read-only tools: `search_mail`,
+`read_thread` and `list_attachments`. It opens the database the app has synced,
+read-only, and never writes, sends or uses the network. Tools, limits and the
+threat model are in [docs/f5-mcp.md](docs/f5-mcp.md).
+
+Mail you let a model read is sent to that model's provider, and a mail can try
+to steer the model. Keep any tool that can send data out behind confirmation.
+
+1. Sign in and sync with the app (or `mailctl`).
+2. Build the server:
+
+   ```sh
+   cargo build --release -p rsmail-mcp
+   ```
+
+3. Register it with your client. For Claude Code, from the repository root:
+
+   ```sh
+   claude mcp add rsmail -- "$PWD/target/release/rsmail-mcp"
+   ```
+
+   For Claude Desktop, add this to `claude_desktop_config.json` with the full
+   path to the binary, then restart the app:
+
+   ```json
+   { "mcpServers": { "rsmail": { "command": "/path/to/target/release/rsmail-mcp" } } }
+   ```
+
+Set `MAILCLIENT_DATA_DIR` if the data is not in
+`~/Library/Application Support/mailclient`. After updating RSmail, rebuild the
+server: it refuses a database with another schema version.
 
 ## License
 
