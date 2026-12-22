@@ -10,7 +10,7 @@ use crate::compose::{AttachmentRef, Draft, DraftId};
 use crate::events::{CoreEvent, EventBus, SyncHealth};
 use crate::gmail::{GmailSession, Idle, ImapOps, SpecialUse};
 use crate::lock::SyncLock;
-use crate::mime::{self, Disposition, ParsedMessage, PartInfo};
+use crate::mime::{self, ParsedMessage, PartInfo};
 use crate::ops;
 use crate::outbox;
 use crate::remote::RemoteFetcher;
@@ -595,16 +595,25 @@ where
         Ok(prefill::reply(&orig, &self.email, all, tz_offset_secs))
     }
 
-    /// A forward draft carrying the original attachments, not yet saved.
+    /// A forward draft carrying the original attachments and the images its
+    /// HTML shows by `cid:`, not yet saved.
     /// Fails if the original cannot be downloaded: a forward without its
     /// attachments must not be offered.
     pub async fn new_forward(&self, gm_msgid: u64, tz_offset_secs: i32) -> Result<Draft> {
-        let (orig, raw) = self.original(gm_msgid).await?;
+        let (mut orig, raw) = self.original(gm_msgid).await?;
+        let parsed = mime::parse(&raw);
+        let (html, cids) = parsed.html.as_deref().map(prefill::clean_with_cids).unzip();
+        orig.html = html;
+        let cids = cids.unwrap_or_default();
         let mut draft = prefill::forward(&orig, tz_offset_secs);
-        for part in mime::parse(&raw).parts {
-            if part.disposition != Disposition::Attachment {
-                continue;
-            }
+        for part in parsed.parts {
+            // What the HTML shows decides, not the declared disposition:
+            // some senders mark `cid:` images as attachments. An inline part
+            // nothing shows goes along as a file, so it is not lost.
+            let content_id = part
+                .content_id
+                .map(|c| c.trim().trim_matches(['<', '>']).to_owned())
+                .filter(|c| cids.contains(c));
             let bytes = mime::part_bytes(&raw, part.idx).ok_or(CoreError::NotFound)?;
             draft.attachments.push(AttachmentRef {
                 blob: self.blobs.put(&bytes)?,
@@ -613,6 +622,7 @@ where
                     .unwrap_or_else(|| format!("attachment-{}", part.idx)),
                 mime: part.mime,
                 size: bytes.len() as u64,
+                content_id,
             });
         }
         Ok(draft)
@@ -677,6 +687,7 @@ where
                         .unwrap_or_else(|| "attachment".into()),
                     mime: mime_of(p).into(),
                     size: bytes.len() as u64,
+                    content_id: None,
                 })
             })
             .collect()
@@ -684,11 +695,12 @@ where
 
     /// Builds the message and queues it to go out after the undo window.
     /// A draft that cannot be sent (no recipient, bad address, too large)
-    /// fails here, before anything is queued.
+    /// fails here, before anything is queued, as does one already queued.
     pub fn send(&self, id: DraftId) -> Result<OutboxId> {
         let draft = self.get_draft(id)?.ok_or(CoreError::NotFound)?;
         let now = unix_now();
-        let built = build(&draft, &self.email, &self.blobs, now)?;
+        let from = self.lock().sender_address(self.acct, &self.email)?;
+        let built = build(&draft, &from, &self.blobs, now)?;
         let raw = self.blobs.put(&built.raw)?;
         let out = self
             .lock()
@@ -701,7 +713,7 @@ where
 
     /// Undo send: true if it was stopped in time and the draft is back.
     pub fn cancel_send(&self, id: OutboxId) -> Result<bool> {
-        let stopped = self.lock().cancel_send(id)?;
+        let stopped = self.lock().cancel_send(self.acct, id)?;
         if stopped {
             self.bus.emit(CoreEvent::OutboxChanged);
         }

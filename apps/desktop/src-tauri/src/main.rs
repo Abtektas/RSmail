@@ -10,7 +10,7 @@ mod state;
 
 use rsmail_core::service::{MailService, default_data_dir};
 use state::AppState;
-use tauri::Manager;
+use tauri::{DragDropEvent, Manager, WindowEvent};
 
 /// Process start, for the `RSMAIL_TIMING` cold-start log.
 pub static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -42,6 +42,12 @@ fn main() {
                 };
                 responder.respond(response);
             });
+        })
+        .on_window_event(|window, event| {
+            // Runs before the window can ask to attach the files.
+            if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
+                window.state::<AppState>().set_dropped(paths.clone());
+            }
         })
         .setup(|app| {
             // Signed in before: open the mailbox and sync. Otherwise the

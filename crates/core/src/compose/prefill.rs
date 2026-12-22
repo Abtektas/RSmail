@@ -1,6 +1,8 @@
 //! Drafts started from an existing message: reply, reply all, forward.
 
 use super::{Draft, DraftKind};
+use std::borrow::Cow;
+use std::sync::{Arc, Mutex};
 
 /// Starts the quoted part of a reply or forward, so a reopened draft can
 /// keep the quote out of the editor. An HTML comment: invisible in mail.
@@ -151,6 +153,51 @@ pub fn on_line(orig: &Original, tz_offset_secs: i32) -> String {
         when(orig.date, tz_offset_secs),
         orig.from
     )
+}
+
+/// `html` sanitized for a forward, keeping `cid:` images, and the
+/// Content-IDs it shows. The caller must attach the parts they name.
+pub fn clean_with_cids(html: &str) -> (String, Vec<String>) {
+    let cids = Arc::new(Mutex::new(Vec::new()));
+    let found = cids.clone();
+    let mut builder = ammonia::Builder::default();
+    builder
+        .add_url_schemes(["cid"])
+        .attribute_filter(move |el, attr, val| {
+            if el == "img"
+                && attr == "src"
+                && let Some((scheme, cid)) = val.trim().split_once(':')
+                && scheme.eq_ignore_ascii_case("cid")
+            {
+                found.lock().unwrap().push(percent_decode(cid.trim()));
+            }
+            Some(Cow::Borrowed(val))
+        });
+    let clean = builder.clean(html).to_string();
+    let cids = std::mem::take(&mut *cids.lock().unwrap());
+    (clean, cids)
+}
+
+/// A `cid:` URL escapes what a Content-ID may hold (RFC 2392). Text that is
+/// not a valid escape stays as it is.
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |j: usize| b.get(j).and_then(|c| char::from(*c).to_digit(16));
+        match (b[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(hi), Some(lo)) => {
+                out.push((hi * 16 + lo) as u8);
+                i += 3;
+            }
+            (c, _, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn body_html(orig: &Original) -> String {

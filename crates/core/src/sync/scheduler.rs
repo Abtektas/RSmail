@@ -38,6 +38,13 @@ pub const LAST_SYNC_KEY: &str = "last_sync_ok";
 const FAILED_OP_KEEP_SECS: i64 = 30 * 24 * 3600;
 const BACKOFF_MIN: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(300);
+/// Extra passes after a send. A mail to oneself can show up in All Mail
+/// before Gmail adds `\Inbox`, and IDLE need not report the label.
+const AFTER_SEND: [Duration; 3] = [
+    Duration::from_secs(3),
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+];
 /// "Until woken": long enough to never fire.
 const FOREVER: Duration = Duration::from_secs(100 * 365 * 24 * 3600);
 
@@ -158,6 +165,7 @@ impl Scheduler {
             warned: false,
             next_deep: now,
             deep: None,
+            after_send: AFTER_SEND.len(),
         };
         // A queued action wakes the worker and cuts a body slice short,
         // like an IDLE change does.
@@ -238,6 +246,8 @@ struct Worker<C> {
     next_deep: Instant,
     /// Where an unfinished deep reconcile goes on.
     deep: Option<ReconcileCursor>,
+    /// Next entry of [`AFTER_SEND`]; past its end when no send was recent.
+    after_send: usize,
     budget: ByteBudget,
 }
 
@@ -281,7 +291,12 @@ where
                         let pause = if more_bodies {
                             Duration::ZERO
                         } else {
-                            self.cfg.shallow_every.min(self.until_next_send())
+                            let recheck = AFTER_SEND.get(self.after_send).copied();
+                            self.after_send += usize::from(recheck.is_some());
+                            self.cfg
+                                .shallow_every
+                                .min(self.until_next_send())
+                                .min(recheck.unwrap_or(FOREVER))
                         };
                         match self.wait(pause, true).await {
                             Woke::Shutdown => return,
@@ -315,7 +330,7 @@ where
         // This pass sees every change made until now.
         self.dirty.store(false, Ordering::SeqCst);
         // Mail whose undo window ended goes before anything else.
-        outbox::send_due(
+        let mails = outbox::send_due(
             conn,
             self.outbound.smtp.as_ref(),
             &mut self.store,
@@ -326,6 +341,9 @@ where
             unix_now(),
         )
         .await?;
+        if mails > 0 {
+            self.after_send = 0;
+        }
         // A send still in its undo window stops the long steps below when
         // the window ends; one queued later sets `dirty` and stops them too.
         let send_at = self.store.next_send_at(self.acct)?;
@@ -369,7 +387,7 @@ where
             }
             return Ok(true);
         }
-        let n = bodies::run_slice(
+        let stored = bodies::run_slice(
             conn,
             &mut self.store,
             &self.blobs,
@@ -379,7 +397,12 @@ where
             &stop,
         )
         .await?;
-        Ok(n >= self.cfg.body_slice || stop())
+        if !stored.is_empty() {
+            // The rows got their snippet and attachment mark.
+            let threads = self.store.thread_ids(self.acct, &stored)?;
+            self.bus.emit(CoreEvent::ThreadsChanged(threads));
+        }
+        Ok(stored.len() >= self.cfg.body_slice as usize || stop())
     }
 
     fn publish(&self, report: &SyncReport) -> Result<()> {
