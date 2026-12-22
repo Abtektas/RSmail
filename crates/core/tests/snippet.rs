@@ -3,9 +3,15 @@
 mod common;
 
 use common::{fixture, meta};
-use rsmail_core::blobs::BlobHash;
+use rsmail_core::CoreError;
+use rsmail_core::blobs::{BlobHash, BlobStore};
+use rsmail_core::events::{CoreEvent, EventBus};
 use rsmail_core::mime;
-use rsmail_core::store::{Flags, View};
+use rsmail_core::repair::rebuild_snippets;
+use rsmail_core::service::MailService;
+use rsmail_core::store::{Flags, Store, View};
+use rsmail_core::testing::FakeImap;
+use std::time::Duration;
 
 /// The snippet shown for a message with this body in a part of this type.
 fn snippet_of(content_type: &str, body: &str) -> String {
@@ -76,7 +82,8 @@ fn entities_are_decoded() {
 }
 
 #[test]
-fn escaped_markup_in_an_html_part_is_removed_too() {
+fn escaped_markup_is_removed_too() {
+    assert_eq!(plain("&lt;strong&gt;Hi&lt;/strong&gt; there"), "Hi there");
     assert_eq!(
         snippet_of("text/html", "<p>&lt;strong&gt;Hi&lt;/strong&gt; there</p>"),
         "Hi there"
@@ -90,4 +97,91 @@ fn a_tag_across_the_limit_leaves_no_piece_behind() {
         "x".repeat(195)
     );
     assert_eq!(plain(&body), format!("{}link ", "x".repeat(195)));
+}
+
+const TAGGED: &[u8] =
+    b"Subject: s\r\n\r\n<html><body><p>Hello <strong>there</strong></p></body></html>\r\n";
+
+/// Stores `TAGGED` as the body of message 1, then puts back the snippet an
+/// older build would have kept for it.
+fn store_old_snippet(store: &mut Store, db: &std::path::Path, blobs: &BlobStore) {
+    let hash = blobs.put(TAGGED).unwrap();
+    let size = TAGGED.len() as u64;
+    store
+        .store_body(1, 1, &hash, size, &mime::parse(TAGGED))
+        .unwrap();
+    rusqlite::Connection::open(db)
+        .unwrap()
+        .execute("UPDATE messages SET snippet = '<html><body><p>Hel'", [])
+        .unwrap();
+}
+
+fn snippet_in(store: &Store) -> String {
+    let threads = store.list_threads(1, View::All, None, 10).unwrap();
+    threads[0].snippet.clone().unwrap()
+}
+
+#[test]
+fn old_snippets_are_rebuilt_from_the_raw_message_once() {
+    let mut f = fixture();
+    let m = meta(1, 1, 100, Flags::empty(), &["\\Inbox"]);
+    f.store.upsert_messages(f.acct, f.all_mail, &[m]).unwrap();
+    let db = f.dir.path().join("mail.db");
+    let blobs = BlobStore::new(f.dir.path().join("blobs"));
+    store_old_snippet(&mut f.store, &db, &blobs);
+    let bus = EventBus::new();
+    let mut events = bus.subscribe();
+
+    rebuild_snippets(&mut f.store, &blobs, &bus).unwrap();
+    assert_eq!(snippet_in(&f.store), "Hello there");
+    assert!(matches!(events.try_recv(), Ok(CoreEvent::ThreadsChanged(ids)) if ids == [1]));
+
+    store_old_snippet(&mut f.store, &db, &blobs);
+    rebuild_snippets(&mut f.store, &blobs, &bus).unwrap();
+    assert_eq!(snippet_in(&f.store), "<html><body><p>Hel");
+}
+
+#[test]
+fn a_missing_blob_keeps_the_old_snippet() {
+    let mut f = fixture();
+    let m = meta(1, 1, 100, Flags::empty(), &["\\Inbox"]);
+    f.store.upsert_messages(f.acct, f.all_mail, &[m]).unwrap();
+    let db = f.dir.path().join("mail.db");
+    store_old_snippet(
+        &mut f.store,
+        &db,
+        &BlobStore::new(f.dir.path().join("blobs")),
+    );
+
+    let elsewhere = BlobStore::new(f.dir.path().join("empty"));
+    rebuild_snippets(&mut f.store, &elsewhere, &EventBus::new()).unwrap();
+    assert_eq!(snippet_in(&f.store), "<html><body><p>Hel");
+}
+
+#[tokio::test]
+async fn starting_the_sync_repairs_old_snippets() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fake = FakeImap::new();
+    fake.add(meta(1, 1, 1, Flags::empty(), &["\\Inbox"]));
+    fake.set_raw(1, TAGGED.to_vec());
+    let shared = fake.clone();
+    let svc = MailService::with_connector(dir.path(), "user@example.com", move || {
+        let c = shared.clone();
+        async move { Ok::<_, CoreError>(c) }
+    })
+    .unwrap();
+    svc.sync_once().await.unwrap();
+    let db = dir.path().join("mail.db");
+    let mut store = Store::open(&db).unwrap();
+    store_old_snippet(&mut store, &db, &BlobStore::new(dir.path().join("blobs")));
+
+    let handle = svc.start_sync().unwrap();
+    for _ in 0..200 {
+        if snippet_in(&store) == "Hello there" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(snippet_in(&store), "Hello there");
+    handle.shutdown().await;
 }

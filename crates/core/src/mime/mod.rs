@@ -265,6 +265,12 @@ const HTML_TAGS: &[&str] = &[
 /// removed and entities are decoded. Angle brackets that do not form an HTML
 /// tag (addresses, URLs, `a < b`) stay.
 pub(crate) fn readable_text(text: &str) -> String {
+    // Twice: markup that arrived escaped is tags only after its entities
+    // were decoded.
+    strip_markup(&strip_markup(text))
+}
+
+fn strip_markup(text: &str) -> String {
     let mut pieces = text.split('<');
     let mut escaped = String::with_capacity(text.len());
     escaped.push_str(pieces.next().unwrap_or_default());

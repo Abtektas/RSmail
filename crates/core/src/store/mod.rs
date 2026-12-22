@@ -531,6 +531,49 @@ impl Store {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// Stored snippets that may hold markup or entities, as `(id, raw_blob)`,
+    /// for ids above `after_id`.
+    pub(crate) fn markup_snippet_blobs(
+        &self,
+        after_id: i64,
+        limit: u32,
+    ) -> Result<Vec<(i64, BlobHash)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, raw_blob FROM messages
+             WHERE id > ?1 AND raw_blob IS NOT NULL
+               AND (snippet LIKE '%<%' OR snippet LIKE '%&%;%')
+             ORDER BY id LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![after_id, limit], |r| {
+            Ok((r.get(0)?, BlobHash(r.get(1)?)))
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Replaces the snippets given as `(id, raw_blob, snippet)`, unless a
+    /// message got another body meanwhile. Returns the `gm_thrid`s of the
+    /// rows changed.
+    pub(crate) fn replace_snippets(
+        &mut self,
+        rows: &[(i64, BlobHash, String)],
+    ) -> Result<Vec<u64>> {
+        let tx = write_tx(&mut self.conn)?;
+        let mut touched = BTreeSet::new();
+        for (id, raw, new) in rows {
+            let thrid: Option<i64> = tx
+                .prepare_cached(
+                    "UPDATE messages SET snippet = ?3
+                     WHERE id = ?1 AND raw_blob = ?2 AND snippet IS NOT ?3
+                     RETURNING gm_thrid",
+                )?
+                .query_row(params![id, raw.0, new], |r| r.get(0))
+                .optional()?;
+            touched.extend(thrid.map(|t| t as u64));
+        }
+        tx.commit()?;
+        Ok(touched.into_iter().collect())
+    }
+
     /// The highest UIDs of `folder` under `below` whose sender was never
     /// read from the headers, as a range at most `window` wide.
     pub fn unchecked_sender_uids(
@@ -1367,7 +1410,7 @@ fn set_labels(tx: &Transaction, acct: AccountId, message_id: i64, labels: &[Stri
 }
 
 /// The first ~200 characters of the readable body, whitespace collapsed.
-fn snippet(text: &str) -> String {
+pub(crate) fn snippet(text: &str) -> String {
     // Mailers pad their preview line with words that show nothing.
     let invisible = |c| {
         matches!(

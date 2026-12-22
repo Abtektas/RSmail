@@ -16,6 +16,7 @@ use crate::ops;
 use crate::outbox;
 use crate::remote::RemoteFetcher;
 use crate::render::{self, RemotePolicy, RenderOpts, Rendered};
+use crate::repair;
 use crate::search::{SearchHit, parse_query};
 use crate::smtp::{GmailSmtp, NoSmtp, SmtpSender};
 use crate::store::{
@@ -230,6 +231,13 @@ where
         let lock = SyncLock::acquire(&self.data_dir)?;
         let store = Store::open(&self.db_path())?;
         let connect = self.connect.clone();
+        // Old snippets are repaired beside the sync, so neither waits.
+        let mut repair_store = Store::open(&self.db_path())?;
+        let (blobs, bus) = (self.blobs.clone(), self.bus.clone());
+        std::thread::spawn(move || {
+            // Best effort: after an error the next start tries again.
+            let _ = repair::rebuild_snippets(&mut repair_store, &blobs, &bus);
+        });
         Ok(Scheduler::spawn(
             self.cfg.clone(),
             self.acct,
