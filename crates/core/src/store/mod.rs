@@ -19,6 +19,7 @@ use rusqlite::{
     params_from_iter,
 };
 use std::collections::BTreeSet;
+use std::ops::RangeInclusive;
 use std::path::Path;
 
 bitflags! {
@@ -502,6 +503,84 @@ impl Store {
             .optional()?
             .ok_or(CoreError::NotFound)?;
         Ok(h.map(BlobHash))
+    }
+
+    /// Rows with a raw blob whose sender was never read from the headers,
+    /// as `(id, gm_msgid, raw_blob)`, for ids above `after_id`.
+    pub fn unchecked_sender_blobs(
+        &self,
+        acct: AccountId,
+        after_id: i64,
+        limit: u32,
+    ) -> Result<Vec<(i64, u64, BlobHash)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, gm_msgid, raw_blob FROM messages
+             WHERE account_id = ?1 AND id > ?2 AND raw_blob IS NOT NULL
+               AND sender_checked = 0 AND from_email IS NULL
+             ORDER BY id LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![acct, after_id, limit], |r| {
+            Ok((r.get(0)?, r.get::<_, i64>(1)? as u64, BlobHash(r.get(2)?)))
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// The highest UIDs of `folder` under `below` whose sender was never
+    /// read from the headers, as a range at most `window` wide.
+    pub fn unchecked_sender_uids(
+        &self,
+        folder: FolderId,
+        below: u32,
+        window: u32,
+    ) -> Result<Option<RangeInclusive<u32>>> {
+        const UNCHECKED: &str = "FROM messages
+             WHERE folder_id = ?1 AND sender_checked = 0 AND from_email IS NULL";
+        let hi: Option<u32> = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT max(uid) {UNCHECKED} AND uid > 0 AND uid < ?2"
+            ))?
+            .query_row(params![folder, below], |r| r.get(0))?;
+        let Some(hi) = hi else {
+            return Ok(None);
+        };
+        let lo: u32 = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT min(uid) {UNCHECKED} AND uid BETWEEN ?2 AND ?3"
+            ))?
+            .query_row(
+                params![folder, hi.saturating_sub(window - 1).max(1), hi],
+                |r| r.get(0),
+            )?;
+        Ok(Some(lo..=hi))
+    }
+
+    /// Stores senders read from the headers of messages that have none yet.
+    /// Rows that have an address, and unknown messages, are left alone.
+    /// Returns the `gm_thrid`s of the rows changed.
+    pub fn fill_senders(&mut self, acct: AccountId, senders: &[(u64, Sender)]) -> Result<Vec<u64>> {
+        let tx = write_tx(&mut self.conn)?;
+        let mut touched = BTreeSet::new();
+        for (msgid, sender) in senders {
+            let row: Option<(i64, i64)> = tx
+                .prepare_cached(
+                    "SELECT id, gm_thrid FROM messages
+                     WHERE account_id = ?1 AND gm_msgid = ?2 AND from_email IS NULL",
+                )?
+                .query_row(params![acct, *msgid as i64], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            if let Some((id, thrid)) = row
+                && set_sender(&tx, id, sender)?
+            {
+                touched.insert(thrid);
+            }
+        }
+        for thrid in &touched {
+            threads::refresh(&tx, acct, *thrid)?;
+        }
+        tx.commit()?;
+        Ok(touched.into_iter().map(|t| t as u64).collect())
     }
 
     /// The attachment index of a message.
@@ -1094,6 +1173,25 @@ pub(crate) fn write_tx(conn: &mut Connection) -> Result<Transaction<'_>> {
     Ok(conn.transaction_with_behavior(TransactionBehavior::Immediate)?)
 }
 
+/// Sets the sender of a row without an address. Headers with no `From:`
+/// for a row that has one are an incomplete answer and change nothing.
+/// Returns whether the row changed what it shows. The search index keeps
+/// the text of the first sync.
+fn set_sender(tx: &Transaction, id: i64, s: &Sender) -> Result<bool> {
+    let old: String = tx
+        .prepare_cached("SELECT from_addr FROM messages WHERE id = ?1")?
+        .query_row([id], |r| r.get(0))?;
+    if s.raw.is_empty() && !old.is_empty() {
+        return Ok(false);
+    }
+    tx.prepare_cached(
+        "UPDATE messages SET from_addr = ?2, from_name = ?3, from_email = ?4, sender_checked = 1
+         WHERE id = ?1",
+    )?
+    .execute(params![id, s.raw, s.name, s.address])?;
+    Ok(s.address.is_some() || s.raw != old)
+}
+
 /// Returns the row id and, for an existing row, its previous thread id.
 fn upsert_one(
     tx: &Transaction,
@@ -1101,20 +1199,20 @@ fn upsert_one(
     folder: FolderId,
     m: &MessageMeta,
 ) -> Result<(i64, Option<i64>)> {
-    let existing: Option<(i64, i64)> = tx
+    let existing: Option<(i64, i64, bool)> = tx
         .query_row(
-            "SELECT id, gm_thrid FROM messages WHERE account_id = ?1 AND gm_msgid = ?2",
+            "SELECT id, gm_thrid, from_email IS NULL FROM messages
+             WHERE account_id = ?1 AND gm_msgid = ?2",
             params![acct, m.gm_msgid as i64],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    if let Some((id, old_thrid)) = existing {
+    if let Some((id, old_thrid, no_sender)) = existing {
         // Headers are immutable for a given X-GM-MSGID; only the mutable
         // state and the location change.
         tx.execute(
             "UPDATE messages SET gm_thrid = ?2, folder_id = ?3, uid = ?4, flags = ?5,
-                modseq = ?6, bodystructure = coalesce(?7, bodystructure),
-                from_name = coalesce(from_name, ?8), from_email = coalesce(from_email, ?9)
+                modseq = ?6, bodystructure = coalesce(?7, bodystructure)
              WHERE id = ?1",
             params![
                 id,
@@ -1123,18 +1221,25 @@ fn upsert_one(
                 m.uid,
                 m.flags.bits(),
                 m.modseq as i64,
-                m.bodystructure,
-                m.from_name,
-                m.from_email
+                m.bodystructure
             ],
         )?;
+        if no_sender {
+            let sender = Sender {
+                name: m.from_name.clone(),
+                address: m.from_email.clone(),
+                raw: m.from.clone(),
+            };
+            set_sender(tx, id, &sender)?;
+        }
         return Ok((id, Some(old_thrid)));
     }
     tx.execute(
         "INSERT INTO messages (account_id, gm_msgid, gm_thrid, folder_id, uid, internal_date,
             size, flags, modseq, message_id_hdr, in_reply_to, references_hdr, subject,
-            from_addr, to_json, cc_json, bodystructure, from_name, from_email)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+            from_addr, to_json, cc_json, bodystructure, from_name, from_email,
+            sender_checked)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, 1)",
         params![
             acct,
             m.gm_msgid as i64,

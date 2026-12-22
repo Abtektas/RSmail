@@ -19,6 +19,7 @@ use crate::ops;
 use crate::store::Store;
 use crate::sync::bodies::{self, ByteBudget, DEFAULT_DAILY_BYTES};
 use crate::sync::incremental::{self, ReconcileCursor, SyncReport};
+use crate::sync::senders::{self, SenderCursor};
 use crate::sync::{initial, unix_now};
 use crate::{AccountId, AuthError, CoreError, Result};
 use std::future::Future;
@@ -146,6 +147,7 @@ impl Scheduler {
             warned: false,
             next_deep: now,
             deep: None,
+            senders: Some(SenderCursor::default()),
         };
         // A queued action wakes the worker and cuts a body slice short,
         // like an IDLE change does.
@@ -225,6 +227,8 @@ struct Worker<C> {
     next_deep: Instant,
     /// Where an unfinished deep reconcile goes on.
     deep: Option<ReconcileCursor>,
+    /// Where the sender backfill goes on; `None` when it is done.
+    senders: Option<SenderCursor>,
     budget: ByteBudget,
 }
 
@@ -327,6 +331,8 @@ where
                 return Ok(true);
             }
             self.deep = None;
+            // Messages the backfill had to pass over get another try.
+            self.senders = Some(SenderCursor::default());
             self.next_deep = Instant::now() + self.cfg.deep_every;
         }
         if !initial_done {
@@ -337,6 +343,16 @@ where
                 self.next_deep = Instant::now() + self.cfg.deep_every;
             }
             return Ok(true);
+        }
+        if let Some(cur) = &mut self.senders {
+            let (threads, done) =
+                senders::step(conn, &mut self.store, &self.blobs, self.acct, cur).await?;
+            if done {
+                self.senders = None;
+            }
+            if !threads.is_empty() {
+                self.bus.emit(CoreEvent::ThreadsChanged(threads));
+            }
         }
         let dirty = self.dirty.clone();
         let n = bodies::run_slice(
@@ -349,7 +365,7 @@ where
             || dirty.load(Ordering::SeqCst),
         )
         .await?;
-        Ok(n >= self.cfg.body_slice || self.dirty.load(Ordering::SeqCst))
+        Ok(n >= self.cfg.body_slice || self.senders.is_some() || self.dirty.load(Ordering::SeqCst))
     }
 
     fn publish(&self, report: &SyncReport) -> Result<()> {

@@ -5,9 +5,18 @@ use rusqlite::Connection;
 use std::path::Path;
 
 /// Migration `i` takes the schema from version `i` to `i + 1`.
-const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5];
+const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6];
 
 pub const LATEST: i64 = MIGRATIONS.len() as i64;
+
+/// Whether the sender fields were read from the headers. Existing rows
+/// start unchecked; the sync fills them in (see `sync::senders`). A checked
+/// row without `from_email` has no clear address and is not tried again.
+const V6: &str = r#"
+ALTER TABLE messages ADD COLUMN sender_checked INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX messages_sender_unchecked ON messages(folder_id, uid)
+    WHERE sender_checked = 0 AND from_email IS NULL;
+"#;
 
 /// The sender as separate fields, set only when `From:` clearly names one
 /// address. Older rows stay NULL: `from_addr` cannot be split reliably, so
