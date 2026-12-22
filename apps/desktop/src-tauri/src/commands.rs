@@ -50,6 +50,7 @@ pub async fn sign_in(app: AppHandle, state: State<'_, AppState>) -> CmdResult<St
 pub fn health(state: State<'_, AppState>) -> CmdResult<dto::Health> {
     let mut h: dto::Health = svc(&state)?.health().map_err(err)?.into();
     h.sync_busy = state.sync_busy();
+    h.problem = state.sync_problem().map(Into::into);
     Ok(h)
 }
 

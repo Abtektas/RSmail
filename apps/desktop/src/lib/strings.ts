@@ -11,6 +11,11 @@ export const strings = {
   signInAgain: 'Sign in again',
   syncBusy: 'Another RSmail process is syncing this mailbox.',
   initialSync: 'Downloading your mailbox…',
+  initialSyncFailed: 'Download failed. Trying again…',
+  notSignedIn: 'Not signed in',
+  keychainStatus: 'Keychain error',
+  keychainFailed: (reason: string) =>
+    `RSmail can't read your sign-in from the macOS Keychain (${reason}). It will keep trying.`,
   searchPlaceholder: 'Search or ask',
   loadingBody: 'Downloading this message…',
   bodyFailed: 'Could not download this message.',

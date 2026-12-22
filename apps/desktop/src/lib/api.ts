@@ -12,7 +12,11 @@ export interface Health {
   syncBusy: boolean;
   pendingOps: number;
   failedOps: number;
+  problem: SyncProblem | null;
 }
+
+/** Why the last sync attempt failed; `null` once one succeeds. */
+export type SyncProblem = { kind: 'signed_out' } | { kind: 'keychain'; detail: string } | { kind: 'failed' };
 
 export type View = 'primary' | 'promotions' | 'sent' | 'all' | 'spam' | 'trash';
 
@@ -144,7 +148,6 @@ export type EventName =
   | 'threads-changed'
   | 'new-mail'
   | 'sync-status'
-  | 'auth-required'
   | 'sync-busy'
   | 'op-failed'
   | 'sent'

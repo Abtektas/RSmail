@@ -14,7 +14,6 @@ pub enum Outgoing {
     ThreadsChanged(Vec<u64>),
     NewMail(Vec<u64>),
     SyncStatus(SyncHealth),
-    AuthRequired,
     OpFailed {
         thrid: u64,
         kind: String,
@@ -64,7 +63,8 @@ pub async fn forward(mut rx: broadcast::Receiver<CoreEvent>, mut emit: impl FnMu
             }
             Ok(CoreEvent::NewMail(ids)) => emit(Outgoing::NewMail(ids)),
             Ok(CoreEvent::SyncStatus(h)) => emit(Outgoing::SyncStatus(h)),
-            Ok(CoreEvent::AuthRequired) => emit(Outgoing::AuthRequired),
+            // The `SyncStatus` sent with it carries `SyncProblem::SignedOut`.
+            Ok(CoreEvent::AuthRequired) => {}
             Ok(CoreEvent::OpFailed {
                 thrid,
                 kind,

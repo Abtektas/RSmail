@@ -13,7 +13,7 @@
 //! until `wake_now`.
 
 use crate::blobs::BlobStore;
-use crate::events::{CoreEvent, EventBus, SyncHealth};
+use crate::events::{CoreEvent, EventBus, SyncHealth, SyncProblem};
 use crate::gmail::{Idle, IdleOutcome, ImapOps, SpecialUse};
 use crate::ops;
 use crate::outbox;
@@ -22,7 +22,7 @@ use crate::store::Store;
 use crate::sync::bodies::{self, ByteBudget, DEFAULT_DAILY_BYTES};
 use crate::sync::incremental::{self, ReconcileCursor, SyncReport};
 use crate::sync::{initial, unix_now};
-use crate::{AccountId, AuthError, CoreError, Result};
+use crate::{AccountId, CoreError, Result};
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -156,6 +156,7 @@ impl Scheduler {
             last_success: None,
             connected: false,
             warned: false,
+            problem: None,
             next_deep: now,
             deep: None,
         };
@@ -205,10 +206,7 @@ enum Woke {
 }
 
 fn needs_sign_in(e: &CoreError) -> bool {
-    matches!(
-        e,
-        CoreError::Auth(AuthError::InvalidGrant | AuthError::Denied(_))
-    )
+    SyncProblem::of(e) == SyncProblem::SignedOut
 }
 
 fn next_backoff(b: &mut Duration) -> Duration {
@@ -235,6 +233,8 @@ struct Worker<C> {
     last_success: Option<(Instant, i64)>,
     connected: bool,
     warned: bool,
+    /// Why the last attempt failed, until a pass succeeds.
+    problem: Option<SyncProblem>,
     next_deep: Instant,
     /// Where an unfinished deep reconcile goes on.
     deep: Option<ReconcileCursor>,
@@ -277,6 +277,7 @@ where
                         // For readers in other processes (`mailctl health`).
                         let _ = self.store.kv_set(LAST_SYNC_KEY, &now.to_string());
                         self.warned = false;
+                        self.problem = None;
                         self.emit_status();
                         let pause = if more_bodies {
                             Duration::ZERO
@@ -398,6 +399,7 @@ where
     /// shut down.
     async fn after_error(&mut self, e: &CoreError, backoff: &mut Duration) -> bool {
         self.connected = false;
+        self.problem = Some(SyncProblem::of(e));
         // No pass reaches the outbox now: say so for mail already due, or
         // it waits unseen (it is in neither Drafts nor Sent).
         for row in self
@@ -478,6 +480,7 @@ where
             pending_bodies: self.store.pending_bodies(self.acct).unwrap_or(0),
             pending_ops,
             failed_ops,
+            problem: self.problem.clone(),
         }));
     }
 }

@@ -1,8 +1,30 @@
 //! Events from the core to the UI.
 
+use crate::{AuthError, CoreError};
 use tokio::sync::broadcast;
 
 const CAPACITY: usize = 256;
+
+/// Why the last sync attempt failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncProblem {
+    /// No valid sign-in; sync waits for a new one.
+    SignedOut,
+    /// The Keychain could not be read; sync tries again.
+    Keychain(String),
+    /// Anything else, such as no network; sync tries again.
+    Failed,
+}
+
+impl SyncProblem {
+    pub(crate) fn of(e: &CoreError) -> Self {
+        match e {
+            CoreError::Auth(AuthError::InvalidGrant | AuthError::Denied(_)) => Self::SignedOut,
+            CoreError::Auth(AuthError::Keychain(reason)) => Self::Keychain(reason.clone()),
+            _ => Self::Failed,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncHealth {
@@ -16,6 +38,9 @@ pub struct SyncHealth {
     pub pending_ops: u32,
     /// Actions Gmail refused; their messages were put back.
     pub failed_ops: u32,
+    /// Set from a failed attempt until the next successful pass. Only the
+    /// running sync knows it: `MailService::health` leaves it empty.
+    pub problem: Option<SyncProblem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
