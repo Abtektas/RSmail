@@ -9,32 +9,58 @@
     counts,
     health,
     onselect,
-  }: { email: string; view: View; counts: Counts | null; health: Health | null; onselect: (v: View) => void } =
-    $props();
+    drafts = false,
+    draftCount = 0,
+    oncompose = () => {},
+    ondrafts = () => {},
+  }: {
+    email: string;
+    view: View;
+    counts: Counts | null;
+    health: Health | null;
+    onselect: (v: View) => void;
+    /** The Drafts list is showing (instead of `view`). */
+    drafts?: boolean;
+    draftCount?: number;
+    oncompose?: () => void;
+    ondrafts?: () => void;
+  } = $props();
 
-  const inInbox = $derived(view === 'primary' || view === 'promotions');
+  const inInbox = $derived(!drafts && (view === 'primary' || view === 'promotions'));
 
   const status = $derived(health ? healthStatus(health, Date.now() / 1000) : '');
 </script>
 
 <nav>
   <div class="acct" title={email}>{email}</div>
+  <button class="compose" onclick={oncompose}>{strings.newMail}</button>
   <button class:cur={inInbox} onclick={() => onselect('primary')}>
     {strings.views.inbox}
     {#if counts?.primary}<small class="tabular">{counts.primary}</small>{/if}
   </button>
-  <button class:cur={view === 'sent'} onclick={() => onselect('sent')}>{strings.views.sent}</button>
-  <button class:cur={view === 'all'} onclick={() => onselect('all')}>{strings.views.all}</button>
+  <button class:cur={drafts} onclick={ondrafts}>
+    {strings.drafts}
+    {#if draftCount}<small class="tabular">{draftCount}</small>{/if}
+  </button>
+  <button class:cur={!drafts && view === 'sent'} onclick={() => onselect('sent')}>{strings.views.sent}</button>
+  <button class:cur={!drafts && view === 'all'} onclick={() => onselect('all')}>{strings.views.all}</button>
   <hr />
-  <button class:cur={view === 'spam'} onclick={() => onselect('spam')}>
+  <button class:cur={!drafts && view === 'spam'} onclick={() => onselect('spam')}>
     {strings.views.spam}
     {#if counts?.spam}<small class="tabular">{counts.spam}</small>{/if}
   </button>
-  <button class:cur={view === 'trash'} onclick={() => onselect('trash')}>{strings.views.trash}</button>
+  <button class:cur={!drafts && view === 'trash'} onclick={() => onselect('trash')}>{strings.views.trash}</button>
   <div class="health" class:warn={!!health?.warning}>{status}</div>
 </nav>
 
 <style>
+  .compose {
+    margin: 0 0 10px;
+    justify-content: center;
+    background: var(--accbg);
+    color: var(--accink);
+    font-weight: 600;
+  }
   nav {
     grid-area: side;
     display: flex;
