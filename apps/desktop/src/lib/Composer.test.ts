@@ -57,7 +57,7 @@ test('send_saves_then_queues', async () => {
   await fireEvent.click(screen.getByRole('button', { name: strings.send }));
   await flush();
   expect(api.saveDraft).toHaveBeenCalled();
-  expect(send).toHaveBeenCalledWith('7');
+  expect(send).toHaveBeenCalledWith('7', 0);
   expect(onSent).toHaveBeenCalledWith('42', '7');
   expect(onClose).toHaveBeenCalled();
 });

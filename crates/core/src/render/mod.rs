@@ -102,7 +102,7 @@ struct Sanitized {
     proxied: Vec<String>,
 }
 
-const GENERIC_ATTRS: [&str; 16] = [
+pub(crate) const GENERIC_ATTRS: [&str; 16] = [
     "id",
     "style",
     "class",
@@ -332,7 +332,7 @@ fn percent_encode(s: &str) -> String {
 
 /// Whether a (sanitised) start tag opens quoted history: Gmail's
 /// `gmail_quote`, Apple's `blockquote type=cite`, Outlook's reply header.
-fn is_quote_start(tag: &str) -> bool {
+pub(crate) fn is_quote_start(tag: &str) -> bool {
     let t = tag.to_ascii_lowercase();
     (t.starts_with("<div") || t.starts_with("<blockquote"))
         && (t.contains("gmail_quote")

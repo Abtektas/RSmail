@@ -18,7 +18,7 @@
     const { quote } = splitQuote(pre.html);
     const own = latest.attachments.filter((a) => !oldPrefill.some((p) => p.blob === a.blob));
     return {
-      draft: { ...pre, id: latest.id, html: typed + quote, attachments: [...own, ...pre.attachments] },
+      draft: { ...pre, id: latest.id, rev: latest.rev, html: typed + quote, attachments: [...own, ...pre.attachments] },
       quote,
     };
   }

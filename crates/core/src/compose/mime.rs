@@ -1,6 +1,6 @@
 //! The outgoing message: a draft turned into raw RFC 5322 bytes.
 
-use super::prefill::addr_key;
+use super::prefill::{addr_key, clean_with_cids};
 use super::{AttachmentRef, Draft, html_to_text};
 use crate::blobs::BlobStore;
 use crate::{CoreError, Result};
@@ -25,6 +25,8 @@ pub enum ComposeError {
     MissingAttachment(String),
     #[error("this mail is already being sent")]
     AlreadyQueued,
+    #[error("this draft was changed in Gmail; check it, then send it")]
+    Changed,
 }
 
 /// A message ready for SMTP.
@@ -36,6 +38,10 @@ pub struct Built {
     /// Every recipient address (To, Cc, Bcc), once each.
     pub envelope: Vec<String>,
 }
+
+/// Largest message Gmail takes by IMAP: its `APPENDLIMIT` capability
+/// (spike S1).
+pub const MAX_APPEND_BYTES: usize = 35_651_584;
 
 /// Builds the raw message for `draft`, sent by `from` (`a@x.com` or
 /// `Name <a@x.com>`) at `now` (unix seconds). Bcc goes only into [`Built::envelope`].
@@ -54,6 +60,48 @@ pub fn build(draft: &Draft, from: &str, blobs: &BlobStore, now: i64) -> Result<B
         return Err(ComposeError::NoRecipients.into());
     }
 
+    let (msg, message_id) = message(draft, from, [&to, &cc], blobs, now)?;
+    let raw = msg.write_to_vec()?;
+    if raw.len() > MAX_SEND_BYTES {
+        return Err(ComposeError::TooLarge { bytes: raw.len() }.into());
+    }
+    Ok(Built {
+        raw,
+        message_id,
+        envelope,
+    })
+}
+
+/// Builds the copy of `draft` for Gmail's Drafts folder. Unlike [`build`] it
+/// needs no recipient, carries Bcc as a header and leaves out entries that
+/// are no address. The Message-ID is new every time: a sent mail is looked
+/// up by it, and a draft must never be taken for that mail.
+pub fn build_draft(draft: &Draft, from: &str, blobs: &BlobStore, now: i64) -> Result<Built> {
+    let valid = |list: &[String]| -> Vec<(String, String)> {
+        list.iter().filter_map(|s| parse_address(s)).collect()
+    };
+    let (to, cc, bcc) = (valid(&draft.to), valid(&draft.cc), valid(&draft.bcc));
+    let (mut msg, message_id) = message(draft, from, [&to, &cc], blobs, now)?;
+    if !bcc.is_empty() {
+        msg = msg.bcc(addresses(&bcc));
+    }
+    Ok(Built {
+        raw: msg.write_to_vec()?,
+        message_id,
+        envelope: Vec::new(),
+    })
+}
+
+/// The message with everything but Bcc, and its Message-ID in angle
+/// brackets.
+fn message<'a>(
+    draft: &'a Draft,
+    from: &str,
+    [to, cc]: [&[(String, String)]; 2],
+    blobs: &BlobStore,
+    now: i64,
+) -> Result<(MessageBuilder<'a>, String)> {
+    let from = draft.from.as_deref().unwrap_or(from);
     let from = parse_address(from).ok_or_else(|| ComposeError::BadAddress(from.to_owned()))?;
     let domain = from.1.rsplit_once('@').map_or("localhost", |(_, d)| d);
     let id = format!("{}@{domain}", random_hex());
@@ -69,10 +117,10 @@ pub fn build(draft: &Draft, from: &str, blobs: &BlobStore, now: i64) -> Result<B
         .date(now)
         .message_id(id.clone());
     if !to.is_empty() {
-        msg = msg.to(addresses(&to));
+        msg = msg.to(addresses(to));
     }
     if !cc.is_empty() {
-        msg = msg.cc(addresses(&cc));
+        msg = msg.cc(addresses(cc));
     }
     if let Some(irt) = &draft.in_reply_to {
         msg = msg.in_reply_to(strip(irt));
@@ -83,19 +131,12 @@ pub fn build(draft: &Draft, from: &str, blobs: &BlobStore, now: i64) -> Result<B
             msg = msg.references(ids);
         }
     }
-    let raw = msg.body(body(draft, text, blobs)?).write_to_vec()?;
-    if raw.len() > MAX_SEND_BYTES {
-        return Err(ComposeError::TooLarge { bytes: raw.len() }.into());
-    }
-    Ok(Built {
-        raw,
-        message_id: format!("<{id}>"),
-        envelope,
-    })
+    Ok((msg.body(body(draft, text, blobs)?), format!("<{id}>")))
 }
 
 /// `mixed(related(alternative(text, html), cid images), files)`, without
-/// the levels that would hold a single part.
+/// the levels that would hold a single part. An inline image the HTML no
+/// longer shows was removed by the user and is left out.
 fn body<'a>(draft: &'a Draft, text: String, blobs: &BlobStore) -> Result<MimePart<'a>> {
     let part = |a: &'a AttachmentRef| -> Result<MimePart<'a>> {
         let bytes = blobs
@@ -111,6 +152,7 @@ fn body<'a>(draft: &'a Draft, text: String, blobs: &BlobStore) -> Result<MimePar
             None => part.attachment(a.name.as_str()),
         })
     };
+    let shown = clean_with_cids(&draft.html).1;
     let mut body = MimePart::new(
         "multipart/alternative",
         vec![
@@ -122,7 +164,10 @@ fn body<'a>(draft: &'a Draft, text: String, blobs: &BlobStore) -> Result<MimePar
         let parts = draft
             .attachments
             .iter()
-            .filter(|a| a.content_id.is_some() == inline)
+            .filter(|a| match &a.content_id {
+                Some(cid) => inline && shown.contains(cid),
+                None => !inline,
+            })
             .map(part)
             .collect::<Result<Vec<_>>>()?;
         if !parts.is_empty() {
@@ -192,7 +237,7 @@ fn strip(id: &str) -> String {
         .to_owned()
 }
 
-fn random_hex() -> String {
+pub(crate) fn random_hex() -> String {
     let mut buf = [0u8; 16];
     getrandom::fill(&mut buf).expect("the OS random source is available");
     buf.iter().map(|b| format!("{b:02x}")).collect()

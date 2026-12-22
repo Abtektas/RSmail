@@ -27,6 +27,7 @@ struct Run {
     ops_queued: Arc<Notify>,
     db: std::path::PathBuf,
     smtp: FakeSmtp,
+    draft_saved: Arc<Notify>,
     _dir: tempfile::TempDir,
 }
 
@@ -58,6 +59,7 @@ fn start(fake: FakeImap, fail: Option<fn() -> CoreError>) -> Run {
         }
     };
     let ops_queued = Arc::new(Notify::new());
+    let draft_saved = Arc::new(Notify::new());
     let db = f.dir.path().join("mail.db");
     let smtp = FakeSmtp::new();
     let handle = Scheduler::spawn(
@@ -71,6 +73,7 @@ fn start(fake: FakeImap, fail: Option<fn() -> CoreError>) -> Run {
         Outbound {
             smtp: Arc::new(smtp.clone()),
             from: "user@example.com".into(),
+            draft_saved: draft_saved.clone(),
         },
     );
     Run {
@@ -82,6 +85,7 @@ fn start(fake: FakeImap, fail: Option<fn() -> CoreError>) -> Run {
         ops_queued,
         db,
         smtp,
+        draft_saved,
         _dir: f.dir,
     }
 }
@@ -442,14 +446,16 @@ async fn scheduler_wakes_for_due_send() {
         html: "<p>x</p>".into(),
         ..Draft::default()
     };
-    let id = store.save_draft(acct, &draft).unwrap();
+    let id = store.save_draft(acct, &draft).unwrap().id;
     let built = build(&draft, "user@example.com", &blobs, 0).unwrap();
     let raw = blobs.put(&built.raw).unwrap();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    store.enqueue_send(acct, id, &built, &raw, now + 1).unwrap();
+    store
+        .enqueue_send(acct, id, 1, &built, &raw, now + 1)
+        .unwrap();
     // What `MailService::send` does; no IDLE change follows.
     r.ops_queued.notify_one();
     for _ in 0..40 {
@@ -487,14 +493,16 @@ async fn due_send_stops_body_slice() {
         html: "<p>x</p>".into(),
         ..Draft::default()
     };
-    let id = store.save_draft(acct, &draft).unwrap();
+    let id = store.save_draft(acct, &draft).unwrap().id;
     let built = build(&draft, "user@example.com", &blobs, 0).unwrap();
     let raw = blobs.put(&built.raw).unwrap();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    store.enqueue_send(acct, id, &built, &raw, now + 3).unwrap();
+    store
+        .enqueue_send(acct, id, 1, &built, &raw, now + 3)
+        .unwrap();
     r.ops_queued.notify_one();
     for _ in 0..80 {
         if !r.smtp.sent().is_empty() {
@@ -530,14 +538,14 @@ async fn due_send_while_offline_tells_the_user() {
         html: "<p>x</p>".into(),
         ..Draft::default()
     };
-    let id = store.save_draft(acct, &draft).unwrap();
+    let id = store.save_draft(acct, &draft).unwrap().id;
     let built = build(&draft, "user@example.com", &blobs, 0).unwrap();
     let raw = blobs.put(&built.raw).unwrap();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    store.enqueue_send(acct, id, &built, &raw, now).unwrap();
+    store.enqueue_send(acct, id, 1, &built, &raw, now).unwrap();
     let mut told = false;
     for _ in 0..40 {
         told |= drain(&mut r.rx)
@@ -619,10 +627,10 @@ async fn late_inbox_label_is_seen_soon_after_a_send() {
         html: "<p>x</p>".into(),
         ..Draft::default()
     };
-    let id = store.save_draft(acct, &draft).unwrap();
+    let id = store.save_draft(acct, &draft).unwrap().id;
     let built = build(&draft, "user@example.com", &blobs, 0).unwrap();
     let raw = blobs.put(&built.raw).unwrap();
-    store.enqueue_send(acct, id, &built, &raw, 0).unwrap();
+    store.enqueue_send(acct, id, 1, &built, &raw, 0).unwrap();
     r.ops_queued.notify_one();
     while r.smtp.sent().is_empty() {
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -641,5 +649,45 @@ async fn late_inbox_label_is_seen_soon_after_a_send() {
         }
     });
     assert!(seen.await.is_ok(), "not left to the 2 min poll");
+    r.handle.shutdown().await;
+}
+
+/// Real time: uploads run on wall-clock seconds.
+#[tokio::test]
+async fn closed_draft_is_uploaded_without_waiting_for_the_next_sync() {
+    use rsmail_core::compose::Draft;
+
+    let mut r = start(mailbox(1), None);
+    let mut store = Store::open(&r.db).unwrap();
+    let acct = store.ensure_account("user@example.com").unwrap();
+    // Let the first passes end, so only the notice below can start one.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let draft = Draft {
+        subject: "Hi".into(),
+        html: "<p>x</p>".into(),
+        updated_at: now,
+        ..Draft::default()
+    };
+    let id = store.save_draft(acct, &draft).unwrap().id;
+    r.draft_saved.notify_one();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(r.fake.drafts().is_empty(), "the user may still be typing");
+    drain(&mut r.rx);
+
+    store.upload_draft_now(acct, id, now).unwrap();
+    r.draft_saved.notify_one();
+    for _ in 0..40 {
+        if store.draft_sync(acct, id).unwrap().synced {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(r.fake.drafts().len(), 1);
+    assert!(store.draft_sync(acct, id).unwrap().synced);
+    assert!(drain(&mut r.rx).contains(&CoreEvent::DraftsChanged));
     r.handle.shutdown().await;
 }

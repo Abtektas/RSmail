@@ -253,7 +253,7 @@ async fn sync(svc: &MailService<rsmail_core::gmail::GmailSession>, once: bool) -
                 Ok(CoreEvent::SendRetrying { reason, .. }) => {
                     println!("Not sent yet, will retry: {reason}")
                 }
-                Ok(CoreEvent::Sent { .. } | CoreEvent::OutboxChanged)
+                Ok(CoreEvent::Sent { .. } | CoreEvent::OutboxChanged | CoreEvent::DraftsChanged)
                 | Ok(CoreEvent::ThreadsChanged(_))
                 | Err(_) => {}
             },

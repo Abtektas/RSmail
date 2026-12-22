@@ -1,6 +1,16 @@
 import { vi } from 'vitest';
 import type { DraftDto } from './api';
-import { AUTOSAVE_MS, DraftSession, MAX_SEND_BYTES, emptyDraft, isAddress, splitQuote, validate } from './compose';
+import {
+  AUTOSAVE_MS,
+  DraftSession,
+  MAX_SEND_BYTES,
+  emptyDraft,
+  encodedSize,
+  isAddress,
+  losesFormatting,
+  splitQuote,
+  validate,
+} from './compose';
 import { cleanPastedHtml } from './editor';
 import { strings } from './strings';
 
@@ -70,4 +80,67 @@ test('split_quote_at_mark', () => {
     quote: '<!--rsmail-quote--><p>q</p>',
   });
   expect(splitQuote('<p>a</p>')).toEqual({ typed: '<p>a</p>', quote: '' });
+});
+
+test('save_sends_the_revision_it_started_from', async () => {
+  let rev = 0;
+  const save = vi.fn(async (d: DraftDto) => ({ ...d, id: '1', rev: ++rev }));
+  const split = vi.fn();
+  const s = new DraftSession(draft(), save, split);
+  s.update({ subject: 'a' });
+  await s.save();
+  s.update({ subject: 'b' });
+  await s.save();
+  expect(save.mock.calls.map(([d]) => d.rev)).toEqual([0, 1]);
+  expect(split).not.toHaveBeenCalled();
+});
+
+test('new_id_from_a_save_means_both_versions_were_kept', async () => {
+  const save = vi.fn(async (d: DraftDto) => ({ ...d, id: '2', rev: 1 }));
+  const split = vi.fn();
+  const s = new DraftSession(draft({ id: '1', rev: 3 }), save, split);
+  s.update({ subject: 'a' });
+  await s.save();
+  expect(split).toHaveBeenCalledWith('1');
+  s.update({ subject: 'b' });
+  await s.save();
+  expect(save.mock.calls[1][0]).toMatchObject({ id: '2', rev: 1 });
+  expect(split).toHaveBeenCalledTimes(1);
+});
+
+test('unsupported_formatting_is_noticed', () => {
+  for (const plain of [
+    '<p>a <b>b</b></p>',
+    '<div dir="ltr">Gmail text<br><div>line</div></div>',
+    '<ul><li><p>x</p></li></ul><p><img src="cid:a@x"></p>',
+  ]) {
+    expect(losesFormatting(plain), plain).toBe(false);
+  }
+  for (const rich of [
+    '<table><tbody><tr><td>x</td></tr></tbody></table>',
+    '<p style="color:red">x</p>',
+    '<font size="4">x</font>',
+    '<h1>x</h1>',
+    '<img src="https://x.com/logo.png">',
+  ]) {
+    expect(losesFormatting(rich), rich).toBe(true);
+  }
+});
+
+test('image_removed_from_the_text_does_not_count', () => {
+  const img = { blob: 'b', name: 'image.png', mime: 'image/png', size: MAX_SEND_BYTES, contentId: 'a@x' };
+  expect(encodedSize(draft({ attachments: [img], html: '<p></p>' }))).toBeLessThan(100);
+  expect(encodedSize(draft({ attachments: [img], html: '<img src="cid:a@x">' }))).toBeGreaterThan(MAX_SEND_BYTES);
+});
+
+test('close_also_saves_what_was_typed_during_the_save', async () => {
+  let rev = 0;
+  const s: DraftSession = new DraftSession(draft(), async (d) => {
+    if (d.subject === 'a') s.update({ subject: 'ab' });
+    return { ...d, id: '1', rev: ++rev };
+  });
+  s.update({ subject: 'a' });
+  await s.close();
+  expect(s.clean).toBe(true);
+  expect(s.draft).toMatchObject({ subject: 'ab', rev: 2 });
 });

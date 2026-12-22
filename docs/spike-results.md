@@ -101,3 +101,30 @@ Results:
 - Attachments larger than 8 MB are served only as `Range` slices (`206`, max 4 MB per response).
 - For preview of non-media types, write the file to a temp file and open it with Quick Look or the default app.
 - Small inline images (< 8 MB) may be served whole.
+
+## S9: how does Gmail treat drafts? (F3b, 2026-12-22)
+
+Run with `crates/core/tests/live_drafts.rs` and Gmail web, on drafts made for the test. No mail was sent.
+
+**Appending a draft** to `\Drafts` with the flags `\Draft \Seen`:
+- Gmail keeps our Message-ID and the content, including Bcc, HTML comments and `cid:` images.
+- `UID SEARCH HEADER Message-ID` found the draft within 0.5 to 1.8 s after the APPEND. `rfc822msgid:` took about 0.2 to 0.6 s longer.
+- The draft is in Drafts and in All Mail with the same `X-GM-MSGID`. All Mail shows the label `\Draft` but not the flag; Drafts shows the flag but not the label.
+- A reply draft with In-Reply-To and References joined the thread of its parent.
+- A second revision of a draft that is not a reply gets a new `X-GM-THRID`.
+
+**Removing the old revision** with `UID MOVE` from All Mail to Trash also removed it from Drafts. COPYUID was sent. In Trash it keeps the `\Draft` label.
+
+**Gmail web** saves a draft as a new message:
+- `X-GM-MSGID`, UID and Message-ID change. `X-GM-THRID`, In-Reply-To and References stay.
+- The replaced revision is gone at once and is not in Trash.
+- **Opening is enough.** Opening our HTML draft without typing saved a new revision. The plain-text reply draft was only checked after typing.
+- The HTML is wrapped in `<div dir="ltr">`, comments are removed, `tbody` is added, and images get a `data-surl` attribute. The class `gmail_quote` on a `blockquote`, the inline styles and Bcc stay.
+- The inline image keeps its Content-ID, but its disposition changes from `inline` to `attachment`.
+- Gmail may add `\Important` to the draft.
+
+**Not answered:**
+- Edits in the Gmail phone app. The user edited both drafts and the phone showed the new text, but for the whole test neither IMAP nor Gmail web had it. Whether a phone edit keeps the thread ID is open.
+- Sending a draft from the phone, and purging one revision from Trash. Both were left out on purpose.
+
+**Decision:** link a local draft by `X-GM-MSGID`, find its successor by `X-GM-THRID`, and compare content, not IDs, to decide whether a draft really changed.

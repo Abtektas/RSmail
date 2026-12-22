@@ -1,4 +1,4 @@
-import type { DraftDto } from './api';
+import type { DraftDto, Id } from './api';
 import { strings } from './strings';
 
 /** Gmail's limit on the encoded message. */
@@ -21,6 +21,8 @@ export function emptyDraft(): DraftDto {
     forwardOf: null,
     attachments: [],
     updatedAt: 0,
+    rev: 0,
+    from: null,
   };
 }
 
@@ -32,9 +34,13 @@ export function isAddress(s: string): boolean {
   return /^[^\s@<>,]+@[^\s@<>,.]+(\.[^\s@<>,.]+)+$/.test(email);
 }
 
-/** Encoded size estimate: base64 attachments plus the body. */
+/**
+ * Encoded size estimate: base64 attachments plus the body. An inline image
+ * the text no longer shows is not sent.
+ */
 export function encodedSize(d: DraftDto): number {
-  const files = d.attachments.reduce((n, a) => n + Math.ceil(a.size / 3) * 4, 0);
+  const sent = d.attachments.filter((a) => !a.contentId || d.html.includes(`cid:${a.contentId}`));
+  const files = sent.reduce((n, a) => n + Math.ceil(a.size / 3) * 4, 0);
   return files + d.html.length * 2;
 }
 
@@ -48,6 +54,23 @@ export const QUOTE_MARK = '<!--rsmail-quote-->';
 export function splitQuote(html: string): { typed: string; quote: string } {
   const i = html.indexOf(QUOTE_MARK);
   return i < 0 ? { typed: html, quote: '' } : { typed: html.slice(0, i), quote: html.slice(i) };
+}
+
+/** Tags the editor keeps. `div` and `span` only group. */
+const KEPT_TAGS = new Set(
+  'A B BLOCKQUOTE BR CODE DIV EM HR I IMG LI OL P S SPAN STRIKE STRONG DEL U UL'.split(' '),
+);
+const STYLING = ['style', 'color', 'bgcolor', 'align', 'face', 'size'];
+
+/** Whether the editor would drop formatting or pictures from `html` on the first edit. */
+export function losesFormatting(html: string): boolean {
+  const body = new DOMParser().parseFromString(html, 'text/html').body;
+  return [...body.querySelectorAll('*')].some(
+    (el) =>
+      !KEPT_TAGS.has(el.tagName) ||
+      STYLING.some((a) => el.hasAttribute(a)) ||
+      (el.tagName === 'IMG' && !el.getAttribute('src')?.startsWith('cid:')),
+  );
 }
 
 /** Why the draft cannot be sent, or `null` if it can. */
@@ -68,13 +91,21 @@ export class DraftSession {
   draft: DraftDto;
   private dirty = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private inFlight = false;
   private saving: Promise<void> = Promise.resolve();
 
   constructor(
     draft: DraftDto,
     private readonly saveFn: (d: DraftDto) => Promise<DraftDto>,
+    /** The text is now a draft of its own: `old` was changed in Gmail, or is gone. */
+    private readonly onSplit: (old: Id) => void = () => {},
   ) {
     this.draft = draft;
+  }
+
+  /** Everything typed is saved. */
+  get clean(): boolean {
+    return !this.dirty && !this.inFlight;
   }
 
   update(patch: Partial<DraftDto>) {
@@ -92,21 +123,33 @@ export class DraftSession {
     this.saving = this.saving.catch(() => {}).then(async () => {
       if (!this.dirty && this.draft.id !== null) return;
       this.dirty = false;
-      const saved = await this.saveFn(this.draft).catch((e) => {
-        this.dirty = true;
-        throw e;
-      });
+      this.inFlight = true;
+      const { id } = this.draft;
+      const saved = await this.saveFn(this.draft)
+        .catch((e) => {
+          this.dirty = true;
+          throw e;
+        })
+        .finally(() => (this.inFlight = false));
       // Keep edits made while the save was in flight.
-      this.draft = { ...this.draft, id: saved.id, updatedAt: saved.updatedAt };
+      this.draft = { ...this.draft, id: saved.id, rev: saved.rev, updatedAt: saved.updatedAt };
+      if (id !== null && saved.id !== id) this.onSplit(id);
     });
     return this.saving;
   }
 
-  /** Stops the timer and saves pending changes. */
+  /** The saved draft is gone (sent or deleted in Gmail): the next save makes a new one. */
+  detach() {
+    this.draft = { ...this.draft, id: null, rev: 0 };
+  }
+
+  /** Stops the timer and saves pending changes, also those made while it saves. */
   async close(): Promise<void> {
-    if (this.timer !== null) clearTimeout(this.timer);
-    this.timer = null;
-    if (this.dirty) await this.save();
-    else await this.saving;
+    do {
+      if (this.timer !== null) clearTimeout(this.timer);
+      this.timer = null;
+      if (this.dirty) await this.save();
+      else await this.saving;
+    } while (!this.clean);
   }
 }

@@ -77,6 +77,8 @@ export interface Message {
   snippet: string | null;
   hasAttachments: boolean;
   unread: boolean;
+  /** Not sent: a draft, here or from another device. */
+  draft: boolean;
 }
 
 export interface ThreadDetail {
@@ -142,6 +144,10 @@ export interface DraftDto {
   forwardOf: Id | null;
   attachments: AttachmentRef[];
   updatedAt: number;
+  /** The saved revision this copy started from; 0 before the first save. */
+  rev: number;
+  /** Sender, if it is not the account address. */
+  from: string | null;
 }
 
 export interface DraftSummary {
@@ -152,6 +158,10 @@ export interface DraftSummary {
   preview: string;
   attachments: number;
   updatedAt: number;
+  /** Gmail has the latest content. */
+  synced: boolean;
+  /** Why Gmail refused it. */
+  syncError: string | null;
 }
 
 export type EventName =
@@ -163,7 +173,8 @@ export type EventName =
   | 'sent'
   | 'send-failed'
   | 'send-retrying'
-  | 'outbox-changed';
+  | 'outbox-changed'
+  | 'drafts-changed';
 
 /** The window's offset from UTC in seconds, for quote lines. */
 const tzOffset = () => -new Date().getTimezoneOffset() * 60;
@@ -190,14 +201,20 @@ export const api = {
   saveDraft: (draft: DraftDto) => invoke<DraftDto>('save_draft', { draft }),
   getDraft: (id: Id) => invoke<DraftDto | null>('get_draft', { id }),
   listDrafts: () => invoke<DraftSummary[]>('list_drafts'),
+  /** The compose panel closed: the draft goes to Gmail now. */
+  draftClosed: (id: Id) => invoke<void>('draft_closed', { id }),
+  /** The draft behind a message with `draft` set; `null` if it was not read yet. */
+  draftOfMessage: (msgid: Id) => invoke<DraftDto | null>('draft_of_message', { msgid }),
+  /** Stores a pasted image. The bytes travel as they are, not as JSON. */
+  addInlineImage: (bytes: Uint8Array) => invoke<AttachmentRef>('add_inline_image', bytes),
   discardDraft: (id: Id) => invoke<void>('discard_draft', { id }),
   newReply: (msgid: Id, all: boolean) =>
     invoke<DraftDto>('new_reply', { msgid, all, tzOffset: tzOffset() }),
   newForward: (msgid: Id) => invoke<DraftDto>('new_forward', { msgid, tzOffset: tzOffset() }),
   attachFiles: (paths: string[]) => invoke<AttachmentRef[]>('attach_files', { paths }),
   pickAttachments: () => invoke<AttachmentRef[]>('pick_attachments'),
-  /** Queues the draft; returns the outbox id for `cancelSend`. */
-  send: (draftId: Id) => invoke<Id>('send', { draftId }),
+  /** Queues revision `rev` of the draft; returns the outbox id for `cancelSend`. */
+  send: (draftId: Id, rev: number) => invoke<Id>('send', { draftId, rev }),
   cancelSend: (outboxId: Id) => invoke<boolean>('cancel_send', { outboxId }),
   addressSuggestions: (prefix: string) => invoke<string[]>('address_suggestions', { prefix }),
   /** Files dropped on the window, as paths (the bytes stay on disk). */

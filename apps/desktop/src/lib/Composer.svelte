@@ -135,7 +135,7 @@
       await session.close();
       if (session.draft.id === null) await session.save();
       const id = session.draft.id as Id;
-      const out = await api.send(id);
+      const out = await api.send(id, session.draft.rev);
       done = true;
       onSent?.(out, id);
       onClose();

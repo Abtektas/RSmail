@@ -46,7 +46,7 @@ test('send_shows_10s_toast_and_undo_reopens', async () => {
   const cancel = vi.spyOn(api, 'cancelSend').mockResolvedValue(true);
   vi.spyOn(api, 'getDraft').mockResolvedValue(d({ subject: 'back' }));
   render(Toast);
-  await sendDraft('5');
+  await sendDraft('5', 1);
   await flush();
   expect(screen.getByText(strings.sendingUndo)).toBeTruthy();
   vi.advanceTimersByTime(SEND_UNDO_MS - 1);
@@ -63,7 +63,7 @@ test('toast_goes_after_10s', async () => {
   vi.useFakeTimers();
   vi.spyOn(api, 'send').mockResolvedValue('77');
   render(Toast);
-  await sendDraft('5');
+  await sendDraft('5', 1);
   await flush();
   vi.advanceTimersByTime(SEND_UNDO_MS);
   await flush();
@@ -75,7 +75,7 @@ test('undo_after_start_says_already_sent', async () => {
   vi.spyOn(api, 'cancelSend').mockResolvedValue(false);
   const getDraft = vi.spyOn(api, 'getDraft');
   render(Toast);
-  await sendDraft('5');
+  await sendDraft('5', 1);
   await flush();
   await fireEvent.click(screen.getByText(strings.undo));
   await flush();

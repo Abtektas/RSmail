@@ -3,6 +3,7 @@
 //! only from here; this origin has no IPC capability.
 
 use rsmail_core::CoreError;
+use rsmail_core::compose::DraftId;
 use rsmail_core::gmail::{Idle, ImapOps};
 use rsmail_core::service::MailService;
 use tauri::http::{Response, StatusCode, header};
@@ -16,10 +17,28 @@ const PART_CSP: &str = "sandbox; default-src 'none'";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
-    Msg { id: u64, plain: bool, images: bool },
-    Cid { id: u64, cid: String },
-    Att { id: u64, idx: u32 },
-    Remote { id: u64, n: u32 },
+    Msg {
+        id: u64,
+        plain: bool,
+        images: bool,
+    },
+    Cid {
+        id: u64,
+        cid: String,
+    },
+    Att {
+        id: u64,
+        idx: u32,
+    },
+    Remote {
+        id: u64,
+        n: u32,
+    },
+    /// An inline image of a draft in the compose panel.
+    DraftCid {
+        id: i64,
+        cid: String,
+    },
 }
 
 pub fn parse_route(uri: &str) -> Option<Route> {
@@ -34,6 +53,10 @@ pub fn parse_route(uri: &str) -> Option<Route> {
             images: flag("images"),
         }),
         ["cid", id, cid] if !cid.is_empty() => Some(Route::Cid {
+            id: id.parse().ok()?,
+            cid: percent_decode(cid)?,
+        }),
+        ["draft-cid", id, cid] if !cid.is_empty() => Some(Route::DraftCid {
             id: id.parse().ok()?,
             cid: percent_decode(cid)?,
         }),
@@ -97,17 +120,21 @@ fn parse_range(h: &str) -> Option<(usize, Option<usize>)> {
     Some((start, end))
 }
 
+fn whole(mime: &str, bytes: Vec<u8>) -> Response<Vec<u8>> {
+    base(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_SECURITY_POLICY, PART_CSP)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .body(bytes)
+        .unwrap()
+}
+
 /// A part's bytes, whole when small, otherwise in slices of at most 4 MB.
 fn part(mime: &str, bytes: Vec<u8>, range: Option<&str>) -> Response<Vec<u8>> {
     let len = bytes.len();
     let wanted = range.and_then(parse_range);
     if wanted.is_none() && len <= WHOLE_MAX {
-        return base(StatusCode::OK)
-            .header(header::CONTENT_TYPE, mime)
-            .header(header::CONTENT_SECURITY_POLICY, PART_CSP)
-            .header(header::ACCEPT_RANGES, "bytes")
-            .body(bytes)
-            .unwrap();
+        return whole(mime, bytes);
     }
     let (start, end) = wanted.unwrap_or((0, None));
     if start >= len {
@@ -182,6 +209,11 @@ where
             Ok((info, bytes)) => part(&info.mime, bytes, range),
             Err(e) => error(&e),
         },
+        // Whole at any size: an `<img>` does not ask for the rest.
+        Route::DraftCid { id, cid } => match svc.draft_image(DraftId(id), &cid) {
+            Ok((mime, bytes)) => whole(&mime, bytes),
+            Err(e) => error(&e),
+        },
         Route::Remote { id, n } => match svc.remote_image(id, n).await {
             Ok((mime, bytes)) => part(&mime, bytes, range),
             Err(e) => error(&e),
@@ -220,6 +252,13 @@ mod tests {
             Some(Route::Cid {
                 id: 12,
                 cid: "img1@example.com".into()
+            })
+        );
+        assert_eq!(
+            parse_route("mail://localhost/draft-cid/7/ab%40rsmail"),
+            Some(Route::DraftCid {
+                id: 7,
+                cid: "ab@rsmail".into()
             })
         );
         assert_eq!(
@@ -334,6 +373,36 @@ mod tests {
         )
         .await;
         assert_eq!(missing.status(), 404);
+    }
+
+    #[tokio::test]
+    async fn draft_images_come_only_from_their_draft() {
+        use rsmail_core::compose::Draft;
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(&dir).await;
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.resize(WHOLE_MAX + 1, 0);
+        let img = svc.add_inline_image(&png).unwrap();
+        let cid = img.content_id.clone().unwrap();
+        let save = |attachments| {
+            let d = Draft {
+                attachments,
+                ..Default::default()
+            };
+            svc.save_draft(d).unwrap().id.0
+        };
+        let (with, without) = (save(vec![img]), save(vec![]));
+        let get = async |id, cid: &str| {
+            let cid = cid.to_owned();
+            respond(&svc, Route::DraftCid { id, cid }, None).await
+        };
+        let r = get(with, &cid).await;
+        assert_eq!(r.status(), 200);
+        assert_eq!(r.headers()["content-type"], "image/png");
+        assert_eq!(r.body().len(), png.len(), "not cut into slices");
+        assert_eq!(get(without, &cid).await.status(), 404);
+        assert_eq!(get(with, "other@rsmail").await.status(), 404);
+        assert!(svc.add_inline_image(b"<svg/>").is_err());
     }
 
     #[tokio::test]

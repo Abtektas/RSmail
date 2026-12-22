@@ -24,6 +24,8 @@ const row = (id: string, subject: string, updatedAt: number): DraftSummary => ({
   preview: `about ${subject}`,
   attachments: 0,
   updatedAt,
+  synced: true,
+  syncError: null,
 });
 
 afterEach(async () => {

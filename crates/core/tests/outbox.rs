@@ -55,13 +55,15 @@ fn queue(e: &mut Env, due: i64) -> (DraftId, OutboxId, String) {
         forward_of: None,
         attachments: vec![],
         updated_at: 1,
+        from: None,
+        rev: 0,
     };
-    let draft = e.f.store.save_draft(e.f.acct, &d).unwrap();
+    let draft = e.f.store.save_draft(e.f.acct, &d).unwrap().id;
     let built = build(&d, FROM, &e.blobs, 0).unwrap();
     let blob = e.blobs.put(&built.raw).unwrap();
     let id =
         e.f.store
-            .enqueue_send(e.f.acct, draft, &built, &blob, due)
+            .enqueue_send(e.f.acct, draft, 1, &built, &blob, due)
             .unwrap();
     // Gmail does not have it unless a test says so.
     e.imap
@@ -259,7 +261,8 @@ async fn one_live_row_per_draft() {
     let built = build(&d, FROM, &e.blobs, 0).unwrap();
     let blob = e.blobs.put(&built.raw).unwrap();
     let acct = e.f.acct;
-    let again = |s: &mut rsmail_core::store::Store| s.enqueue_send(acct, draft, &built, &blob, 110);
+    let again =
+        |s: &mut rsmail_core::store::Store| s.enqueue_send(acct, draft, 1, &built, &blob, 110);
     let queued = |r| matches!(r, Err(CoreError::Compose(ComposeError::AlreadyQueued)));
     assert!(queued(again(&mut e.f.store)), "scheduled");
     assert!(e.f.store.start_send(id).unwrap());

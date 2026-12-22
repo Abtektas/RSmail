@@ -335,13 +335,19 @@ pub async fn search_server(
 
 // ---- Compose ----
 
-/// Saves the draft and returns it as stored (with its id).
+/// Saves the draft and returns it with its id and revision. The id is a new
+/// one if the draft changed in Gmail since the window read it: both are kept.
 #[tauri::command]
 pub fn save_draft(state: State<'_, AppState>, draft: dto::DraftDto) -> CmdResult<dto::DraftDto> {
     let s = svc(&state)?;
-    let id = s.save_draft(draft.try_into()?).map_err(err)?;
-    let saved = s.get_draft(id).map_err(err)?.ok_or("draft vanished")?;
-    Ok(saved.into())
+    let saved = s.save_draft(draft.clone().try_into()?).map_err(err)?;
+    // Not read back: Gmail's version could replace the row in between, and
+    // the window would take its revision for this text.
+    Ok(dto::DraftDto {
+        id: Some(saved.id.0.to_string()),
+        rev: saved.rev,
+        ..draft
+    })
 }
 
 #[tauri::command]
@@ -354,12 +360,52 @@ pub fn get_draft(state: State<'_, AppState>, id: String) -> CmdResult<Option<dto
 
 #[tauri::command]
 pub fn list_drafts(state: State<'_, AppState>) -> CmdResult<Vec<dto::DraftSummaryDto>> {
-    Ok(svc(&state)?
-        .list_drafts()
+    let s = svc(&state)?;
+    s.list_drafts()
         .map_err(err)?
         .into_iter()
-        .map(Into::into)
-        .collect())
+        .map(|d| {
+            let sync = match d.id {
+                Some(id) => s.draft_sync(id).map_err(err)?,
+                None => Default::default(),
+            };
+            Ok((d, sync).into())
+        })
+        .collect()
+}
+
+/// The compose panel closed: the draft goes to Gmail now.
+#[tauri::command]
+pub fn draft_closed(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    svc(&state)?
+        .draft_closed(dto::parse_draft_id(&id)?)
+        .map_err(err)
+}
+
+/// The draft behind a message shown as a draft, if it was read already.
+#[tauri::command]
+pub fn draft_of_message(
+    state: State<'_, AppState>,
+    msgid: String,
+) -> CmdResult<Option<dto::DraftDto>> {
+    let s = svc(&state)?;
+    let Some(id) = s.draft_of_message(dto::parse_id(&msgid)?).map_err(err)? else {
+        return Ok(None);
+    };
+    Ok(s.get_draft(id).map_err(err)?.map(Into::into))
+}
+
+/// Stores an image pasted into the editor. The request body is the image
+/// itself: JSON would make it several times larger.
+#[tauri::command]
+pub fn add_inline_image(
+    state: State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> CmdResult<dto::AttachmentDto> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("expected the image bytes".into());
+    };
+    Ok(svc(&state)?.add_inline_image(bytes).map_err(err)?.into())
 }
 
 #[tauri::command]
@@ -440,12 +486,12 @@ pub async fn pick_attachments(
         .collect())
 }
 
-/// Queues the draft; it goes out after the undo window. Returns the outbox
-/// id for `cancel_send`.
+/// Queues the draft; it goes out after the undo window. `rev` is the
+/// revision the window shows. Returns the outbox id for `cancel_send`.
 #[tauri::command]
-pub fn send(state: State<'_, AppState>, draft_id: String) -> CmdResult<String> {
+pub fn send(state: State<'_, AppState>, draft_id: String, rev: i64) -> CmdResult<String> {
     let out = svc(&state)?
-        .send(dto::parse_draft_id(&draft_id)?)
+        .send(dto::parse_draft_id(&draft_id)?, rev)
         .map_err(err)?;
     Ok(out.0.to_string())
 }

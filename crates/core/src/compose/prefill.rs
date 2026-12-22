@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex};
 
 /// Starts the quoted part of a reply or forward, so a reopened draft can
 /// keep the quote out of the editor. An HTML comment: invisible in mail.
+/// Gmail web drops it, so the quote itself is one `gmail_quote` element,
+/// where `import` can find it again.
 pub const QUOTE_MARK: &str = "<!--rsmail-quote-->";
 
 /// What prefill needs from the original message. The service fills it from
@@ -109,8 +111,9 @@ pub fn reply(orig: &Original, me: &str, all: bool, tz_offset_secs: i32) -> Draft
         bcc: Vec::new(),
         subject: prefixed(&orig.subject, "Re:"),
         html: format!(
-            "<p></p>{QUOTE_MARK}<p>{}</p><blockquote class=\"gmail_quote\" \
-             style=\"margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex\">{}</blockquote>",
+            "<p></p>{QUOTE_MARK}<div class=\"gmail_quote\"><p>{}</p><blockquote \
+             class=\"gmail_quote\" style=\"margin:0 0 0 .8ex;border-left:1px solid #ccc;\
+             padding-left:1ex\">{}</blockquote></div>",
             escape(&on_line(orig, tz_offset_secs)),
             body_html(orig)
         ),
@@ -120,6 +123,8 @@ pub fn reply(orig: &Original, me: &str, all: bool, tz_offset_secs: i32) -> Draft
         forward_of: None,
         attachments: Vec::new(),
         updated_at: 0,
+        from: None,
+        rev: 0,
     }
 }
 
@@ -144,13 +149,18 @@ pub fn forward(orig: &Original, tz_offset_secs: i32) -> Draft {
         cc: Vec::new(),
         bcc: Vec::new(),
         subject: prefixed(&orig.subject, "Fwd:"),
-        html: format!("<p></p>{QUOTE_MARK}<p>{header}</p>{}", body_html(orig)),
+        html: format!(
+            "<p></p>{QUOTE_MARK}<div class=\"gmail_quote\"><p>{header}</p>{}</div>",
+            body_html(orig)
+        ),
         text: String::new(),
         in_reply_to: None,
         references: None,
         forward_of: Some(orig.gm_msgid),
         attachments: Vec::new(),
         updated_at: 0,
+        from: None,
+        rev: 0,
     }
 }
 
@@ -166,9 +176,14 @@ pub fn on_line(orig: &Original, tz_offset_secs: i32) -> String {
 /// `html` sanitized for a forward, keeping `cid:` images, and the
 /// Content-IDs it shows. The caller must attach the parts they name.
 pub fn clean_with_cids(html: &str) -> (String, Vec<String>) {
+    clean_with(ammonia::Builder::default(), html)
+}
+
+/// Runs `builder` on `html`, also allowing `cid:` images; returns the
+/// Content-IDs they show.
+pub(super) fn clean_with(mut builder: ammonia::Builder<'_>, html: &str) -> (String, Vec<String>) {
     let cids = Arc::new(Mutex::new(Vec::new()));
     let found = cids.clone();
-    let mut builder = ammonia::Builder::default();
     builder
         .add_url_schemes(["cid"])
         .attribute_filter(move |el, attr, val| {
@@ -216,7 +231,7 @@ fn body_html(orig: &Original) -> String {
     }
 }
 
-fn escape(s: &str) -> String {
+pub(super) fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

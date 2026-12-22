@@ -5,9 +5,44 @@ use rusqlite::Connection;
 use std::path::Path;
 
 /// Migration `i` takes the schema from version `i` to `i + 1`.
-const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7];
+const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8];
 
 pub const LATEST: i64 = MIGRATIONS.len() as i64;
+
+/// Draft sync with Gmail. `rev` counts content changes and `synced_rev` is
+/// the last one Gmail has, so drafts from before start as not synced.
+/// `gm_msgid` (from V1, never used until now) links the row to the Gmail
+/// message. `upload_mid` is the Message-ID of an upload in progress.
+/// `draft_trash` holds Gmail copies still to be moved to Trash; it outlives
+/// the draft. Thread and digest find a copy that Gmail saved again.
+const V8: &str = r#"
+ALTER TABLE drafts ADD COLUMN rev INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE drafts ADD COLUMN synced_rev INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE drafts ADD COLUMN from_addr TEXT;
+ALTER TABLE drafts ADD COLUMN gm_thrid INTEGER;
+ALTER TABLE drafts ADD COLUMN remote_digest TEXT;
+ALTER TABLE drafts ADD COLUMN upload_mid TEXT;
+ALTER TABLE drafts ADD COLUMN upload_rev INTEGER;
+ALTER TABLE drafts ADD COLUMN sync_after INTEGER;
+ALTER TABLE drafts ADD COLUMN sync_attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE drafts ADD COLUMN sync_error TEXT;
+CREATE UNIQUE INDEX drafts_remote ON drafts(account_id, gm_msgid)
+    WHERE gm_msgid IS NOT NULL;
+
+CREATE TABLE draft_trash (
+    id              INTEGER PRIMARY KEY,
+    account_id      INTEGER NOT NULL REFERENCES accounts(id),
+    gm_msgid        INTEGER,
+    message_id      TEXT,
+    gm_thrid        INTEGER,
+    digest          TEXT,
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (account_id, gm_msgid),
+    UNIQUE (account_id, message_id),
+    CHECK (gm_msgid IS NOT NULL OR message_id IS NOT NULL)
+);
+"#;
 
 /// Whether the sender fields were read from the headers. Existing rows
 /// start unchecked; the sync fills them in (see `sync::senders`). A checked
@@ -298,6 +333,12 @@ mod tests {
                 .query_row("SELECT subject FROM drafts", [], |r| r.get(0))
                 .unwrap();
             assert_eq!(subject, "kept");
+            let revs: (i64, i64) = conn
+                .query_row("SELECT rev, synced_rev FROM drafts", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .unwrap();
+            assert_eq!(revs, (1, 0), "an old draft is still to be uploaded");
         }
         let schema = conn
             .prepare("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type, name")
@@ -320,6 +361,11 @@ mod tests {
         assert_eq!(upgraded(&[V1, V2, V3, V4], 4), fresh, "main at 4");
         assert_eq!(upgraded(&[V1, V2, V3, V4, V5], 5), fresh, "main at 5");
         assert_eq!(upgraded(&[V1, V2, V3, V4, V5, V6], 6), fresh, "main at 6");
+        assert_eq!(
+            upgraded(&[V1, V2, V3, V4, V5, V6, V7], 7),
+            fresh,
+            "main at 7"
+        );
         assert_eq!(upgraded(&[V1, V2, V3, V6], 4), fresh, "early compose");
         assert_eq!(
             upgraded(&[V1, V2, V3, V6, V5], 5),

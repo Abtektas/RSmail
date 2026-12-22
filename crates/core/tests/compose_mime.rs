@@ -20,6 +20,8 @@ fn draft() -> Draft {
         forward_of: None,
         attachments: Vec::new(),
         updated_at: 0,
+        from: None,
+        rev: 0,
     }
 }
 
@@ -235,4 +237,17 @@ fn cid_images_go_in_related_and_files_in_mixed() {
     assert_eq!(parts[0].disposition, Disposition::Inline);
     assert_eq!(parts[0].filename.as_deref(), Some("logo.png"));
     assert_eq!(parts[1].disposition, Disposition::Attachment);
+}
+
+#[test]
+fn inline_image_removed_from_the_text_is_left_out() {
+    let (_d, b) = blobs();
+    let mut img = attach(&b, "a.png", "image/png", b"x");
+    img.content_id = Some("a@x".into());
+    let mut d = draft();
+    d.attachments = vec![img];
+    d.html = "<p><img src=\"cid:a@x\"></p>".into();
+    assert_eq!(parse(&build(&d, FROM, &b, 0).unwrap().raw).parts.len(), 1);
+    d.html = "<p>gone</p>".into();
+    assert!(parse(&build(&d, FROM, &b, 0).unwrap().raw).parts.is_empty());
 }

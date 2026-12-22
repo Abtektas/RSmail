@@ -34,6 +34,8 @@ struct Server {
     modseq: u64,
     categories: HashMap<u32, String>,
     raw: HashMap<u32, Vec<u8>>,
+    /// Raw messages by `gm_msgid`: they stay with a message that moves.
+    raw_of: HashMap<u64, Vec<u8>>,
     /// Calls that still succeed before one injected failure.
     fail_after: Option<usize>,
     /// Error returned by the next call.
@@ -55,7 +57,9 @@ struct Server {
     fetch_delay: Duration,
     /// Write commands received, e.g. `MOVE All 7->Trash`.
     write_calls: Vec<String>,
-    /// One injected failure per write command name (`MOVE`, `STORE_LABELS`,
+    /// See [`FakeImap::lose_append_answer`].
+    lose_append_answer: bool,
+    /// One injected failure per write command name (`APPEND`, `MOVE`, `STORE_LABELS`,
     /// `STORE_FLAGS`, `EXPUNGE`, `SEARCH_MSGID`).
     command_failures: HashMap<String, CoreError>,
 }
@@ -77,6 +81,51 @@ impl Server {
         f.uidnext = f.uidnext.max(meta.uid + 1);
         f.msgs.insert(meta.uid, meta);
         self.pending_change = true;
+    }
+
+    fn remove_from_all(&mut self, gm_msgid: u64) -> Option<MessageMeta> {
+        let msgs = &mut self.folders.get_mut(&SpecialUse::All)?.msgs;
+        let uid = *msgs.iter().find(|(_, m)| m.gm_msgid == gm_msgid)?.0;
+        self.pending_change = true;
+        msgs.remove(&uid)
+    }
+
+    /// Threads by In-Reply-To, like Gmail, unless `thrid` is given.
+    fn add_draft(&mut self, raw: &[u8], thrid: Option<u64>) -> u64 {
+        let h = mail_parser::MessageParser::default()
+            .parse_headers(raw)
+            .expect("a readable draft");
+        let all = &self.folders[&SpecialUse::All];
+        let gm_msgid = 1_000_000 + self.modseq;
+        let in_reply_to = h.in_reply_to().and_then(|l| l.get(0)).map(str::to_owned);
+        let parent = all.msgs.values().find(|m| {
+            in_reply_to.is_some()
+                && m.message_id.as_deref().map(|i| i.trim_matches(['<', '>']))
+                    == in_reply_to.as_deref()
+        });
+        let meta = MessageMeta {
+            from_name: None,
+            from_email: None,
+            gm_msgid,
+            gm_thrid: thrid.or(parent.map(|p| p.gm_thrid)).unwrap_or(gm_msgid),
+            uid: all.uidnext,
+            flags: Flags::SEEN,
+            labels: vec!["\\Draft".into()],
+            internal_date: self.modseq as i64,
+            size: raw.len() as u32,
+            modseq: 0,
+            subject: h.subject().unwrap_or_default().to_owned(),
+            from: String::new(),
+            to: vec![],
+            cc: vec![],
+            message_id: h.message_id().map(str::to_owned),
+            in_reply_to,
+            references: vec![],
+            bodystructure: None,
+        };
+        self.raw_of.insert(gm_msgid, raw.to_vec());
+        self.add_to(SpecialUse::All, meta);
+        gm_msgid
     }
 
     /// Records a write command, then applies the per-command and global
@@ -240,7 +289,7 @@ impl FakeImap {
         self.lock().fail_next = Some(e);
     }
 
-    /// The next `cmd` write command fails once with `e`. Names: `MOVE`,
+    /// The next `cmd` write command fails once with `e`. Names: `APPEND`, `MOVE`,
     /// `STORE_LABELS`, `STORE_FLAGS`, `EXPUNGE`, `SEARCH_MSGID`.
     pub fn fail_command(&mut self, cmd: &str, e: CoreError) {
         self.lock().command_failures.insert(cmd.into(), e);
@@ -264,6 +313,64 @@ impl FakeImap {
     /// Gmail category of an All Mail message, for `category:<c>` searches.
     pub fn set_category(&mut self, uid: u32, category: &str) {
         self.lock().categories.insert(uid, category.into());
+    }
+
+    /// A draft in All Mail with `raw` as its content, as if written in
+    /// Gmail. Returns its `gm_msgid`.
+    pub fn add_draft(&mut self, raw: &[u8]) -> u64 {
+        let id = self.lock().add_draft(raw, None);
+        self.changed();
+        id
+    }
+
+    /// Gmail web or the phone saved the draft `gm_msgid` again: a new
+    /// message in the same thread; the old one is gone. Returns the new
+    /// `gm_msgid`.
+    pub fn edit_draft(&mut self, gm_msgid: u64, raw: &[u8]) -> u64 {
+        let id = {
+            let mut s = self.lock();
+            let thrid = s.remove_from_all(gm_msgid).expect("draft exists").gm_thrid;
+            s.add_draft(raw, Some(thrid))
+        };
+        self.changed();
+        id
+    }
+
+    /// The draft was sent or deleted elsewhere.
+    pub fn remove_draft(&mut self, gm_msgid: u64) {
+        self.lock().remove_from_all(gm_msgid).expect("draft exists");
+        self.changed();
+    }
+
+    /// `(gm_msgid, raw)` of every draft in All Mail, in UID order.
+    pub fn drafts(&self) -> Vec<(u64, Vec<u8>)> {
+        let s = self.lock();
+        s.folders[&SpecialUse::All]
+            .msgs
+            .values()
+            .filter(|m| m.labels.iter().any(|l| l == "\\Draft"))
+            .map(|m| {
+                (
+                    m.gm_msgid,
+                    s.raw_of.get(&m.gm_msgid).cloned().unwrap_or_default(),
+                )
+            })
+            .collect()
+    }
+
+    /// `gm_msgid`s in a folder, in UID order.
+    pub fn msgids_in(&self, folder: SpecialUse) -> Vec<u64> {
+        self.lock().folders[&folder]
+            .msgs
+            .values()
+            .map(|m| m.gm_msgid)
+            .collect()
+    }
+
+    /// The next APPEND stores the draft, but the connection breaks before
+    /// the answer.
+    pub fn lose_append_answer(&mut self) {
+        self.lock().lose_append_answer = true;
     }
 
     pub fn set_raw(&mut self, uid: u32, raw: Vec<u8>) {
@@ -449,7 +556,12 @@ impl ImapOps for FakeImap {
         if !s.folders[&name].msgs.contains_key(&uid) {
             return Err(CoreError::NotFound);
         }
-        s.raw.get(&uid).cloned().ok_or(CoreError::NotFound)
+        let msgid = s.folders[&name].msgs[&uid].gm_msgid;
+        s.raw_of
+            .get(&msgid)
+            .or_else(|| s.raw.get(&uid))
+            .cloned()
+            .ok_or(CoreError::NotFound)
     }
 
     async fn store_labels(&mut self, uids: &[u32], add: bool, labels: &[&str]) -> Result<Vec<u32>> {
@@ -567,6 +679,44 @@ impl ImapOps for FakeImap {
             .values()
             .find(|m| m.gm_msgid == gm_msgid)
             .map(|m| m.uid))
+    }
+
+    async fn search_thrid(&mut self, gm_thrid: u64) -> Result<Vec<u32>> {
+        let name = self.selected()?;
+        let mut s = self.lock();
+        s.tick()?;
+        Ok(s.folders[&name]
+            .msgs
+            .values()
+            .filter(|m| m.gm_thrid == gm_thrid)
+            .map(|m| m.uid)
+            .collect())
+    }
+
+    async fn search_message_id(&mut self, id: &str) -> Result<Vec<u32>> {
+        let name = self.selected()?;
+        let mut s = self.lock();
+        s.tick()?;
+        Ok(s.folders[&name]
+            .msgs
+            .values()
+            .filter(|m| m.message_id.as_deref().map(|i| i.trim_matches(['<', '>'])) == Some(id))
+            .map(|m| m.uid)
+            .collect())
+    }
+
+    async fn append_draft(&mut self, raw: &[u8]) -> Result<()> {
+        let lost = {
+            let mut s = self.lock();
+            s.write_tick("APPEND", "APPEND Drafts".into())?;
+            s.add_draft(raw, None);
+            std::mem::take(&mut s.lose_append_answer)
+        };
+        self.changed();
+        if lost {
+            return Err(CoreError::Imap("connection lost".into()));
+        }
+        Ok(())
     }
 }
 

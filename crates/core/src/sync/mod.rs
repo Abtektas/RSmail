@@ -1,6 +1,7 @@
 //! Keeps the local store in step with Gmail.
 
 pub mod bodies;
+pub mod drafts;
 pub mod incremental;
 pub mod initial;
 pub mod scheduler;

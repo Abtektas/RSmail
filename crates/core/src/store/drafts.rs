@@ -1,12 +1,12 @@
-//! Local drafts. The UI autosaves them; F3b will sync them with Gmail.
+//! Local drafts. The UI autosaves them; `draft_sync` keeps what Gmail has.
 
 use super::Store;
-use crate::compose::{AttachmentRef, Draft, DraftId, DraftKind};
+use crate::compose::{AttachmentRef, Draft, DraftId, DraftKind, SavedDraft};
 use crate::{AccountId, CoreError, Result};
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
 const COLS: &str = "id, kind, to_json, cc_json, bcc_json, subject, html, text, in_reply_to,
-                    \"references\", forward_of, attachments_json, updated_at";
+                    \"references\", forward_of, attachments_json, updated_at, rev, from_addr";
 
 fn bad(e: serde_json::Error) -> CoreError {
     CoreError::Parse(format!("draft: {e}"))
@@ -38,6 +38,8 @@ fn to_draft(r: &Row<'_>) -> rusqlite::Result<RawDraft> {
         forward_of: r.get::<_, Option<i64>>(10)?.map(|v| v as u64),
         attachments: Vec::new(),
         updated_at: r.get(12)?,
+        rev: r.get(13)?,
+        from: r.get(14)?,
     };
     Ok((draft, [r.get(2)?, r.get(3)?, r.get(4)?], r.get(11)?))
 }
@@ -51,81 +53,136 @@ fn finish(raw: RawDraft) -> Result<Draft> {
     Ok(d)
 }
 
+/// An upload starts this long after the last edit.
+const UPLOAD_DELAY_SECS: i64 = 10;
+/// A bigger draft is uploaded only when its panel closes, so its files do
+/// not go out again on every pause.
+const UPLOAD_ON_CLOSE_BYTES: u64 = 5 * 1024 * 1024;
+
+/// `kv` key of the highest draft ID given out.
+const LAST_ID_KEY: &str = "last_draft_id";
+
+/// Rough encoded size: base64 attachments plus the body.
+fn encoded_size(d: &Draft) -> u64 {
+    let files: u64 = d.attachments.iter().map(|a| a.size.div_ceil(3) * 4).sum();
+    files + d.html.len() as u64
+}
+
+/// Whether two drafts hold the same mail (IDs, times and revisions aside).
+fn same_content(a: &Draft, b: &Draft) -> bool {
+    let bare = |d: &Draft| Draft {
+        id: None,
+        updated_at: 0,
+        rev: 0,
+        ..d.clone()
+    };
+    bare(a) == bare(b)
+}
+
+pub(super) fn insert(tx: &Connection, acct: AccountId, d: &Draft) -> Result<DraftId> {
+    // SQLite hands out the ID of a deleted last row again. An open panel or
+    // the outbox may still hold that ID, so it must not name another mail.
+    let id = DraftId(tx.query_row(
+        "SELECT 1 + MAX(
+             COALESCE((SELECT MAX(id) FROM drafts), 0),
+             COALESCE((SELECT MAX(draft_id) FROM outbox), 0),
+             COALESCE((SELECT CAST(value AS INTEGER) FROM kv WHERE key = ?1), 0))",
+        [LAST_ID_KEY],
+        |r| r.get(0),
+    )?);
+    tx.execute(
+        "INSERT OR REPLACE INTO kv(key, value) VALUES (?1, ?2)",
+        params![LAST_ID_KEY, id.0.to_string()],
+    )?;
+    tx.execute(
+        "INSERT INTO drafts(id, account_id, updated_at, created_at) VALUES (?1, ?2, ?3, ?3)",
+        params![id.0, acct, d.updated_at],
+    )?;
+    write_content(tx, id, d)?;
+    Ok(id)
+}
+
+pub(super) fn write_content(tx: &Connection, id: DraftId, d: &Draft) -> Result<()> {
+    let json = |list: &Vec<String>| serde_json::to_string(list).map_err(bad);
+    tx.execute(
+        "UPDATE drafts SET kind = ?2, to_json = ?3, cc_json = ?4, bcc_json = ?5,
+             subject = ?6, html = ?7, text = ?8, in_reply_to = ?9,
+             \"references\" = ?10, forward_of = ?11, attachments_json = ?12,
+             updated_at = ?13, from_addr = ?14
+         WHERE id = ?1",
+        params![
+            id.0,
+            d.kind.as_str(),
+            json(&d.to)?,
+            json(&d.cc)?,
+            json(&d.bcc)?,
+            d.subject,
+            d.html,
+            d.text,
+            d.in_reply_to,
+            d.references,
+            d.forward_of.map(|v| v as i64),
+            serde_json::to_string(&d.attachments).map_err(bad)?,
+            d.updated_at,
+            d.from
+        ],
+    )?;
+    Ok(())
+}
+
+pub(super) fn read(conn: &Connection, acct: AccountId, id: DraftId) -> Result<Option<Draft>> {
+    let raw = conn
+        .query_row(
+            &format!("SELECT {COLS} FROM drafts WHERE id = ?1 AND account_id = ?2"),
+            params![id.0, acct],
+            to_draft,
+        )
+        .optional()?;
+    raw.map(finish).transpose()
+}
+
 impl Store {
-    /// Inserts a draft whose `id` is `None`, otherwise updates that row.
-    pub fn save_draft(&mut self, acct: AccountId, d: &Draft) -> Result<DraftId> {
-        let to = serde_json::to_string(&d.to).map_err(bad)?;
-        let cc = serde_json::to_string(&d.cc).map_err(bad)?;
-        let bcc = serde_json::to_string(&d.bcc).map_err(bad)?;
-        let atts = serde_json::to_string(&d.attachments).map_err(bad)?;
-        let fwd = d.forward_of.map(|v| v as i64);
-        match d.id {
-            None => {
-                self.conn.execute(
-                    "INSERT INTO drafts(account_id, kind, to_json, cc_json, bcc_json, subject,
-                         html, text, in_reply_to, \"references\", forward_of, attachments_json,
-                         updated_at, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
-                    params![
-                        acct,
-                        d.kind.as_str(),
-                        to,
-                        cc,
-                        bcc,
-                        d.subject,
-                        d.html,
-                        d.text,
-                        d.in_reply_to,
-                        d.references,
-                        fwd,
-                        atts,
-                        d.updated_at
-                    ],
+    /// Saves a draft and schedules its upload. `d.id` and `d.rev` say which
+    /// saved revision the edit started from. If Gmail's version replaced
+    /// that revision meanwhile, or the draft was removed, the edit is kept
+    /// as a draft of its own: the returned ID is then a new one.
+    pub fn save_draft(&mut self, acct: AccountId, d: &Draft) -> Result<SavedDraft> {
+        let tx = super::write_tx(&mut self.conn)?;
+        let current = match d.id {
+            Some(id) => read(&tx, acct, id)?,
+            None => None,
+        };
+        let saved = match current {
+            Some(cur) if same_content(&cur, d) => SavedDraft {
+                id: cur.id.expect("read by id"),
+                rev: cur.rev,
+            },
+            cur => {
+                let id = match cur.filter(|c| c.rev == d.rev).and_then(|c| c.id) {
+                    Some(id) => {
+                        write_content(&tx, id, d)?;
+                        tx.execute("UPDATE drafts SET rev = rev + 1 WHERE id = ?1", [id.0])?;
+                        id
+                    }
+                    None => insert(&tx, acct, d)?,
+                };
+                let after = (encoded_size(d) <= UPLOAD_ON_CLOSE_BYTES)
+                    .then_some(d.updated_at + UPLOAD_DELAY_SECS);
+                let rev = tx.query_row(
+                    "UPDATE drafts SET sync_after = ?2, sync_attempts = 0, sync_error = NULL
+                     WHERE id = ?1 RETURNING rev",
+                    params![id.0, after],
+                    |r| r.get(0),
                 )?;
-                Ok(DraftId(self.conn.last_insert_rowid()))
+                SavedDraft { id, rev }
             }
-            Some(id) => {
-                let n = self.conn.execute(
-                    "UPDATE drafts SET kind = ?3, to_json = ?4, cc_json = ?5, bcc_json = ?6,
-                         subject = ?7, html = ?8, text = ?9, in_reply_to = ?10,
-                         \"references\" = ?11, forward_of = ?12, attachments_json = ?13,
-                         updated_at = ?14
-                     WHERE id = ?1 AND account_id = ?2",
-                    params![
-                        id.0,
-                        acct,
-                        d.kind.as_str(),
-                        to,
-                        cc,
-                        bcc,
-                        d.subject,
-                        d.html,
-                        d.text,
-                        d.in_reply_to,
-                        d.references,
-                        fwd,
-                        atts,
-                        d.updated_at
-                    ],
-                )?;
-                if n == 0 {
-                    return Err(CoreError::Parse(format!("draft {} not found", id.0)));
-                }
-                Ok(id)
-            }
-        }
+        };
+        tx.commit()?;
+        Ok(saved)
     }
 
     pub fn get_draft(&self, acct: AccountId, id: DraftId) -> Result<Option<Draft>> {
-        let raw = self
-            .conn
-            .query_row(
-                &format!("SELECT {COLS} FROM drafts WHERE id = ?1 AND account_id = ?2"),
-                params![id.0, acct],
-                to_draft,
-            )
-            .optional()?;
-        raw.map(finish).transpose()
+        read(&self.conn, acct, id)
     }
 
     /// Drafts the user can still edit, newest first. A draft whose send is
@@ -142,11 +199,15 @@ impl Store {
         rows.map(|r| finish(r?)).collect()
     }
 
+    /// Deletes a draft. Its Gmail copy, if any, is due for Trash.
     pub fn delete_draft(&mut self, acct: AccountId, id: DraftId) -> Result<()> {
-        self.conn.execute(
+        let tx = super::write_tx(&mut self.conn)?;
+        super::draft_sync::trash_copies(&tx, acct, id)?;
+        tx.execute(
             "DELETE FROM drafts WHERE id = ?1 AND account_id = ?2",
             params![id.0, acct],
         )?;
+        tx.commit()?;
         Ok(())
     }
 }

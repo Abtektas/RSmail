@@ -1,5 +1,6 @@
 //! Writing mail: drafts, reply and forward prefill, and the outgoing MIME.
 
+pub mod import;
 pub mod mime;
 pub mod prefill;
 
@@ -80,6 +81,30 @@ pub struct Draft {
     pub forward_of: Option<u64>,
     pub attachments: Vec<AttachmentRef>,
     pub updated_at: i64,
+    /// Sender, if it is not the account address: a draft can come from Gmail
+    /// with another "Send mail as" address.
+    pub from: Option<String>,
+    /// The content revision this copy was read at (0: not saved yet). A save
+    /// based on an older revision becomes a draft of its own.
+    pub rev: i64,
+}
+
+/// Where a draft is after a save.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SavedDraft {
+    pub id: DraftId,
+    pub rev: i64,
+}
+
+/// What Gmail has of a draft.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DraftSync {
+    /// Gmail has a copy (maybe an older one).
+    pub in_gmail: bool,
+    /// Gmail has the latest content.
+    pub synced: bool,
+    /// Why the last upload was refused.
+    pub error: Option<String>,
 }
 
 impl Draft {

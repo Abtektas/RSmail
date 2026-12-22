@@ -31,6 +31,7 @@ impl Store {
         &mut self,
         acct: AccountId,
         draft: DraftId,
+        rev: i64,
         built: &Built,
         raw_blob: &BlobHash,
         send_after: i64,
@@ -42,7 +43,7 @@ impl Store {
             "INSERT INTO outbox(account_id, draft_id, message_id, raw_blob, rcpt_json, state,
                                 send_after)
              SELECT ?1, ?2, ?3, ?4, ?5, 'scheduled', ?6
-             WHERE EXISTS (SELECT 1 FROM drafts WHERE id = ?2 AND account_id = ?1)
+             WHERE EXISTS (SELECT 1 FROM drafts WHERE id = ?2 AND account_id = ?1 AND rev = ?7)
                AND NOT EXISTS (SELECT 1 FROM outbox
                                WHERE account_id = ?1 AND draft_id = ?2
                                  AND state IN ('scheduled', 'sending'))",
@@ -52,11 +53,13 @@ impl Store {
                 built.message_id,
                 raw_blob.0,
                 rcpt,
-                send_after
+                send_after,
+                rev
             ],
         )?;
         if added == 0 {
             return Err(match self.get_draft(acct, draft)? {
+                Some(d) if d.rev != rev => ComposeError::Changed.into(),
                 Some(_) => ComposeError::AlreadyQueued.into(),
                 None => CoreError::NotFound,
             });
@@ -124,9 +127,15 @@ impl Store {
         )? == 1)
     }
 
-    /// The message is in Gmail: mark the row sent and drop its draft.
+    /// The message is in Gmail: mark the row sent and drop its draft. The
+    /// draft's Gmail copy is due for Trash.
     pub fn finish_send(&mut self, acct: AccountId, id: OutboxId, now: i64) -> Result<()> {
         let tx = super::write_tx(&mut self.conn)?;
+        let draft: i64 =
+            tx.query_row("SELECT draft_id FROM outbox WHERE id = ?1", [id.0], |r| {
+                r.get(0)
+            })?;
+        super::draft_sync::trash_copies(&tx, acct, DraftId(draft))?;
         tx.execute(
             "DELETE FROM drafts WHERE account_id = ?1
                AND id = (SELECT draft_id FROM outbox WHERE id = ?2)",
