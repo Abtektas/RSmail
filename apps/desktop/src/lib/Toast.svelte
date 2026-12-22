@@ -6,7 +6,7 @@
 {#if $toastState}
   <div class="toast" role="status">
     <span>{$toastState.text}</span>
-    {#if $toastState.token}
+    {#if $toastState.token || $toastState.undo}
       <button onclick={undoLatest}>{strings.undo}</button>
     {/if}
   </div>

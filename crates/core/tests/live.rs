@@ -352,3 +352,53 @@ async fn live_idle_probe() {
         }
     }
 }
+
+/// Sends one mail to the account itself and finds it by Message-ID.
+#[tokio::test]
+#[ignore = "needs MAILCLIENT_LIVE=1 and a real account"]
+async fn live_smtp_send_to_self() {
+    use rsmail_core::blobs::BlobStore;
+    use rsmail_core::compose::mime::build;
+    use rsmail_core::compose::{Draft, DraftKind};
+    use rsmail_core::smtp::{GmailSmtp, SmtpSender};
+
+    let Some(email) = live_env() else { return };
+    let tm = Arc::new(tokens(&email).await);
+    let dir = tempfile::tempdir().unwrap();
+    let blobs = BlobStore::new(dir.path().join("blobs"));
+    let draft = Draft {
+        id: None,
+        kind: DraftKind::New,
+        to: vec![email.clone()],
+        cc: vec![],
+        bcc: vec![],
+        subject: "RSmail F3 live send".into(),
+        html: "<p>RSmail F3 live send test.</p>".into(),
+        text: String::new(),
+        in_reply_to: None,
+        references: None,
+        forward_of: None,
+        attachments: vec![],
+        updated_at: 0,
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let built = build(&draft, &email, &blobs, now).unwrap();
+    GmailSmtp::new(tm.clone(), email.clone())
+        .send(&email, &built.envelope, &built.raw)
+        .await
+        .unwrap();
+
+    let mut imap = GmailSession::connect(&email, tm.as_ref()).await.unwrap();
+    imap.select(SpecialUse::All).await.unwrap();
+    let key = format!("rfc822msgid:{}", built.message_id.trim_matches(['<', '>']));
+    for _ in 0..30 {
+        if !imap.search_raw(&key).await.unwrap().is_empty() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    panic!("sent mail not found in Gmail within 30 s");
+}

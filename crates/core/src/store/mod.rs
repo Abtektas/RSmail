@@ -1,10 +1,14 @@
 //! Local SQLite store: schema, message metadata, thread summaries, search.
 
+mod contacts;
+mod drafts;
 mod migrations;
 mod ops;
+mod outbox;
 mod threads;
 
 pub use ops::*;
+pub use outbox::{OutboxId, OutboxRow};
 pub use threads::{Category, ThreadCursor, ThreadSummary, View};
 
 use crate::blobs::BlobHash;

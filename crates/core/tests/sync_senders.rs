@@ -8,9 +8,10 @@ use rsmail_core::blobs::BlobStore;
 use rsmail_core::events::{CoreEvent, EventBus};
 use rsmail_core::gmail::SpecialUse;
 use rsmail_core::mime;
+use rsmail_core::smtp::NoSmtp;
 use rsmail_core::store::{Flags, MessageMeta, Sender, Store};
 use rsmail_core::sync::initial;
-use rsmail_core::sync::scheduler::{Scheduler, SchedulerConfig};
+use rsmail_core::sync::scheduler::{Outbound, Scheduler, SchedulerConfig};
 use rsmail_core::sync::senders::{self, SenderCursor};
 use rsmail_core::testing::FakeImap;
 use std::sync::Arc;
@@ -238,6 +239,10 @@ async fn scheduler_fills_an_upgraded_mailbox() {
         BlobStore::new(f.dir.path().join("blobs")),
         bus,
         Arc::default(),
+        Outbound {
+            smtp: Arc::new(NoSmtp),
+            from: "user@example.com".into(),
+        },
     );
     tokio::time::sleep(Duration::from_secs(30)).await;
     handle.shutdown().await;

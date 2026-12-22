@@ -6,7 +6,7 @@
     plain,
     images,
     onlink,
-  }: { msgid: string; plain: boolean; images: boolean; onlink: (url: string, text: string) => void } = $props();
+  }: { msgid: string; plain: boolean; images: boolean; onlink: (url: string) => void } = $props();
 
   let frame = $state<HTMLIFrameElement | null>(null);
   let height = $state(120);
@@ -16,7 +16,7 @@
     const m = acceptFrameMessage(ev, frame?.contentWindow);
     if (!m) return;
     if ('h' in m) height = Math.ceil(m.h);
-    else onlink(m.open, m.text);
+    else onlink(m.open);
   }
 </script>
 

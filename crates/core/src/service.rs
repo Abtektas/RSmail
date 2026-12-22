@@ -4,20 +4,27 @@
 
 use crate::auth::{KeychainStore, OAuthClient, TokenManager};
 use crate::blobs::BlobStore;
+use crate::compose::mime::build;
+use crate::compose::prefill::{self, Original};
+use crate::compose::{AttachmentRef, Draft, DraftId};
 use crate::events::{CoreEvent, EventBus, SyncHealth};
 use crate::gmail::{GmailSession, Idle, ImapOps, SpecialUse, trusted_sender};
 use crate::lock::SyncLock;
-use crate::mime::{self, ParsedMessage, PartInfo};
+use crate::mime::{self, Disposition, ParsedMessage, PartInfo};
 use crate::ops;
+use crate::outbox;
 use crate::remote::RemoteFetcher;
 use crate::render::{self, RemotePolicy, RenderOpts, Rendered};
 use crate::search::{SearchHit, parse_query};
+use crate::smtp::{GmailSmtp, NoSmtp, SmtpSender};
 use crate::store::{
-    Action, Applied, BodyState, MessageSummary, OpId, Scope, Store, ThreadCursor, ThreadSummary,
-    View,
+    Action, Applied, BodyState, MessageSummary, OpId, OutboxId, Scope, Store, ThreadCursor,
+    ThreadSummary, View,
 };
 use crate::sync::incremental::{self, SyncReport};
-use crate::sync::scheduler::{LAST_SYNC_KEY, Scheduler, SchedulerConfig, SchedulerHandle};
+use crate::sync::scheduler::{
+    LAST_SYNC_KEY, Outbound, Scheduler, SchedulerConfig, SchedulerHandle,
+};
 use crate::sync::{initial, unix_now};
 use crate::{AccountId, AuthError, CoreError, Result};
 use std::future::Future;
@@ -30,6 +37,8 @@ use tokio::sync::{Notify, broadcast};
 const CLIENT_SECRET_KEY: &str = "client_secret_path";
 /// Longest wait for one on-demand IMAP step (connect, or select + fetch).
 const ON_DEMAND_TIMEOUT: Duration = Duration::from_secs(20);
+/// Seconds a sent mail waits so the user can undo it.
+pub const UNDO_SEND_SECS: i64 = 10;
 /// Most bytes of remote images kept in the cache; the oldest go first.
 const REMOTE_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
 /// Remote image requests of one mail served at once; the rest wait.
@@ -93,8 +102,9 @@ pub struct MailService<S> {
     /// load `mail://localhost/remote/…`, at most
     /// [`REMOTE_IMAGES_AT_ONCE`] at a time.
     remote_ok: std::sync::Mutex<std::collections::HashMap<u64, Arc<tokio::sync::Semaphore>>>,
-    /// Tells the sync worker that an action is waiting.
+    /// Tells the sync worker that an action or a send is waiting.
     ops_queued: Arc<Notify>,
+    smtp: Arc<dyn SmtpSender>,
 }
 
 /// `~/Library/Application Support/mailclient`.
@@ -144,10 +154,12 @@ impl MailService<GmailSession> {
             email,
         ));
         let email = email.to_owned();
-        Self::with_connector(data_dir, &email.clone(), move || {
+        let smtp = Arc::new(GmailSmtp::new(tm.clone(), email.clone()));
+        Ok(Self::with_connector(data_dir, &email.clone(), move || {
             let (tm, email) = (tm.clone(), email.clone());
             async move { GmailSession::connect(&email, &tm).await }
-        })
+        })?
+        .with_smtp(smtp))
     }
 }
 
@@ -178,7 +190,14 @@ where
             remote: RemoteFetcher::new(),
             remote_ok: Default::default(),
             ops_queued: Arc::new(Notify::new()),
+            smtp: Arc::new(NoSmtp),
         })
+    }
+
+    /// Sends mail through `smtp` (tests use a fake server).
+    pub fn with_smtp(mut self, smtp: Arc<dyn SmtpSender>) -> Self {
+        self.smtp = smtp;
+        self
     }
 
     pub fn account(&self) -> AccountId {
@@ -211,6 +230,10 @@ where
             self.blobs.clone(),
             self.bus.clone(),
             self.ops_queued.clone(),
+            Outbound {
+                smtp: self.smtp.clone(),
+                from: self.email.clone(),
+            },
         )
         .hold(lock))
     }
@@ -222,7 +245,20 @@ where
         let mut store = Store::open(&self.db_path())?;
         let report = self
             .with_conn(async |conn| {
-                ops::drain(conn, &mut store, self.acct, &self.bus, unix_now()).await?;
+                let now = unix_now();
+                let smtp = self.smtp.as_ref();
+                outbox::send_due(
+                    conn,
+                    smtp,
+                    &mut store,
+                    &self.blobs,
+                    self.acct,
+                    &self.email,
+                    &self.bus,
+                    now,
+                )
+                .await?;
+                ops::drain(conn, &mut store, self.acct, &self.bus, now).await?;
                 let synced = SpecialUse::SYNCED.map(SpecialUse::attr);
                 if !store.initial_sync_done(self.acct, &synced)? {
                     initial::run(conn, &mut store, self.acct, self.cfg.initial_window).await?;
@@ -582,6 +618,184 @@ where
         })
     }
 
+    // ---- Compose ----
+
+    /// Saves (inserts or updates) a draft, stamped with the current time.
+    pub fn save_draft(&self, mut draft: Draft) -> Result<DraftId> {
+        draft.updated_at = unix_now();
+        self.lock().save_draft(self.acct, &draft)
+    }
+
+    pub fn get_draft(&self, id: DraftId) -> Result<Option<Draft>> {
+        self.lock().get_draft(self.acct, id)
+    }
+
+    /// Drafts not waiting in the outbox, newest first.
+    pub fn list_drafts(&self) -> Result<Vec<Draft>> {
+        self.lock().list_drafts(self.acct)
+    }
+
+    pub fn discard_draft(&self, id: DraftId) -> Result<()> {
+        self.lock().delete_draft(self.acct, id)
+    }
+
+    /// A reply (or reply all) draft, not yet saved. The original body is
+    /// downloaded first if it is not cached. `tz_offset_secs` is the local
+    /// UTC offset for the quote line.
+    pub async fn new_reply(&self, gm_msgid: u64, all: bool, tz_offset_secs: i32) -> Result<Draft> {
+        let (orig, _) = self.original(gm_msgid).await?;
+        Ok(prefill::reply(&orig, &self.email, all, tz_offset_secs))
+    }
+
+    /// A forward draft carrying the original attachments, not yet saved.
+    /// Fails if the original cannot be downloaded: a forward without its
+    /// attachments must not be offered.
+    pub async fn new_forward(&self, gm_msgid: u64, tz_offset_secs: i32) -> Result<Draft> {
+        let (orig, raw) = self.original(gm_msgid).await?;
+        let mut draft = prefill::forward(&orig, tz_offset_secs);
+        for part in mime::parse(&raw).parts {
+            if part.disposition != Disposition::Attachment {
+                continue;
+            }
+            let bytes = mime::part_bytes(&raw, part.idx).ok_or(CoreError::NotFound)?;
+            draft.attachments.push(AttachmentRef {
+                blob: self.blobs.put(&bytes)?,
+                name: part
+                    .filename
+                    .unwrap_or_else(|| format!("attachment-{}", part.idx)),
+                mime: part.mime,
+                size: bytes.len() as u64,
+            });
+        }
+        Ok(draft)
+    }
+
+    /// What prefill needs, and the raw message.
+    async fn original(&self, gm_msgid: u64) -> Result<(Original, Vec<u8>)> {
+        let parsed = self.get_message_body(gm_msgid).await?;
+        let h = self
+            .lock()
+            .raw_blob(self.acct, gm_msgid)?
+            .ok_or(CoreError::NotFound)?;
+        let raw = self.blobs.get(&h)?;
+        let m = self.get_message(gm_msgid)?;
+        let hdr = mail_parser::MessageParser::default().parse_headers(&raw);
+        let id = |s: &str| format!("<{s}>");
+        let (reply_to, message_id, references) = match &hdr {
+            Some(h) => (
+                h.reply_to()
+                    .and_then(|a| a.first())
+                    .and_then(|a| a.address())
+                    .map(|a| a.to_owned()),
+                h.message_id().map(id),
+                h.references().map(|r| {
+                    (0..r.len())
+                        .filter_map(|i| r.get(i))
+                        .map(id)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                }),
+            ),
+            None => (None, None, None),
+        };
+        // From the headers, not the row: rows synced before the sender
+        // fields existed have no address.
+        let sender = hdr
+            .as_ref()
+            .and_then(trusted_sender)
+            .map(|(name, addr)| match name {
+                Some(name) => format!("{name} <{addr}>"),
+                None => addr,
+            });
+        let orig = Original {
+            gm_msgid,
+            from: sender.clone().unwrap_or(m.from.raw),
+            sender,
+            reply_to,
+            to: m.to,
+            cc: m.cc,
+            subject: m.subject,
+            date: m.date,
+            message_id,
+            references: references.filter(|r| !r.is_empty()),
+            html: parsed.html.as_deref().map(ammonia::clean),
+            text: parsed.text,
+        };
+        Ok((orig, raw))
+    }
+
+    /// Reads files into the blob store. Bytes never cross the UI bridge:
+    /// the UI passes paths.
+    pub fn attach_files(&self, paths: Vec<PathBuf>) -> Result<Vec<AttachmentRef>> {
+        paths
+            .iter()
+            .map(|p| {
+                let bytes = std::fs::read(p)?;
+                Ok(AttachmentRef {
+                    blob: self.blobs.put(&bytes)?,
+                    name: p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "attachment".into()),
+                    mime: mime_of(p).into(),
+                    size: bytes.len() as u64,
+                })
+            })
+            .collect()
+    }
+
+    /// Builds the message and queues it to go out after the undo window.
+    /// A draft that cannot be sent (no recipient, bad address, too large)
+    /// fails here, before anything is queued.
+    pub fn send(&self, id: DraftId) -> Result<OutboxId> {
+        let draft = self.get_draft(id)?.ok_or(CoreError::NotFound)?;
+        let now = unix_now();
+        let built = build(&draft, &self.email, &self.blobs, now)?;
+        let raw = self.blobs.put(&built.raw)?;
+        let out = self
+            .lock()
+            .enqueue_send(self.acct, id, &built, &raw, now + UNDO_SEND_SECS)?;
+        // The worker sets its timer for the end of the window.
+        self.ops_queued.notify_one();
+        self.bus.emit(CoreEvent::OutboxChanged);
+        Ok(out)
+    }
+
+    /// Undo send: true if it was stopped in time and the draft is back.
+    pub fn cancel_send(&self, id: OutboxId) -> Result<bool> {
+        let stopped = self.lock().cancel_send(id)?;
+        if stopped {
+            self.bus.emit(CoreEvent::OutboxChanged);
+        }
+        Ok(stopped)
+    }
+
+    /// Sends queued mail due by `now` (unix seconds) in the foreground.
+    /// Returns how many reached Gmail.
+    pub async fn send_due(&self, now: i64) -> Result<u32> {
+        let mut store = Store::open(&self.db_path())?;
+        self.with_conn(async |conn| {
+            outbox::send_due(
+                conn,
+                self.smtp.as_ref(),
+                &mut store,
+                &self.blobs,
+                self.acct,
+                &self.email,
+                &self.bus,
+                now,
+            )
+            .await
+        })
+        .await
+    }
+
+    /// Addresses for the To/Cc/Bcc fields, most used first.
+    pub fn address_suggestions(&self, prefix: &str, limit: u32) -> Result<Vec<String>> {
+        self.lock()
+            .address_suggestions(self.acct, &self.email, prefix, limit)
+    }
+
     /// Runs `op` on the on-demand connection, connecting if needed. A
     /// failed or stalled operation drops the connection so the next call
     /// reconnects: after sleep or a network change the old one can be
@@ -602,5 +816,39 @@ where
             *slot = Some(conn);
         }
         out
+    }
+}
+
+/// MIME type from the file extension; the common ones, else binary.
+fn mime_of(path: &Path) -> &'static str {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "pdf" => "application/pdf",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "heic" => "image/heic",
+        "svg" => "image/svg+xml",
+        "txt" | "log" => "text/plain",
+        "md" => "text/markdown",
+        "csv" => "text/csv",
+        "html" | "htm" => "text/html",
+        "ics" => "text/calendar",
+        "json" => "application/json",
+        "zip" => "application/zip",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "mp3" => "audio/mpeg",
+        "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
+        _ => "application/octet-stream",
     }
 }
