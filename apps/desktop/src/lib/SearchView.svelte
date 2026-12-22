@@ -2,7 +2,7 @@
   import { typingIn } from './keys';
   import { api, type Hit } from './api';
   import AnswerSlot from './AnswerSlot.svelte';
-  import { formatListDate, senderNames } from './format';
+  import { formatListDate, senderName } from './format';
   import Highlighted from './Highlighted.svelte';
   import { isNavKey, nextIndex } from './listNav';
   import { run, type SearchState } from './searchFlow';
@@ -51,7 +51,7 @@
     }}
     onkeydown={() => {}}
   >
-    <div class="f">{senderNames(h.from)}</div>
+    <div class="f">{senderName(h.from)}</div>
     <div class="t">
       <b><Highlighted segments={h.subject} /></b>
       {#if h.snippet.length}<div class="snip"><Highlighted segments={h.snippet} /></div>{/if}

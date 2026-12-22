@@ -2,6 +2,14 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
 /** Gmail ids exceed 2^53, so they travel as strings. */
+export interface Sender {
+  name: string | null;
+  /** Null when `From:` did not clearly name one address. */
+  address: string | null;
+  /** Shown when there is no address. */
+  raw: string;
+}
+
 export type Id = string;
 
 export interface Health {
@@ -48,7 +56,7 @@ export interface Thread {
   thrid: Id;
   lastDate: number;
   subject: string;
-  participants: string;
+  participants: Sender[];
   unread: boolean;
   messageCount: number;
   snippet: string | null;
@@ -62,7 +70,7 @@ export interface Cursor {
 
 export interface Message {
   msgid: Id;
-  from: string;
+  from: Sender;
   to: string[];
   cc: string[];
   date: number;
@@ -100,7 +108,7 @@ export interface Segment {
 export interface Hit {
   thrid: Id;
   msgid: Id;
-  from: string;
+  from: Sender;
   date: number;
   subject: Segment[];
   snippet: Segment[];

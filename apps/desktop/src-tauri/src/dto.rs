@@ -7,7 +7,7 @@ use rsmail_core::events::{SyncHealth, SyncProblem};
 use rsmail_core::search::{SearchHit, Segment};
 use rsmail_core::service::ThreadDetail;
 use rsmail_core::store::{
-    Action, Category, Flags, MessageSummary, Scope, ThreadCursor, ThreadSummary, View,
+    Action, Category, Flags, MessageSummary, Scope, Sender, ThreadCursor, ThreadSummary, View,
 };
 use serde::{Deserialize, Serialize};
 
@@ -175,7 +175,7 @@ pub struct Thread {
     pub thrid: String,
     pub last_date: i64,
     pub subject: String,
-    pub participants: String,
+    pub participants: Vec<Sender>,
     pub unread: bool,
     pub message_count: u32,
     pub snippet: Option<String>,
@@ -201,7 +201,7 @@ impl From<ThreadSummary> for Thread {
 #[serde(rename_all = "camelCase")]
 pub struct Message {
     pub msgid: String,
-    pub from: String,
+    pub from: Sender,
     pub to: Vec<String>,
     pub cc: Vec<String>,
     pub date: i64,
@@ -273,7 +273,7 @@ pub fn parse_id(s: &str) -> Result<u64, String> {
 pub struct Hit {
     pub thrid: String,
     pub msgid: String,
-    pub from: String,
+    pub from: Sender,
     pub date: i64,
     pub subject: Vec<Segment>,
     pub snippet: Vec<Segment>,

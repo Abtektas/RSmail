@@ -199,6 +199,12 @@ fn link_allowed(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn webview_has_no_opener_permission() {
+        // The webview must not open URLs around the link confirmation.
+        assert!(!include_str!("../capabilities/default.json").contains("opener:"));
+    }
+
+    #[test]
     fn open_link_allows_only_web_and_mail() {
         use super::link_allowed;
         assert!(link_allowed("https://dnb.no/x"));
