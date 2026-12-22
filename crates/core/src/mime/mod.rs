@@ -3,6 +3,7 @@
 //! Parsing never panics and never fails outright: what cannot be read is
 //! reported in `warnings`, and the raw message is always kept.
 
+use mail_parser::decoders::html::html_to_text;
 use mail_parser::{MessageParser, MessagePart, PartKind};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -151,6 +152,141 @@ fn part_info(part: &MessagePart<'_>) -> Option<PartInfo> {
         content_id: part.content_id().map(str::to_owned),
         disposition,
     })
+}
+
+/// Names that make a `<...>` markup in [`readable_text`].
+const HTML_TAGS: &[&str] = &[
+    "!doctype",
+    "?xml",
+    "a",
+    "abbr",
+    "address",
+    "area",
+    "article",
+    "aside",
+    "b",
+    "bdi",
+    "bdo",
+    "big",
+    "blockquote",
+    "body",
+    "br",
+    "button",
+    "caption",
+    "center",
+    "cite",
+    "code",
+    "col",
+    "colgroup",
+    "dd",
+    "del",
+    "details",
+    "dfn",
+    "div",
+    "dl",
+    "dt",
+    "em",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "font",
+    "footer",
+    "form",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "head",
+    "header",
+    "hr",
+    "html",
+    "i",
+    "iframe",
+    "img",
+    "input",
+    "ins",
+    "kbd",
+    "label",
+    "legend",
+    "li",
+    "link",
+    "main",
+    "map",
+    "mark",
+    "meta",
+    "nav",
+    "nobr",
+    "noscript",
+    "o:p",
+    "ol",
+    "option",
+    "p",
+    "path",
+    "picture",
+    "pre",
+    "q",
+    "s",
+    "samp",
+    "script",
+    "section",
+    "select",
+    "small",
+    "source",
+    "span",
+    "strike",
+    "strong",
+    "style",
+    "sub",
+    "summary",
+    "sup",
+    "svg",
+    "table",
+    "tbody",
+    "td",
+    "template",
+    "textarea",
+    "tfoot",
+    "th",
+    "thead",
+    "time",
+    "title",
+    "tr",
+    "tt",
+    "u",
+    "ul",
+    "var",
+    "video",
+    "wbr",
+];
+
+/// Body text as a person should read it: HTML that a sender put in it is
+/// removed and entities are decoded. Angle brackets that do not form an HTML
+/// tag (addresses, URLs, `a < b`) stay.
+pub(crate) fn readable_text(text: &str) -> String {
+    let mut pieces = text.split('<');
+    let mut escaped = String::with_capacity(text.len());
+    escaped.push_str(pieces.next().unwrap_or_default());
+    for rest in pieces {
+        escaped.push_str(if starts_markup(rest) { "<" } else { "&lt;" });
+        escaped.push_str(rest);
+    }
+    html_to_text(&escaped)
+}
+
+/// Whether `rest`, the text between one `<` and the next, continues the
+/// first one as a tag or a comment.
+fn starts_markup(rest: &str) -> bool {
+    if rest.starts_with("!--") || rest.starts_with("![") {
+        return true;
+    }
+    let tag = rest.strip_prefix('/').unwrap_or(rest);
+    let name = tag
+        .split(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
+        .next()
+        .unwrap_or_default();
+    rest.contains('>') && HTML_TAGS.iter().any(|t| t.eq_ignore_ascii_case(name))
 }
 
 /// The decoded bytes of part `idx` (as listed in [`ParsedMessage::parts`]).

@@ -1366,9 +1366,18 @@ fn set_labels(tx: &Transaction, acct: AccountId, message_id: i64, labels: &[Stri
     Ok(())
 }
 
-/// The first ~200 characters of the body, whitespace collapsed.
+/// The first ~200 characters of the readable body, whitespace collapsed.
 fn snippet(text: &str) -> String {
-    text.split_whitespace()
+    // Mailers pad their preview line with words that show nothing.
+    let invisible = |c| {
+        matches!(
+            c,
+            '\u{ad}' | '\u{34f}' | '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}'
+        )
+    };
+    crate::mime::readable_text(text)
+        .split_whitespace()
+        .filter(|word| !word.chars().all(invisible))
         .collect::<Vec<_>>()
         .join(" ")
         .chars()
