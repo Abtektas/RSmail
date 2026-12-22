@@ -2,14 +2,15 @@ mod common;
 
 use common::{fixture, meta};
 use rsmail_core::blobs::BlobStore;
-use rsmail_core::events::{CoreEvent, EventBus};
+use rsmail_core::events::{CoreEvent, EventBus, SyncProblem};
 use rsmail_core::gmail::SpecialUse;
-use rsmail_core::store::{Action, Flags, Scope, Store};
+use rsmail_core::store::{Action, Category, Flags, Scope, Store, View};
+use rsmail_core::sync::scheduler::Outbound;
 use rsmail_core::sync::scheduler::{Scheduler, SchedulerConfig, SchedulerHandle};
-use rsmail_core::testing::FakeImap;
+use rsmail_core::testing::{FakeImap, FakeSmtp};
 use rsmail_core::{AuthError, CoreError};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::sync::broadcast::Receiver;
@@ -21,8 +22,11 @@ struct Run {
     handle: SchedulerHandle,
     rx: Receiver<CoreEvent>,
     connects: Arc<AtomicUsize>,
+    /// Set to let connects succeed that `fail` made fail.
+    healed: Arc<AtomicBool>,
     ops_queued: Arc<Notify>,
     db: std::path::PathBuf,
+    smtp: FakeSmtp,
     _dir: tempfile::TempDir,
 }
 
@@ -40,10 +44,12 @@ fn start(fake: FakeImap, fail: Option<fn() -> CoreError>) -> Run {
     let bus = EventBus::new();
     let rx = bus.subscribe();
     let connects = Arc::new(AtomicUsize::new(0));
-    let (c, shared) = (connects.clone(), fake.clone());
+    let healed = Arc::new(AtomicBool::new(false));
+    let (c, h, shared) = (connects.clone(), healed.clone(), fake.clone());
     let connect = move || {
         c.fetch_add(1, Ordering::SeqCst);
         let conn = shared.clone();
+        let fail = fail.filter(|_| !h.load(Ordering::SeqCst));
         async move {
             match fail {
                 Some(e) => Err(e()),
@@ -53,6 +59,7 @@ fn start(fake: FakeImap, fail: Option<fn() -> CoreError>) -> Run {
     };
     let ops_queued = Arc::new(Notify::new());
     let db = f.dir.path().join("mail.db");
+    let smtp = FakeSmtp::new();
     let handle = Scheduler::spawn(
         SchedulerConfig::default(),
         f.acct,
@@ -61,14 +68,20 @@ fn start(fake: FakeImap, fail: Option<fn() -> CoreError>) -> Run {
         blobs,
         bus,
         ops_queued.clone(),
+        Outbound {
+            smtp: Arc::new(smtp.clone()),
+            from: "user@example.com".into(),
+        },
     );
     Run {
         fake,
         handle,
         rx,
         connects,
+        healed,
         ops_queued,
         db,
+        smtp,
         _dir: f.dir,
     }
 }
@@ -79,6 +92,17 @@ fn drain(rx: &mut Receiver<CoreEvent>) -> Vec<CoreEvent> {
         out.push(e);
     }
     out
+}
+
+/// The `problem` of every status, oldest first.
+fn problems(events: &[CoreEvent]) -> Vec<Option<SyncProblem>> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            CoreEvent::SyncStatus(h) => Some(h.problem.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 fn new_mail(events: &[CoreEvent]) -> Vec<u64> {
@@ -306,6 +330,9 @@ async fn auth_required_emitted_on_invalid_grant_and_loop_pauses() {
     tokio::time::sleep(30 * MIN).await;
     let events = drain(&mut r.rx);
     assert!(events.iter().any(|e| matches!(e, CoreEvent::AuthRequired)));
+    let told = problems(&events);
+    assert!(!told.is_empty());
+    assert!(told.iter().all(|p| *p == Some(SyncProblem::SignedOut)));
     let paused_at = r.connects.load(Ordering::SeqCst);
     assert!(paused_at <= 2, "no retry loop: {paused_at} connects");
     r.handle.wake_now();
@@ -376,5 +403,243 @@ async fn op_notify_stops_body_slice() {
         1,
         "the slice would take ~20 s more"
     );
+    r.handle.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn changes_of_a_failed_pass_are_announced() {
+    let mut r = start(mailbox(3), None);
+    tokio::time::sleep(MIN).await;
+    drain(&mut r.rx);
+    // The next pass stores the label change of All Mail, then loses the
+    // connection when it selects the next folder: the fifth call, after a
+    // new IDLE, two SELECTs of All Mail and the CHANGEDSINCE fetch.
+    r.fake.set_labels(2, &[]);
+    r.fake.fail_after(4);
+    tokio::time::sleep(3 * MIN).await;
+    assert_eq!(r.connects.load(Ordering::SeqCst), 3, "the pass failed");
+    assert!(
+        drain(&mut r.rx)
+            .iter()
+            .any(|e| matches!(e, CoreEvent::ThreadsChanged(_)))
+    );
+    r.handle.shutdown().await;
+}
+
+/// Real time: the outbox runs on wall-clock seconds.
+#[tokio::test]
+async fn scheduler_wakes_for_due_send() {
+    use rsmail_core::compose::Draft;
+    use rsmail_core::compose::mime::build;
+
+    let r = start(mailbox(1), None);
+    let mut store = Store::open(&r.db).unwrap();
+    let acct = store.ensure_account("user@example.com").unwrap();
+    let blobs = BlobStore::new(r._dir.path().join("blobs"));
+    let draft = Draft {
+        to: vec!["bob@example.com".into()],
+        subject: "Hi".into(),
+        html: "<p>x</p>".into(),
+        ..Draft::default()
+    };
+    let id = store.save_draft(acct, &draft).unwrap();
+    let built = build(&draft, "user@example.com", &blobs, 0).unwrap();
+    let raw = blobs.put(&built.raw).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    store.enqueue_send(acct, id, &built, &raw, now + 1).unwrap();
+    // What `MailService::send` does; no IDLE change follows.
+    r.ops_queued.notify_one();
+    for _ in 0..40 {
+        if !r.smtp.sent().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(r.smtp.sent().len(), 1, "sent within 4 s of queueing");
+    r.handle.shutdown().await;
+}
+
+/// Real time: the outbox runs on wall-clock seconds. A send queued with
+/// an undo window cuts the running step short, but the next pass finds it
+/// not due yet; when the window ends, the long step must stop again.
+#[tokio::test]
+async fn due_send_stops_body_slice() {
+    use rsmail_core::compose::Draft;
+    use rsmail_core::compose::mime::build;
+
+    let mut fake = mailbox(100);
+    for uid in 1..=100 {
+        fake.set_raw(uid, format!("Subject: m{uid}\r\n\r\nbody\r\n").into_bytes());
+    }
+    fake.set_fetch_delay(Duration::from_secs(1));
+    let r = start(fake, None);
+    // Headers done; a slice of 25 bodies at 1 s each is running.
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    let mut store = Store::open(&r.db).unwrap();
+    let acct = store.ensure_account("user@example.com").unwrap();
+    let blobs = BlobStore::new(r._dir.path().join("blobs"));
+    let draft = Draft {
+        to: vec!["bob@example.com".into()],
+        subject: "Hi".into(),
+        html: "<p>x</p>".into(),
+        ..Draft::default()
+    };
+    let id = store.save_draft(acct, &draft).unwrap();
+    let built = build(&draft, "user@example.com", &blobs, 0).unwrap();
+    let raw = blobs.put(&built.raw).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    store.enqueue_send(acct, id, &built, &raw, now + 3).unwrap();
+    r.ops_queued.notify_one();
+    for _ in 0..80 {
+        if !r.smtp.sent().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        r.smtp.sent().len(),
+        1,
+        "due in 3 s; a new 25-body slice would hold it ~25 s"
+    );
+    r.handle.shutdown().await;
+}
+
+/// Real time. While Gmail cannot be reached no pass gets to the outbox;
+/// a due mail must not sit there unseen.
+#[tokio::test]
+async fn due_send_while_offline_tells_the_user() {
+    use rsmail_core::compose::Draft;
+    use rsmail_core::compose::mime::build;
+
+    let mut r = start(
+        mailbox(1),
+        Some(|| CoreError::Io(std::io::ErrorKind::ConnectionRefused.into())),
+    );
+    let mut store = Store::open(&r.db).unwrap();
+    let acct = store.ensure_account("user@example.com").unwrap();
+    let blobs = BlobStore::new(r._dir.path().join("blobs"));
+    let draft = Draft {
+        to: vec!["bob@example.com".into()],
+        subject: "Hi".into(),
+        html: "<p>x</p>".into(),
+        ..Draft::default()
+    };
+    let id = store.save_draft(acct, &draft).unwrap();
+    let built = build(&draft, "user@example.com", &blobs, 0).unwrap();
+    let raw = blobs.put(&built.raw).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    store.enqueue_send(acct, id, &built, &raw, now).unwrap();
+    let mut told = false;
+    for _ in 0..40 {
+        told |= drain(&mut r.rx)
+            .iter()
+            .any(|e| matches!(e, CoreEvent::SendRetrying { draft_id, .. } if *draft_id == id.0));
+        if told {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(told, "no word on the queued mail within 4 s");
+    r.handle.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn status_names_a_keychain_error_until_sync_works() {
+    let mut r = start(
+        mailbox(1),
+        Some(|| CoreError::Auth(AuthError::Keychain("locked".into()))),
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        problems(&drain(&mut r.rx)),
+        [Some(SyncProblem::Keychain("locked".into()))],
+        "the first failure says why"
+    );
+    r.healed.store(true, Ordering::SeqCst);
+    tokio::time::sleep(MIN).await;
+    assert_eq!(problems(&drain(&mut r.rx)).last(), Some(&None));
+    r.handle.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn downloaded_body_refreshes_the_row() {
+    let mut r = start(mailbox(1), None);
+    tokio::time::sleep(MIN).await;
+    drain(&mut r.rx);
+    r.fake.set_fetch_delay(Duration::from_secs(1));
+    r.fake
+        .set_raw(2, b"Subject: s\r\n\r\nsnippet text\r\n".to_vec());
+    r.fake
+        .add(meta(2, 7, 2, Flags::empty(), &["\\Inbox", "\\Sent"]));
+    // Headers first, the body a second later. Read the store at each event,
+    // as the list does.
+    let store = Store::open(&r.db).unwrap();
+    let mut seen = Vec::new();
+    while let Ok(Ok(e)) = tokio::time::timeout(Duration::from_secs(5), r.rx.recv()).await {
+        if matches!(&e, CoreEvent::ThreadsChanged(ids) if ids.contains(&7)) {
+            let rows = store
+                .list_threads(1, View::Inbox(Category::Primary), None, 10)
+                .unwrap();
+            seen.push(rows[0].snippet.clone());
+        }
+    }
+    assert_eq!(
+        seen.last().cloned().flatten().as_deref(),
+        Some("snippet text"),
+        "{seen:?}"
+    );
+    r.handle.shutdown().await;
+}
+
+/// Gmail can add `\Inbox` to a mail to oneself after the mail is in All
+/// Mail, without an IDLE notice. Real time: the outbox runs on wall-clock
+/// seconds.
+#[tokio::test]
+async fn late_inbox_label_is_seen_soon_after_a_send() {
+    use rsmail_core::compose::Draft;
+    use rsmail_core::compose::mime::build;
+
+    let mut fake = mailbox(1);
+    fake.set_idle_blind(true);
+    let mut r = start(fake, None);
+    let mut store = Store::open(&r.db).unwrap();
+    let acct = store.ensure_account("user@example.com").unwrap();
+    let blobs = BlobStore::new(r._dir.path().join("blobs"));
+    let draft = Draft {
+        to: vec!["user@example.com".into()],
+        html: "<p>x</p>".into(),
+        ..Draft::default()
+    };
+    let id = store.save_draft(acct, &draft).unwrap();
+    let built = build(&draft, "user@example.com", &blobs, 0).unwrap();
+    let raw = blobs.put(&built.raw).unwrap();
+    store.enqueue_send(acct, id, &built, &raw, 0).unwrap();
+    r.ops_queued.notify_one();
+    while r.smtp.sent().is_empty() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    r.fake.add(meta(2, 7, 2, Flags::empty(), &["\\Sent"]));
+    r.fake.set_labels(2, &["\\Sent", "\\Inbox"]);
+    drain(&mut r.rx);
+    let seen = tokio::time::timeout(Duration::from_secs(6), async {
+        loop {
+            if let CoreEvent::ThreadsChanged(ids) = r.rx.recv().await.unwrap()
+                && ids.contains(&7)
+            {
+                return;
+            }
+        }
+    });
+    assert!(seen.await.is_ok(), "not left to the 2 min poll");
     r.handle.shutdown().await;
 }

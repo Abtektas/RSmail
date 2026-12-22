@@ -3,10 +3,12 @@
 use crate::dto;
 use crate::events::{Outgoing, forward};
 use rsmail_core::CoreError;
+use rsmail_core::events::SyncProblem;
 use rsmail_core::gmail::{GmailSession, Idle, ImapOps};
 use rsmail_core::service::MailService;
 use rsmail_core::sync::scheduler::SchedulerHandle;
 use serde_json::json;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -23,6 +25,11 @@ pub struct AppState {
     sync: Mutex<Option<SchedulerHandle>>,
     /// The event may fire before the window listens; `health` reports it too.
     busy: AtomicBool,
+    /// Why sync fails now, from the last `SyncStatus`. With no sign-in sync
+    /// fails once, before the window listens, so `health` reports it too.
+    problem: Mutex<Option<SyncProblem>>,
+    /// The files of the last drop on the window.
+    dropped: Mutex<Vec<PathBuf>>,
 }
 
 impl AppState {
@@ -34,6 +41,28 @@ impl AppState {
         self.busy.load(Ordering::Relaxed)
     }
 
+    pub fn sync_problem(&self) -> Option<SyncProblem> {
+        self.problem.lock().unwrap().clone()
+    }
+
+    /// Keeps what a window that starts to listen later must still learn.
+    fn remember(&self, o: &Outgoing) {
+        if let Outgoing::SyncStatus(h) = o {
+            *self.problem.lock().unwrap() = h.problem.clone();
+        }
+    }
+
+    /// Remembers what the user dropped, as the system reported it.
+    pub fn set_dropped(&self, paths: Vec<PathBuf>) {
+        *self.dropped.lock().unwrap() = paths;
+    }
+
+    /// Whether every path was in the user's last drop.
+    pub fn all_dropped(&self, paths: &[PathBuf]) -> bool {
+        let dropped = self.dropped.lock().unwrap();
+        paths.iter().all(|p| dropped.contains(p))
+    }
+
     /// Installs the signed-in service, forwards its events and starts sync.
     pub fn start(&self, app: &AppHandle, svc: Service) {
         // Sync spawns tokio tasks; setup() runs outside the runtime.
@@ -41,7 +70,13 @@ impl AppState {
         let svc = Arc::new(svc);
         let rx = svc.subscribe();
         let window = app.clone();
-        tauri::async_runtime::spawn(forward(rx, move |o| emit(&window, o)));
+        // A new sign-in replaces the old sync, which still holds the lock.
+        drop(self.sync.lock().unwrap().take());
+        *self.problem.lock().unwrap() = None;
+        tauri::async_runtime::spawn(forward(rx, move |o| {
+            window.state::<AppState>().remember(&o);
+            emit(&window, o)
+        }));
         match svc.start_sync() {
             Ok(h) => *self.sync.lock().unwrap() = Some(h),
             Err(CoreError::SyncBusy) => {
@@ -90,7 +125,6 @@ fn emit(app: &AppHandle, o: Outgoing) {
         Outgoing::ThreadsChanged(v) => app.emit("threads-changed", json!({ "ids": dto::ids(&v) })),
         Outgoing::NewMail(v) => app.emit("new-mail", json!({ "ids": dto::ids(&v) })),
         Outgoing::SyncStatus(h) => app.emit("sync-status", dto::Health::from(h)),
-        Outgoing::AuthRequired => app.emit("auth-required", json!({})),
         Outgoing::OpFailed {
             thrid,
             kind,
@@ -99,12 +133,23 @@ fn emit(app: &AppHandle, o: Outgoing) {
             "op-failed",
             json!({ "thrid": thrid.to_string(), "kind": kind, "subject": subject }),
         ),
+        Outgoing::Sent { draft_id } => app.emit("sent", json!({ "draftId": draft_id.to_string() })),
+        Outgoing::SendFailed { draft_id, reason } => app.emit(
+            "send-failed",
+            json!({ "draftId": draft_id.to_string(), "reason": reason }),
+        ),
+        Outgoing::SendRetrying { draft_id, reason } => app.emit(
+            "send-retrying",
+            json!({ "draftId": draft_id.to_string(), "reason": reason }),
+        ),
+        Outgoing::OutboxChanged => app.emit("outbox-changed", json!({})),
     };
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rsmail_core::AuthError;
     use rsmail_core::testing::FakeImap;
     use std::time::Duration;
 
@@ -115,6 +160,40 @@ mod tests {
             async move { Ok::<_, CoreError>(c) }
         })
         .unwrap()
+    }
+
+    /// With no sign-in, sync reports once and then waits. That is before
+    /// the window listens, so the state must keep it.
+    #[tokio::test]
+    async fn signed_out_before_the_window_listens_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = MailService::<FakeImap>::with_connector(dir.path(), "u@example.com", || async {
+            Err(CoreError::Auth(AuthError::InvalidGrant))
+        })
+        .unwrap();
+        let state = Arc::new(AppState::default());
+        assert_eq!(state.sync_problem(), None);
+        let (rx, st) = (svc.subscribe(), state.clone());
+        let (told, mut wait) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(forward(rx, move |o| {
+            st.remember(&o);
+            let _ = told.send(());
+        }));
+        let _sync = svc.start_sync().unwrap();
+        wait.recv().await.unwrap();
+        assert_eq!(state.sync_problem(), Some(SyncProblem::SignedOut));
+    }
+
+    #[test]
+    fn only_paths_of_the_last_drop_are_allowed() {
+        let state = AppState::default();
+        let (a, b) = (PathBuf::from("/tmp/a.pdf"), PathBuf::from("/tmp/b.pdf"));
+        assert!(!state.all_dropped(std::slice::from_ref(&a)));
+        state.set_dropped(vec![a.clone()]);
+        assert!(state.all_dropped(std::slice::from_ref(&a)));
+        assert!(!state.all_dropped(&[a.clone(), b.clone()]));
+        state.set_dropped(vec![b]);
+        assert!(!state.all_dropped(&[a]), "an older drop no longer counts");
     }
 
     #[tokio::test(start_paused = true)]

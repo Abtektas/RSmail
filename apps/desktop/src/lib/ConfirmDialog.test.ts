@@ -141,3 +141,19 @@ test('nav_keys_do_not_move_selection_behind_dialog', async () => {
   expect(onopen).toHaveBeenCalledTimes(1);
   expect(onopen.mock.calls[0][0].thrid).toBe('t0');
 });
+
+test('tab_stays_in_the_dialog', async () => {
+  render(ConfirmDialog);
+  const p = confirmDelete();
+  await flush();
+  const [cancel, del] = [screen.getByText(strings.cancel), screen.getByText(strings.delete)];
+  const tab = (shiftKey = false) => fireEvent.keyDown(document.activeElement!, { key: 'Tab', shiftKey });
+  expect(await tab()).toBe(false); // the browser does not move the focus itself
+  expect(document.activeElement).toBe(del);
+  await tab();
+  expect(document.activeElement).toBe(cancel);
+  await tab(true);
+  expect(document.activeElement).toBe(del);
+  await fireEvent.click(cancel);
+  await p;
+});

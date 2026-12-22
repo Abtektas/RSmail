@@ -3,14 +3,16 @@
 //! size. Every redirect hop is checked again.
 
 use crate::{CoreError, Result};
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 const MAX_BYTES: usize = 10 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 
 /// False for loopback, private, link-local, shared (CGNAT), unique-local,
-/// unspecified, broadcast and multicast addresses.
+/// unspecified, benchmarking, reserved (with broadcast) and multicast
+/// addresses. An IPv6 address that carries an IPv4 one (mapped, NAT64,
+/// 6to4) is judged by the IPv4 address it reaches.
 pub fn is_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
@@ -19,16 +21,29 @@ pub fn is_public(ip: IpAddr) -> bool {
                 || v4.is_private()
                 || v4.is_link_local()
                 || v4.is_unspecified()
-                || v4.is_broadcast()
                 || v4.is_multicast()
                 || a == 0
+                || a >= 240
+                || (a == 198 && (b & 0xfe) == 18)
                 || (a == 100 && (64..128).contains(&b)))
         }
         IpAddr::V6(v6) => {
             if let Some(v4) = v6.to_ipv4_mapped() {
                 return is_public(IpAddr::V4(v4));
             }
-            let first = v6.segments()[0];
+            let s = v6.segments();
+            let embedded = |hi: u16, lo: u16| {
+                let ([a, b], [c, d]) = (hi.to_be_bytes(), lo.to_be_bytes());
+                IpAddr::V4(Ipv4Addr::new(a, b, c, d))
+            };
+            match s {
+                [0x64, 0xff9b, 0, 0, 0, 0, hi, lo] => return is_public(embedded(hi, lo)),
+                // NAT64 prefix for local use (RFC 8215).
+                [0x64, 0xff9b, 1, ..] => return false,
+                [0x2002, hi, lo, ..] => return is_public(embedded(hi, lo)),
+                _ => {}
+            }
+            let first = s[0];
             !(v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()

@@ -25,6 +25,17 @@ function decode(s: string): string {
   }
 }
 
+/** Non-ASCII domains as punycode, like the host of a web link. */
+function asciiDomains(s: string): string {
+  return s.replace(/@([^\s@,;<>"/\\?#:]*[^\x00-\x7F][^\s@,;<>"/\\?#:]*)/g, (all, domain) => {
+    try {
+      return `@${new URL(`http://${domain}`).hostname}`;
+    } catch {
+      return all;
+    }
+  });
+}
+
 /** Every address a `mailto:` link fills in, including `?to=`, `cc` and `bcc`. */
 function recipients(u: URL): string {
   const extra = u.search
@@ -33,7 +44,7 @@ function recipients(u: URL): string {
     .map((p) => p.split('='))
     .filter(([k]) => ['to', 'cc', 'bcc'].includes(decode(k).toLowerCase()))
     .map(([, ...v]) => v.join('='));
-  return [u.pathname, ...extra].map(decode).filter(Boolean).join(', ');
+  return [u.pathname, ...extra].map(decode).map(asciiDomains).filter(Boolean).join(', ');
 }
 
 /**

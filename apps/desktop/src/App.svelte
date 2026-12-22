@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { typingIn } from './lib/keys';
   import { onMount } from 'svelte';
   import { api, onEvent, type Counts, scopeOf, type Health, type View } from './lib/api';
   import { strings } from './lib/strings';
@@ -11,12 +12,17 @@
   import TitleBar from './lib/TitleBar.svelte';
   import Toast from './lib/Toast.svelte';
   import ConfirmDialog from './lib/ConfirmDialog.svelte';
+  import ComposeHost from './lib/ComposeHost.svelte';
+  import DraftsView from './lib/DraftsView.svelte';
+  import { composer, openComposer } from './lib/composeStore';
+  import { emptyDraft } from './lib/compose';
+  import { showToast } from './lib/toast';
 
   let email = $state<string | null | undefined>(undefined);
   let view = $state<View>('primary');
   let counts = $state<Counts | null>(null);
   let health = $state<Health | null>(null);
-  let signedOut = $state(false);
+  const problem = $derived(health?.problem);
   let syncBusy = $state(false);
   let query = $state('');
   let changed = $state(0);
@@ -24,6 +30,13 @@
   let open = $state<{ thrid: string } | null>(null);
   /** The submitted search; `null` shows the list. */
   let search = $state<string | null>(null);
+  /** The Drafts list replaces the thread list. */
+  let drafts = $state(false);
+  let draftCount = $state(0);
+
+  async function countDrafts() {
+    draftCount = (await api.listDrafts().catch(() => [])).length;
+  }
 
   function clearSearch() {
     search = null;
@@ -33,19 +46,19 @@
 
   function onkeydown(e: KeyboardEvent) {
     if (e.key !== 'Escape' || e.defaultPrevented || open || search === null) return;
-    if (e.target instanceof HTMLInputElement) return;
+    if (typingIn(e.target)) return;
     clearSearch();
   }
 
   async function refresh() {
     if (!email) return;
     [counts, health] = await Promise.all([api.unreadCounts(), api.health()]);
+    void countDrafts();
     syncBusy = health.syncBusy;
   }
 
   onMount(() => {
     const offs = [
-      onEvent('auth-required', () => (signedOut = true)),
       onEvent<{ busy: boolean }>('sync-busy', (p) => (syncBusy = p.busy)),
       onEvent<Health>('sync-status', (h) => (health = h)),
       onEvent('threads-changed', () => {
@@ -53,14 +66,25 @@
         refresh();
       }),
       onEvent('new-mail', refresh),
+      onEvent('outbox-changed', countDrafts),
+      onEvent('send-failed', countDrafts),
+      onEvent('sent', () => {
+        showToast(strings.sent, null);
+        countDrafts();
+      }),
     ];
-    api.account().then((a) => {
-      email = a;
-      refresh();
-    });
+    const unsubComposer = composer.subscribe(() => void countDrafts());
+    // Listen first: what happens before is in `health`, the rest is an event.
+    Promise.allSettled(offs)
+      .then(() => api.account())
+      .then((a) => {
+        email = a;
+        refresh();
+      });
     const tick = setInterval(() => (health = health && { ...health }), 30_000);
     return () => {
       clearInterval(tick);
+      unsubComposer();
       offs.forEach((p) => p.then((off) => off()));
     };
   });
@@ -68,7 +92,6 @@
   async function signInAgain() {
     try {
       email = await api.signIn();
-      signedOut = false;
       refresh();
     } catch {
       // The banner stays; the user can try again.
@@ -90,6 +113,7 @@
     <TitleBar
       bind:value={query}
       onsubmit={(q) => {
+        drafts = false;
         search = q;
         open = null;
       }}
@@ -100,7 +124,17 @@
       {view}
       {counts}
       {health}
+      {drafts}
+      {draftCount}
+      oncompose={() => openComposer(emptyDraft())}
+      ondrafts={() => {
+        drafts = true;
+        open = null;
+        search = null;
+        query = '';
+      }}
       onselect={(v) => {
+        drafts = false;
         view = v;
         open = null;
         search = null;
@@ -108,14 +142,19 @@
       }}
     />
     <section>
-      {#if signedOut}
+      {#if problem?.kind === 'signed_out'}
         <Banner>{strings.signedOut}<button onclick={signInAgain}>{strings.signInAgain}</button></Banner>
+      {:else if problem?.kind === 'keychain'}
+        <Banner>{strings.keychainFailed(problem.detail)}</Banner>
       {/if}
       {#if syncBusy}
         <Banner>{strings.syncBusy}</Banner>
       {/if}
       <Banner failures />
       <div class="stage">
+        {#if drafts && search === null}
+          <DraftsView />
+        {:else}
         <ThreadList
           {view}
           {counts}
@@ -124,6 +163,7 @@
           onview={(v) => (view = v)}
           onopen={(t) => (open = t)}
         />
+        {/if}
         {#if search !== null}
           <SearchView query={search} active={!open} onopen={(h) => (open = h)} />
         {/if}
@@ -136,6 +176,7 @@
 {/if}
 
 <Toast />
+<ComposeHost />
 <ConfirmDialog />
 
 <style>

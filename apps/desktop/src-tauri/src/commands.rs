@@ -6,6 +6,7 @@ use crate::platform::macos::{sanitize_filename, set_quarantine};
 use crate::state::{AppState, Service};
 use rsmail_core::mime::{Disposition, PartInfo};
 use rsmail_core::service::{MailService, UndoToken, default_data_dir};
+use rsmail_core::store::OutboxId;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, State};
@@ -49,6 +50,7 @@ pub async fn sign_in(app: AppHandle, state: State<'_, AppState>) -> CmdResult<St
 pub fn health(state: State<'_, AppState>) -> CmdResult<dto::Health> {
     let mut h: dto::Health = svc(&state)?.health().map_err(err)?.into();
     h.sync_busy = state.sync_busy();
+    h.problem = state.sync_problem().map(Into::into);
     Ok(h)
 }
 
@@ -203,6 +205,16 @@ mod tests {
     }
 
     #[test]
+    fn link_preview_is_off() {
+        // A force click would load the link's page in a popover, unconfirmed.
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        for w in conf["app"]["windows"].as_array().unwrap() {
+            assert_eq!(w["allowLinkPreview"], false);
+        }
+    }
+
+    #[test]
     fn open_link_allows_only_web_and_mail() {
         use super::link_allowed;
         assert!(link_allowed("https://dnb.no/x"));
@@ -234,8 +246,9 @@ fn part_name(p: &PartInfo) -> String {
 }
 
 /// Writes the part under the app cache (quarantined) and opens it: images
-/// and PDFs in Quick Look, the rest with the default app.
-#[tauri::command]
+/// and PDFs in Quick Look, the rest with the default app. Off the main
+/// thread: decoding and writing a large file would freeze the window.
+#[tauri::command(async)]
 pub fn open_attachment(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -318,4 +331,134 @@ pub async fn search_server(
         .await
         .map_err(err)?;
     Ok(hits.into_iter().map(Into::into).collect())
+}
+
+// ---- Compose ----
+
+/// Saves the draft and returns it as stored (with its id).
+#[tauri::command]
+pub fn save_draft(state: State<'_, AppState>, draft: dto::DraftDto) -> CmdResult<dto::DraftDto> {
+    let s = svc(&state)?;
+    let id = s.save_draft(draft.try_into()?).map_err(err)?;
+    let saved = s.get_draft(id).map_err(err)?.ok_or("draft vanished")?;
+    Ok(saved.into())
+}
+
+#[tauri::command]
+pub fn get_draft(state: State<'_, AppState>, id: String) -> CmdResult<Option<dto::DraftDto>> {
+    Ok(svc(&state)?
+        .get_draft(dto::parse_draft_id(&id)?)
+        .map_err(err)?
+        .map(Into::into))
+}
+
+#[tauri::command]
+pub fn list_drafts(state: State<'_, AppState>) -> CmdResult<Vec<dto::DraftSummaryDto>> {
+    Ok(svc(&state)?
+        .list_drafts()
+        .map_err(err)?
+        .into_iter()
+        .map(Into::into)
+        .collect())
+}
+
+#[tauri::command]
+pub fn discard_draft(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    svc(&state)?
+        .discard_draft(dto::parse_draft_id(&id)?)
+        .map_err(err)
+}
+
+/// A reply draft, not saved yet. `tz_offset` is the window's UTC offset in
+/// seconds, for the quote line.
+#[tauri::command]
+pub async fn new_reply(
+    state: State<'_, AppState>,
+    msgid: String,
+    all: bool,
+    tz_offset: i32,
+) -> CmdResult<dto::DraftDto> {
+    let s = svc(&state)?;
+    Ok(s.new_reply(dto::parse_id(&msgid)?, all, tz_offset)
+        .await
+        .map_err(err)?
+        .into())
+}
+
+#[tauri::command]
+pub async fn new_forward(
+    state: State<'_, AppState>,
+    msgid: String,
+    tz_offset: i32,
+) -> CmdResult<dto::DraftDto> {
+    let s = svc(&state)?;
+    Ok(s.new_forward(dto::parse_id(&msgid)?, tz_offset)
+        .await
+        .map_err(err)?
+        .into())
+}
+
+/// Reads files the user dropped on the window; only their paths cross the
+/// bridge. Any other path is refused: the window must not be able to read
+/// files the user did not hand over.
+#[tauri::command]
+pub fn attach_files(
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+) -> CmdResult<Vec<dto::AttachmentDto>> {
+    let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    if !state.all_dropped(&paths) {
+        return Err("only files dropped on the window can be attached".into());
+    }
+    Ok(svc(&state)?
+        .attach_files(paths)
+        .map_err(err)?
+        .into_iter()
+        .map(Into::into)
+        .collect())
+}
+
+/// Opens the system file picker and attaches what the user chose. The
+/// window gets no file-system permission of its own.
+#[tauri::command]
+pub async fn pick_attachments(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> CmdResult<Vec<dto::AttachmentDto>> {
+    let Some(picked) = app.dialog().file().blocking_pick_files() else {
+        return Ok(Vec::new());
+    };
+    let paths = picked
+        .into_iter()
+        .map(|f| f.into_path().map_err(err))
+        .collect::<CmdResult<Vec<_>>>()?;
+    Ok(svc(&state)?
+        .attach_files(paths)
+        .map_err(err)?
+        .into_iter()
+        .map(Into::into)
+        .collect())
+}
+
+/// Queues the draft; it goes out after the undo window. Returns the outbox
+/// id for `cancel_send`.
+#[tauri::command]
+pub fn send(state: State<'_, AppState>, draft_id: String) -> CmdResult<String> {
+    let out = svc(&state)?
+        .send(dto::parse_draft_id(&draft_id)?)
+        .map_err(err)?;
+    Ok(out.0.to_string())
+}
+
+#[tauri::command]
+pub fn cancel_send(state: State<'_, AppState>, outbox_id: String) -> CmdResult<bool> {
+    let id = outbox_id
+        .parse()
+        .map_err(|_| format!("bad id {outbox_id:?}"))?;
+    svc(&state)?.cancel_send(OutboxId(id)).map_err(err)
+}
+
+#[tauri::command]
+pub fn address_suggestions(state: State<'_, AppState>, prefix: String) -> CmdResult<Vec<String>> {
+    svc(&state)?.address_suggestions(&prefix, 8).map_err(err)
 }

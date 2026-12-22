@@ -60,9 +60,9 @@ export function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-const EXECUTABLE = /\.(app|pkg|mpkg|command|sh|dmg|tool|terminal|workflow|scpt|jar)$/i;
+const EXECUTABLE = /\.(app|pkg|mpkg|command|sh|dmg|tool|terminal|workflow|scpt|jar|webloc|inetloc|fileloc|url)$/i;
 
-/** Files that can run code when opened: warn first. */
+/** Files that can run code, or open a link nobody saw: warn first. */
 export function isExecutable(name: string): boolean {
   return EXECUTABLE.test(name.trim());
 }

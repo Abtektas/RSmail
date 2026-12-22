@@ -126,6 +126,12 @@ fn is_remote(url: &str) -> bool {
     u.starts_with("http:") || u.starts_with("https:") || u.starts_with("//")
 }
 
+fn is_data(url: &str) -> bool {
+    url.trim_start()
+        .get(..5)
+        .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
+}
+
 /// Grey box shown in place of a blocked image; keeps its size attributes.
 const BLOCKED_IMG: &str = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'%3E%3Crect width='16' height='16' fill='%23d8d8d8'/%3E%3C/svg%3E";
 
@@ -147,7 +153,13 @@ fn sanitize(html: &str, gm_msgid: u64, policy: RemotePolicy) -> Sanitized {
                 percent_encode(cid)
             )))
         }
-        "src" | "srcset" | "background" | "poster" if is_remote(val) => {
+        // Only inline data: a relative value would resolve against the mail's
+        // own `mail://` address and could request it with `images=1`.
+        "background" if !is_data(val) => {
+            *r.lock().unwrap() += u32::from(is_remote(val));
+            None
+        }
+        "src" | "srcset" | "poster" if is_remote(val) => {
             if el == "img" && attr == "src" {
                 if policy == RemotePolicy::Allow {
                     let mut list = p.lock().unwrap();
@@ -185,8 +197,6 @@ fn sanitize(html: &str, gm_msgid: u64, policy: RemotePolicy) -> Sanitized {
     }
 }
 
-/// Removes `@import` rules and remote `url(…)` values from CSS. Returns
-/// the CSS and how many references it removed.
 /// Removes CSS escapes (`\\75`, `\\u`, `\\` + newline), so an escaped
 /// `url(` or `@import` cannot hide from the scan. Removing never creates
 /// markup such as `<`, and a `url(` formed by the removal is still seen.
@@ -217,6 +227,9 @@ fn drop_css_escapes(css: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// Removes `@import` rules and every `url(…)` value but `data:` from CSS, and
+/// disables `image-set(…)`, which also loads plain strings. Returns the CSS
+/// and how many remote references it removed.
 fn strip_remote_css(css: &str) -> (String, u32) {
     let css = drop_css_escapes(css);
     let css = css.as_ref();
@@ -227,36 +240,42 @@ fn strip_remote_css(css: &str) -> (String, u32) {
         let lower = rest.to_ascii_lowercase();
         let next_url = lower.find("url(");
         let next_imp = lower.find("@import");
-        match (next_url, next_imp) {
-            (None, None) => {
-                out.push_str(rest);
-                break;
+        let next_set = lower.find("image-set(");
+        let Some(first) = [next_url, next_imp, next_set].into_iter().flatten().min() else {
+            out.push_str(rest);
+            break;
+        };
+        match first {
+            // An unknown function makes the browser drop the declaration.
+            s if next_set == Some(s) => {
+                out.push_str(&rest[..s]);
+                out.push_str("blocked(");
+                rest = &rest[s + "image-set(".len()..];
             }
-            (Some(u), i) if i.is_none_or(|i| u < i) => {
+            u if next_url == Some(u) => {
                 let end = rest[u..].find(')').map_or(rest.len(), |e| u + e + 1);
                 let inner = rest[u + 4..end.saturating_sub(1).max(u + 4)]
                     .trim()
                     .trim_matches(|c| c == '"' || c == '\'');
                 out.push_str(&rest[..u]);
-                // `mail:` too: CSS must never reach the remote-image route.
-                if is_remote(inner)
-                    || inner.contains('\\')
-                    || inner.to_ascii_lowercase().starts_with("mail:")
-                {
-                    out.push_str("none");
-                    n += 1;
-                } else {
+                // `mail:` and relative URLs too: CSS must never reach the
+                // remote-image route or reload the mail with images on.
+                if is_data(inner) {
                     out.push_str(&rest[u..end]);
+                } else {
+                    out.push_str("none");
+                    n += u32::from(
+                        is_remote(inner) || inner.to_ascii_lowercase().starts_with("mail:"),
+                    );
                 }
                 rest = &rest[end..];
             }
-            (_, Some(i)) => {
+            i => {
                 let end = rest[i..].find(';').map_or(rest.len(), |e| i + e + 1);
                 out.push_str(&rest[..i]);
                 n += 1;
                 rest = &rest[end..];
             }
-            _ => unreachable!(),
         }
     }
     (out, n)

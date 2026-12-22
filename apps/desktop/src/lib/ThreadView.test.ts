@@ -160,3 +160,13 @@ test('every_link_asks_before_opening', async () => {
   expect(openLink).toHaveBeenCalledExactlyOnceWith('mailto:a@b.no');
   expect(screen.queryByRole('alertdialog')).toBeNull();
 });
+
+test('sender_name_cannot_reorder_the_address', async () => {
+  const t = thread('7', false);
+  const from = { name: '\u202E', address: 'moc.lapyap@liam.example', raw: '' };
+  getThread.mockResolvedValue({ ...t, messages: t.messages.map((m) => ({ ...m, from })) });
+  render(ThreadView, { thrid: '7', onclose: vi.fn() });
+  await flush();
+  expect((await screen.findByText(from.address)).tagName).toBe('BDI');
+  expect(document.querySelector('.who b > bdi')?.textContent).toBe(from.name);
+});
