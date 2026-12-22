@@ -1,0 +1,232 @@
+//! The menu bar item, the Dock badge and showing the hidden window.
+//!
+//! Counts and the warning look follow the events the window gets, so they
+//! work while the window is hidden.
+
+use crate::settings::{self, SettingsFile};
+use crate::state::AppState;
+use rsmail_core::service::default_data_dir;
+use rsmail_core::store::{Category, View};
+use serde_json::Value;
+use std::sync::{Arc, Mutex};
+use tauri::image::Image;
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{AppHandle, Listener, Manager};
+
+const TRAY: &str = "main";
+
+/// Shows and focuses the window, also from hidden or minimised.
+pub fn show_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+/// Tray title and Dock badge: the unread count, nothing at 0.
+fn count_text(unread: u32) -> Option<String> {
+    (unread > 0).then(|| unread.to_string())
+}
+
+/// What the warning look depends on.
+#[derive(Default, Clone, Copy)]
+struct Status {
+    problem: bool,
+    warning: bool,
+    busy: bool,
+}
+
+impl Status {
+    /// Takes the payload of a `sync-status` event.
+    fn sync_status(&mut self, payload: &str) {
+        let v: Value = serde_json::from_str(payload).unwrap_or_default();
+        self.problem = !v["problem"].is_null();
+        self.warning = !v["warning"].is_null();
+    }
+
+    /// Takes the payload of a `sync-busy` event.
+    fn sync_busy(&mut self, payload: &str) {
+        let v: Value = serde_json::from_str(payload).unwrap_or_default();
+        self.busy = v["busy"] == true;
+    }
+
+    fn warns(self) -> bool {
+        self.problem || self.warning || self.busy
+    }
+}
+
+const SIZE: u32 = 36;
+
+/// A template image (black on clear): an envelope, or a warning triangle.
+/// Drawn here so that no image decoder is needed.
+fn icon(warns: bool) -> Image<'static> {
+    let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    for y in 0..SIZE as i32 {
+        for x in 0..SIZE as i32 {
+            let on = if warns {
+                triangle(x, y)
+            } else {
+                envelope(x, y)
+            };
+            rgba.extend_from_slice(&[0, 0, 0, if on { 255 } else { 0 }]);
+        }
+    }
+    Image::new_owned(rgba, SIZE, SIZE)
+}
+
+fn envelope(x: i32, y: i32) -> bool {
+    let inside = (3..33).contains(&x) && (7..29).contains(&y);
+    let border = !((6..30).contains(&x) && (10..26).contains(&y));
+    // The flap: two diagonals from the top corners to the middle.
+    let from_side = (x - 3).min(32 - x);
+    let flap = (y - (8 + from_side * 3 / 4)).abs() <= 1;
+    inside && (border || flap)
+}
+
+fn triangle(x: i32, y: i32) -> bool {
+    let half = (y - 3) / 2 + 1;
+    let inside = (4..33).contains(&y) && (18 - half..18 + half).contains(&x);
+    let mark = (16..20).contains(&x) && ((13..23).contains(&y) || (26..30).contains(&y));
+    inside && !mark
+}
+
+/// Shows the unread count of the open mailbox in the tray and the Dock.
+/// Call on the main thread.
+pub fn refresh(app: &AppHandle) {
+    let text = app
+        .state::<AppState>()
+        .service()
+        .and_then(|s| s.unread_threads(View::Inbox(Category::Primary)).ok())
+        .and_then(count_text);
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.set_badge_label(text.clone());
+    }
+    if let Some(tray) = app.tray_by_id(TRAY) {
+        let _ = tray.set_title(text);
+    }
+}
+
+/// Redraws after `change`. The event may come from any thread, and the
+/// tray may only be touched on the main one.
+fn update(app: &AppHandle, status: &Arc<Mutex<Status>>, change: impl FnOnce(&mut Status)) {
+    change(&mut status.lock().unwrap());
+    let (handle, status) = (app.clone(), status.clone());
+    let _ = app.run_on_main_thread(move || {
+        let warns = status.lock().unwrap().warns();
+        if let Some(tray) = handle.tray_by_id(TRAY) {
+            let _ = tray.set_icon_templated(Some(icon(warns)));
+        }
+        refresh(&handle);
+    });
+}
+
+/// Builds the tray and follows the events. Call before sync starts, so no
+/// event is missed, and [`refresh`] after it.
+pub fn setup(app: &AppHandle) -> tauri::Result<()> {
+    let file = SettingsFile::open(default_data_dir().ok().map(|d| d.join(settings::FILE)));
+    let now = file.get();
+    app.manage(file);
+
+    let open = MenuItem::with_id(app, "open", "Open RSmail", true, None::<&str>)?;
+    let notifications = CheckMenuItem::with_id(
+        app,
+        "notifications",
+        "Notifications",
+        true,
+        now.notifications,
+        None::<&str>,
+    )?;
+    let sender = CheckMenuItem::with_id(
+        app,
+        "show_sender",
+        "Show sender and subject",
+        true,
+        now.show_sender_and_subject,
+        None::<&str>,
+    )?;
+    let quit = MenuItem::with_id(app, "quit", "Quit RSmail", true, None::<&str>)?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &open,
+            &PredefinedMenuItem::separator(app)?,
+            &notifications,
+            &sender,
+            &PredefinedMenuItem::separator(app)?,
+            &quit,
+        ],
+    )?;
+    TrayIconBuilder::with_id(TRAY)
+        .icon_templated(icon(false))
+        .tooltip("RSmail")
+        .menu(&menu)
+        .on_menu_event(move |app, event| {
+            let saved = match event.id().as_ref() {
+                "open" => return show_window(app),
+                "quit" => return app.exit(0),
+                "notifications" => notifications
+                    .is_checked()
+                    .map(|on| app.state::<SettingsFile>().update(|s| s.notifications = on)),
+                "show_sender" => sender.is_checked().map(|on| {
+                    app.state::<SettingsFile>()
+                        .update(|s| s.show_sender_and_subject = on)
+                }),
+                _ => return,
+            };
+            if let Ok(Err(e)) = saved {
+                eprintln!("settings not saved: {e}");
+            }
+        })
+        .build(app)?;
+
+    let status = Arc::new(Mutex::new(Status::default()));
+    let (a, s) = (app.clone(), status.clone());
+    app.listen_any("threads-changed", move |_| update(&a, &s, |_| {}));
+    let (a, s) = (app.clone(), status.clone());
+    app.listen_any("sync-status", move |e| {
+        update(&a, &s, |st| st.sync_status(e.payload()))
+    });
+    let a = app.clone();
+    app.listen_any("sync-busy", move |e| {
+        update(&a, &status, |st| st.sync_busy(e.payload()))
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn count_is_shown_only_above_zero() {
+        assert_eq!(count_text(0), None);
+        assert_eq!(count_text(1).as_deref(), Some("1"));
+        assert_eq!(count_text(1234).as_deref(), Some("1234"));
+    }
+
+    #[test]
+    fn warns_while_sync_has_a_problem_a_warning_or_is_busy() {
+        let mut s = Status::default();
+        assert!(!s.warns());
+        s.sync_status(r#"{"warning":null,"problem":{"kind":"signed_out"}}"#);
+        assert!(s.warns());
+        s.sync_status(r#"{"warning":"Never synced","problem":null}"#);
+        assert!(s.warns());
+        s.sync_status(r#"{"warning":null,"problem":null}"#);
+        assert!(!s.warns());
+        s.sync_busy(r#"{"busy":true}"#);
+        s.sync_status(r#"{"warning":null,"problem":null}"#);
+        assert!(s.warns(), "a status does not end the busy lock");
+        s.sync_busy(r#"{"busy":false}"#);
+        assert!(!s.warns());
+    }
+
+    #[test]
+    fn the_two_icons_differ() {
+        let (plain, warning) = (icon(false), icon(true));
+        assert_eq!(plain.rgba().len(), (SIZE * SIZE * 4) as usize);
+        assert_ne!(plain.rgba(), warning.rgba());
+    }
+}

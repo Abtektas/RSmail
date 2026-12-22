@@ -1,12 +1,24 @@
 //! macOS file hand-off: Gatekeeper quarantine on files written from mail,
-//! and safe file names.
+//! and safe file names. Also the App Nap guard.
 
+use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
 use std::ffi::CString;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 const MAX_NAME: usize = 200;
+
+/// Keeps App Nap from slowing the sync timers while the window is hidden.
+/// The Mac may still sleep when idle. Lasts until the app quits.
+pub fn prevent_app_nap() {
+    let activity = NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+        NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+        &NSString::from_str("RSmail syncs mail in the background"),
+    );
+    // The activity must outlive this call: the token is never released.
+    std::mem::forget(activity);
+}
 
 /// Marks `path` as downloaded by RSmail, so Gatekeeper checks it before it
 /// runs: `com.apple.quarantine = 0081;<hex unix time>;RSmail;`.
