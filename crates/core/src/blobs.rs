@@ -32,6 +32,13 @@ impl BlobStore {
         BlobStore { root }
     }
 
+    /// Opens `root` without the clean-up of [`BlobStore::new`], for a
+    /// reader in another process: a temp file there may be a write the app
+    /// is doing right now.
+    pub fn open_readonly(root: PathBuf) -> BlobStore {
+        BlobStore { root }
+    }
+
     pub fn put(&self, bytes: &[u8]) -> Result<BlobHash> {
         let hash = BlobHash(hex(&Sha256::digest(bytes)));
         let path = self.path(&hash)?;
