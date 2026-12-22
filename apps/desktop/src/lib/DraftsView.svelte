@@ -43,10 +43,11 @@
   }
 
   async function discard(d: DraftSummary) {
+    // An open panel has to go too, or it would save the draft again. The one
+    // open now: Gmail's version could replace it while the question is open.
+    const open = panelOf(d.id);
     const ok = await confirm({ title: strings.discardTitle, body: strings.discardBody, ok: strings.discard });
     if (!ok) return;
-    // An open panel has to go too, or it would save the draft again.
-    const open = panelOf(d.id);
     if (open) await open.discard();
     else await api.discardDraft(d.id, d.rev).catch((e) => actionError.set({ text: String(e) }));
     await load();
