@@ -4,7 +4,7 @@ use common::{Fixture, fixture, meta};
 use rsmail_core::events::EventBus;
 use rsmail_core::gmail::SpecialUse;
 use rsmail_core::ops;
-use rsmail_core::store::{Action, BodyState, Flags, Scope, View};
+use rsmail_core::store::{Action, BodyState, Category, Flags, Scope, View};
 use rsmail_core::sync::{incremental, initial, with_reconnect};
 use rsmail_core::testing::FakeImap;
 use rsmail_core::{AuthError, CoreError};
@@ -476,4 +476,72 @@ async fn deep_reconcile_steps_are_short() {
         .map(|(_, _, r)| r)
         .collect();
     assert_eq!(full, vec![1..=2_500, 2_501..=5_000, 5_001..=6_000]);
+}
+
+fn promotions(f: &Fixture) -> usize {
+    count(f, View::Inbox(Category::Promotions))
+}
+
+#[tokio::test]
+async fn new_mail_has_its_category() {
+    let (mut f, mut imap) = synced(5).await;
+    add(&mut imap, 6, 7);
+    imap.set_category(6, "promotions");
+    imap.set_category(7, "primary");
+    let r = incremental::new_mail(&mut imap, &mut f.store, f.acct)
+        .await
+        .unwrap();
+    assert_eq!(r.new, vec![6, 7]);
+    assert_eq!(promotions(&f), 1);
+    assert_eq!(imap.search_raw_calls(), 2, "stops when all are known");
+}
+
+#[tokio::test]
+async fn failed_category_search_still_reports_new_mail() {
+    let (mut f, mut imap) = synced(5).await;
+    add(&mut imap, 6, 6);
+    imap.set_category(6, "promotions");
+    imap.fail_command("SEARCH_RAW", CoreError::Imap("search failed".into()));
+    let r = incremental::new_mail(&mut imap, &mut f.store, f.acct)
+        .await
+        .unwrap();
+    assert_eq!(r.new, vec![6]);
+    assert_eq!(promotions(&f), 0);
+}
+
+#[tokio::test]
+async fn category_gmail_did_not_know_at_first_is_looked_up_again() {
+    let (mut f, mut imap) = synced(5).await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    imap.add(meta(6, 6, now, Flags::empty(), &["\\Inbox"]));
+    imap.add(meta(7, 7, now, Flags::empty(), &["\\Sent"]));
+    incremental::new_mail(&mut imap, &mut f.store, f.acct)
+        .await
+        .unwrap();
+    assert_eq!(promotions(&f), 0);
+    imap.set_category(6, "promotions");
+    let r = incremental::shallow(&mut imap, &mut f.store, f.acct)
+        .await
+        .unwrap();
+    assert!(r.new.is_empty());
+    assert_eq!((r.changed, r.threads), (vec![6], vec![6]));
+    assert_eq!(promotions(&f), 1);
+    // Only the Inbox is looked up, and nothing once all are known.
+    imap.clear_calls();
+    incremental::shallow(&mut imap, &mut f.store, f.acct)
+        .await
+        .unwrap();
+    assert_eq!(imap.search_raw_calls(), 0);
+}
+
+#[tokio::test]
+async fn old_mail_without_a_category_is_left_to_the_deep_reconcile() {
+    let (mut f, mut imap) = synced(5).await; // dated 1970, no category
+    incremental::shallow(&mut imap, &mut f.store, f.acct)
+        .await
+        .unwrap();
+    assert_eq!(imap.search_raw_calls(), 0);
 }

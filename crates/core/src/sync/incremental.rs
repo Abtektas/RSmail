@@ -82,7 +82,8 @@ pub async fn shallow(
             );
             continue;
         }
-        let known_top = st.uidnext.saturating_sub(1);
+        let first_new = st.uidnext;
+        let known_top = first_new.saturating_sub(1);
 
         report
             .new
@@ -94,6 +95,13 @@ pub async fn shallow(
                 .extend(apply_changes(imap, store, acct, id, st.highestmodseq, known_top).await?);
             st.highestmodseq = info.highestmodseq;
             store.save_folder_state(id, &st)?;
+        }
+        if folder == SpecialUse::All {
+            report.changed.extend(
+                initial::categorise_new(imap, store, id, first_new)
+                    .await
+                    .unwrap_or_default(),
+            );
         }
 
         // Until the initial sync is done the counts differ anyway.
@@ -112,7 +120,7 @@ pub async fn shallow(
 /// New mail in All Mail only: the cheap first part of [`shallow`], so a
 /// caller can publish it before the rest of the pass (on a large mailbox
 /// the `CHANGEDSINCE` chunks take seconds). [`shallow`] then finds
-/// nothing new there.
+/// nothing new there. The messages have their category, if Gmail knows it.
 pub async fn new_mail(
     imap: &mut impl ImapOps,
     store: &mut Store,
@@ -128,7 +136,13 @@ pub async fn new_mail(
     if st.uidvalidity != info.uidvalidity {
         return Ok(report); // `shallow` re-syncs the folder
     }
+    let first_new = st.uidnext;
     report.new = fetch_new_uids(imap, store, acct, id, &mut st, info.uidnext).await?;
+    if !report.new.is_empty() {
+        // `uidnext` is saved: an error now would keep this mail from ever
+        // being announced.
+        let _ = initial::categorise_new(imap, store, id, first_new).await;
+    }
     report.finish(store, acct)
 }
 

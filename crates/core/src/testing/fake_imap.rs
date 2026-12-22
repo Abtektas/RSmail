@@ -47,6 +47,8 @@ struct Server {
     search_all_calls: usize,
     fetch_raw_calls: Vec<u32>,
     idle_calls: Vec<Duration>,
+    /// See [`FakeImap::hang_idle`].
+    hang_idle: bool,
     select_calls: Vec<SpecialUse>,
     search_raw_calls: usize,
     /// IDLE does not report changes (to test the other triggers).
@@ -290,7 +292,7 @@ impl FakeImap {
     }
 
     /// The next `cmd` write command fails once with `e`. Names: `APPEND`, `MOVE`,
-    /// `STORE_LABELS`, `STORE_FLAGS`, `EXPUNGE`, `SEARCH_MSGID`.
+    /// `STORE_LABELS`, `STORE_FLAGS`, `EXPUNGE`, `SEARCH_MSGID`, `SEARCH_RAW`.
     pub fn fail_command(&mut self, cmd: &str, e: CoreError) {
         self.lock().command_failures.insert(cmd.into(), e);
     }
@@ -417,6 +419,13 @@ impl FakeImap {
         self.lock().idle_blind = blind;
     }
 
+    /// The IDLEs running now never return, as on a connection that died
+    /// while the Mac slept. Later ones work.
+    pub fn hang_idle(&mut self) {
+        self.lock().hang_idle = true;
+        self.changed();
+    }
+
     /// Makes every `fetch_meta`, `fetch_changed` and `fetch_raw` take `d`.
     pub fn set_fetch_delay(&mut self, d: Duration) {
         self.lock().fetch_delay = d;
@@ -516,11 +525,24 @@ impl ImapOps for FakeImap {
         Ok(s.folders[&name].msgs.keys().copied().collect())
     }
 
+    async fn search_raw_in(
+        &mut self,
+        uids: RangeInclusive<u32>,
+        gmail_query: &str,
+    ) -> Result<Vec<u32>> {
+        let mut found = self.search_raw(gmail_query).await?;
+        found.retain(|uid| uids.contains(uid));
+        Ok(found)
+    }
+
     async fn search_raw(&mut self, gmail_query: &str) -> Result<Vec<u32>> {
         let name = self.selected()?;
         let mut s = self.lock();
         s.tick()?;
         s.search_raw_calls += 1;
+        if let Some(e) = s.command_failures.remove("SEARCH_RAW") {
+            return Err(e);
+        }
         if let Some(uids) = s.search_results.get(gmail_query) {
             return Ok(if name == SpecialUse::All {
                 uids.clone()
@@ -750,6 +772,9 @@ impl Idle for FakeImap {
         }
         tokio::select! {
             _ = notified => {
+                if std::mem::take(&mut self.lock().hang_idle) {
+                    std::future::pending::<()>().await;
+                }
                 self.lock().pending_change = false;
                 Ok(IdleOutcome::Changed)
             }
