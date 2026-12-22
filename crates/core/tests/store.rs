@@ -253,3 +253,25 @@ fn mixed_category_thread_shows_in_the_tab_of_its_newest_inbox_message() {
         (1, 1)
     );
 }
+
+#[test]
+fn sender_fields_stored_and_filled_on_refetch() {
+    let mut f = fixture();
+    // A row from before the sender columns: only the display string.
+    let mut m = meta(1, 10, 100, Flags::empty(), &["\\Inbox"]);
+    m.from = "Ann <a@x.no>".into();
+    f.store
+        .upsert_messages(f.acct, f.all_mail, std::slice::from_ref(&m))
+        .unwrap();
+    let from = f.store.thread_messages(f.acct, 10).unwrap().remove(0).from;
+    assert_eq!((from.name, from.address), (None, None));
+    assert_eq!(from.raw, "Ann <a@x.no>");
+
+    m.from_name = Some("Ann".into());
+    m.from_email = Some("a@x.no".into());
+    f.store.upsert_messages(f.acct, f.all_mail, &[m]).unwrap();
+    let from = f.store.thread_messages(f.acct, 10).unwrap().remove(0).from;
+    assert_eq!(from.address.as_deref(), Some("a@x.no"));
+    let t = f.store.list_threads(f.acct, View::All, None, 50).unwrap();
+    assert_eq!(t[0].participants, vec![from]);
+}

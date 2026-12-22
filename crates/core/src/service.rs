@@ -5,7 +5,7 @@
 use crate::auth::{KeychainStore, OAuthClient, TokenManager};
 use crate::blobs::BlobStore;
 use crate::events::{CoreEvent, EventBus, SyncHealth};
-use crate::gmail::{GmailSession, Idle, ImapOps, SpecialUse};
+use crate::gmail::{GmailSession, Idle, ImapOps, SpecialUse, trusted_sender};
 use crate::lock::SyncLock;
 use crate::mime::{self, ParsedMessage, PartInfo};
 use crate::ops;
@@ -376,8 +376,9 @@ where
 
     /// Whether this mail may load remote content without asking: its `From:`
     /// address is on the allow list and Gmail authenticated that domain for
-    /// this message, since anyone can write any `From:`. A mailbox with no
-    /// address, or a mail the parser cannot read, is not trusted.
+    /// this message, since anyone can write any `From:`. A `From:` that does not
+    /// clearly name one address, or a mail the parser cannot read, is not
+    /// trusted.
     fn sender_trusted(&self, gm_msgid: u64) -> Result<bool> {
         let Some(h) = self.lock().raw_blob(self.acct, gm_msgid)? else {
             return Ok(false);
@@ -386,11 +387,7 @@ where
         let addr = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             mail_parser::MessageParser::default()
                 .parse_headers(&raw[..])
-                .and_then(|m| {
-                    m.from()
-                        .and_then(|l| l.mailboxes().next())
-                        .and_then(|mb| mb.address().map(str::to_owned))
-                })
+                .and_then(|m| trusted_sender(&m).map(|(_, address)| address))
         }))
         .ok()
         .flatten();
