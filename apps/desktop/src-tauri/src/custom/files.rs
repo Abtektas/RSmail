@@ -3,7 +3,7 @@
 
 use std::ffi::CString;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
@@ -60,6 +60,26 @@ pub fn read(dir: &Path, name: &str) -> Result<Option<String>, String> {
     String::from_utf8(bytes)
         .map(Some)
         .map_err(|_| format!("{name} is not UTF-8 text"))
+}
+
+/// Writes a new file and renames it over the old one, so a crash cannot
+/// leave half a file.
+pub fn replace(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!("{name}.tmp"));
+    // Left by a crash. `create_new` below follows no link.
+    match std::fs::remove_file(&tmp) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    std::fs::rename(tmp, dir.join(name))
 }
 
 fn not_opened(what: &str, e: &io::Error) -> String {
@@ -159,6 +179,18 @@ mod tests {
             let e = read(dir.path(), name).unwrap_err();
             assert!(e.contains("not a regular file"), "{e}");
         }
+    }
+
+    #[test]
+    fn a_replaced_file_is_private_and_can_be_read_back() {
+        let (dir, _) = folder();
+        let elsewhere = dir.path().join("elsewhere");
+        symlink(&elsewhere, dir.path().join("commands.toml.tmp")).unwrap();
+        replace(dir.path(), NAME, b"new").unwrap();
+        assert_eq!(read(dir.path(), NAME), Ok(Some("new".into())));
+        assert!(!elsewhere.exists());
+        let mode = std::fs::metadata(dir.path().join(NAME)).unwrap().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]
