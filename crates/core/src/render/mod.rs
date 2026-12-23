@@ -184,8 +184,16 @@ pub(crate) const GENERIC_ATTRS: [&str; 16] = [
     "background",
 ];
 
+/// Reads the start of `url` as a browser does: it skips control characters
+/// and spaces in front, and tabs and line breaks anywhere.
 fn is_remote(url: &str) -> bool {
-    let u = url.trim_start().to_ascii_lowercase();
+    let u: String = url
+        .trim_start_matches(|c: char| c.is_control() || c.is_whitespace())
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .take("https:".len())
+        .collect::<String>()
+        .to_ascii_lowercase();
     u.starts_with("http:") || u.starts_with("https:") || u.starts_with("//")
 }
 
@@ -336,6 +344,9 @@ fn strip_remote_css(css: &str) -> (String, u32) {
             i => {
                 let end = rest[i..].find(';').map_or(rest.len(), |e| i + e + 1);
                 out.push_str(&rest[..i]);
+                // Keeps the two sides apart: joined, they could form a `url(`
+                // that this scan has already passed.
+                out.push(' ');
                 n += 1;
                 rest = &rest[end..];
             }

@@ -284,3 +284,57 @@ fn mail_cannot_request_its_own_address() {
     );
     assert!(r.html.contains("url(data:image/gif;base64,R0lGOD)"));
 }
+
+#[test]
+fn a_removed_import_does_not_join_what_is_around_it() {
+    let css = [
+        "u@import x;rl(https://e.example/a.png)",
+        "u@import x;rl(?images=1)",
+        "ur@IMPORT x;l(mail://localhost/remote/1/0)",
+        "u@import x;@import y;rl(https://e.example/a.png)",
+        "image-@import x;set('https://e.example/a.png' 1x)",
+        "@im@import x;port 'https://e.example/a.css';",
+    ];
+    for css in css {
+        let html =
+            format!("<style>.a{{background:{css}}}</style><p style=\"background:{css}\">x</p>");
+        let raw = format!("Content-Type: text/html\r\n\r\n{html}");
+        let out = render(
+            &mime::parse(raw.as_bytes()),
+            1,
+            &RenderOpts {
+                plain: false,
+                remote: RemotePolicy::Block,
+            },
+        );
+        let lower = out.html.to_ascii_lowercase();
+        for bad in ["url(", "image-set(", "@import"] {
+            assert!(!lower.contains(bad), "{css}: {bad} in {}", out.html);
+        }
+        assert!(out.remote_count > 0, "{css}");
+    }
+}
+
+#[test]
+fn a_disguised_image_address_is_still_remote() {
+    for src in [
+        "\u{1}https://e.example/a.png",
+        " \u{1f} https://e.example/a.png",
+        "ht\ntps://e.example/a.png",
+        "h\tttp\r\n://e.example/a.png",
+    ] {
+        let raw = format!("Content-Type: text/html\r\n\r\n<img src=\"{src}\">");
+        let parsed = mime::parse(raw.as_bytes());
+        let show = |remote| {
+            let plain = false;
+            render(&parsed, 1, &RenderOpts { plain, remote })
+        };
+        let blocked = show(RemotePolicy::Block);
+        assert_eq!(blocked.remote_count, 1, "{src:?}");
+        assert!(!blocked.html.contains("e.example"), "{}", blocked.html);
+        let allowed = show(RemotePolicy::Allow);
+        assert_eq!(allowed.remote_urls.len(), 1, "{src:?}");
+        assert!(allowed.html.contains("mail://localhost/remote/1/0"));
+        assert!(!allowed.html.contains("e.example"), "{}", allowed.html);
+    }
+}
