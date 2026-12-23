@@ -7,7 +7,7 @@ use crate::blobs::BlobStore;
 use crate::compose::import;
 use crate::compose::mime::{ComposeError, MAX_SEND_BYTES, build, random_hex};
 use crate::compose::prefill::{self, Original, mailbox_key};
-use crate::compose::{AttachmentRef, Draft, DraftId, DraftSync, SavedDraft};
+use crate::compose::{AttachmentRef, Draft, DraftId, DraftSync, SavedDraft, html_to_text};
 use crate::events::{CoreEvent, EventBus, SyncHealth};
 use crate::gmail::{GmailSession, Idle, ImapOps, SpecialUse, trusted_sender};
 use crate::lock::SyncLock;
@@ -15,7 +15,7 @@ use crate::mime::{self, ParsedMessage, PartInfo};
 use crate::ops;
 use crate::outbox;
 use crate::remote::RemoteFetcher;
-use crate::render::{self, RemotePolicy, RenderOpts, Rendered};
+use crate::render::{self, RemotePolicy, RenderOpts, Rendered, Translate};
 use crate::repair;
 use crate::search::{SearchHit, parse_query};
 use crate::smtp::{GmailSmtp, NoSmtp, SmtpSender};
@@ -28,6 +28,7 @@ use crate::sync::scheduler::{
     LAST_SYNC_KEY, Outbound, Scheduler, SchedulerConfig, SchedulerHandle,
 };
 use crate::sync::{initial, unix_now};
+use crate::translate::{self, Outcome};
 use crate::{AccountId, AuthError, CoreError, Result};
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -115,6 +116,21 @@ pub struct MailService<S> {
     ops_queued: Arc<Notify>,
     draft_saved: Arc<Notify>,
     smtp: Arc<dyn SmtpSender>,
+}
+
+/// Which version of a mail to show; see [`MailService::translate_message`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Show {
+    pub plain: bool,
+    pub images: bool,
+    /// The quoted history too.
+    pub quotes: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Translated {
+    pub subject: String,
+    pub body: Rendered,
 }
 
 /// `~/Library/Application Support/mailclient`.
@@ -554,25 +570,100 @@ where
         let Some(parsed) = self.cached_body(gm_msgid)? else {
             return Ok(None);
         };
+        let remote = self.gate_images(gm_msgid, show_images)?;
+        let opts = RenderOpts { plain, remote };
+        Ok(Some(render::render(&parsed, gm_msgid, &opts)))
+    }
+
+    fn image_policy(&self, gm_msgid: u64, show_images: bool) -> Result<RemotePolicy> {
         let allowed = (show_images || self.sender_trusted(gm_msgid)?) && !self.in_spam(gm_msgid)?;
-        let remote = if allowed {
+        Ok(if allowed {
             RemotePolicy::Allow
         } else {
             RemotePolicy::Block
-        };
+        })
+    }
+
+    /// Opens or closes the way of a mail to its remote images. For the page
+    /// that is shown now: [`Self::translate_message`] only prepares one.
+    pub fn gate_images(&self, gm_msgid: u64, show_images: bool) -> Result<RemotePolicy> {
+        let policy = self.image_policy(gm_msgid, show_images)?;
         let mut ok = self.remote_ok.lock().unwrap();
-        if allowed {
+        if policy == RemotePolicy::Allow {
             ok.entry(gm_msgid)
                 .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(REMOTE_IMAGES_AT_ONCE)));
         } else {
             ok.remove(&gm_msgid);
         }
-        drop(ok);
-        Ok(Some(render::render(
+        Ok(policy)
+    }
+
+    /// The language of a downloaded mail; `None` when it is not clear.
+    pub fn message_language(&self, gm_msgid: u64) -> Result<Option<String>> {
+        Ok(self
+            .cached_body(gm_msgid)?
+            .and_then(|parsed| translate::language(&parsed)))
+    }
+
+    /// [`Self::render_message`] and the subject, translated with `translate`.
+    /// Only what is not in the database yet is asked for, and then kept.
+    /// `None` until the body is downloaded. May take seconds.
+    pub fn translate_message(
+        &self,
+        gm_msgid: u64,
+        show: Show,
+        (source, target): (&str, &str),
+        translate: &mut Translate,
+    ) -> Result<Option<Outcome<Translated>>> {
+        let Some(parsed) = self.cached_body(gm_msgid)? else {
+            return Ok(None);
+        };
+        let subject = self.get_message(gm_msgid)?.subject;
+        let opts = RenderOpts {
+            plain: show.plain,
+            remote: self.image_policy(gm_msgid, show.images)?,
+        };
+        let version = translate::VERSION;
+        let kept = self
+            .lock()
+            .translation(self.acct, gm_msgid, source, target, version)?;
+        let mut known = kept.unwrap_or_default();
+        let before = known.len();
+        // Without the store: this waits for the translator.
+        let subject = match render::translated_line(&subject, &mut known, translate)? {
+            Outcome::Done(subject) => subject,
+            Outcome::Stopped(why) => return Ok(Some(Outcome::Stopped(why))),
+        };
+        let body = render::render_translated(
             &parsed,
             gm_msgid,
-            &RenderOpts { plain, remote },
-        )))
+            &opts,
+            show.quotes,
+            &mut known,
+            translate,
+        )?;
+        let body = match body {
+            Outcome::Done(body) => body,
+            Outcome::Stopped(why) => return Ok(Some(Outcome::Stopped(why))),
+        };
+        if known.len() > before {
+            self.lock()
+                .save_translation(self.acct, gm_msgid, source, target, version, &known)?;
+        }
+        Ok(Some(Outcome::Done(Translated { subject, body })))
+    }
+
+    /// A mail and its text, for the user's own commands. Downloads the body
+    /// if needed.
+    pub async fn message_text(&self, gm_msgid: u64) -> Result<(MessageSummary, String)> {
+        let parsed = self.get_message_body(gm_msgid).await?;
+        let text = match (parsed.text, parsed.html) {
+            (Some(text), _) if !text.trim().is_empty() => text,
+            (_, Some(html)) => html_to_text(&ammonia::clean(&html), 100)
+                .map_err(|_| CoreError::Parse("html of a mail".into()))?,
+            (text, None) => text.unwrap_or_default(),
+        };
+        Ok((self.get_message(gm_msgid)?, text))
     }
 
     /// One attachment or inline part of a downloaded message.

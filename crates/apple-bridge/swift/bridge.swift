@@ -58,11 +58,14 @@ private final class Job: @unchecked Sendable {
     }
 
     func cancel() {
-        finish(Code.cancelled)
+        // All at once: after the signal, `wait` drops `stop`.
         lock.lock()
+        let first = result == nil
+        if first { result = (Code.cancelled, []) }
         let stop = self.stop
         self.stop = nil
         lock.unlock()
+        if first { done.signal() }
         stop?()
     }
 

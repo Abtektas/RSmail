@@ -81,7 +81,7 @@ fn macos_keeps_every_link() {
         let (mut known, mut requests, start) = (Texts::new(), 0, Instant::now());
         let cancel = Cancel::new();
         let mut macos = with_macos(&source, target, &cancel);
-        let result = render_translated(&parsed, 1, &OPTS, &mut known, &mut |texts| {
+        let result = render_translated(&parsed, 1, &OPTS, true, &mut known, &mut |texts| {
             requests += 1;
             macos(texts)
         });
@@ -118,7 +118,7 @@ fn macos_cancel() {
     });
     let start = Instant::now();
     let mut macos = with_macos("en", "tr", &cancel);
-    let result = render_translated(&html(&long), 1, &OPTS, &mut Texts::new(), &mut macos);
+    let result = render_translated(&html(&long), 1, &OPTS, true, &mut Texts::new(), &mut macos);
     assert_eq!(result.unwrap(), Outcome::Stopped(Stopped::Cancelled));
     assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
 }

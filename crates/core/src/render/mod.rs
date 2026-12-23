@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 /// The only script a mail document may run: it reports the document
 /// height to the parent and turns link clicks into `{open, text}` messages,
 /// so links never navigate the frame.
-pub const FRAME_SCRIPT: &str = "(function(){function h(){parent.postMessage({h:document.documentElement.scrollHeight},'*')}addEventListener('load',h);document.addEventListener('load',function(e){if(e.target.tagName==='IMG')h()},true);document.addEventListener('toggle',h,true);document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a[href]');if(a){e.preventDefault();parent.postMessage({open:a.href,text:a.textContent},'*')}},true);h()})()";
+pub const FRAME_SCRIPT: &str = "(function(){function h(){parent.postMessage({h:document.documentElement.scrollHeight},'*')}addEventListener('load',h);document.addEventListener('load',function(e){if(e.target.tagName==='IMG')h()},true);document.addEventListener('toggle',function(e){h();if(e.target.open&&e.target.className==='q')parent.postMessage({quotes:1},'*')},true);document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a[href]');if(a){e.preventDefault();parent.postMessage({open:a.href,text:a.textContent},'*')}},true);h()})()";
 
 /// What to do with images and styles that live on other servers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,20 +64,31 @@ pub fn render(parsed: &ParsedMessage, gm_msgid: u64, opts: &RenderOpts) -> Rende
 
 /// [`render`] with the text translated: the same document, so the same
 /// links, images and [`csp`]. Texts in `known` are not translated again; new
-/// ones are added to it, for a later render of the same mail.
+/// ones are added to it, for a later render of the same mail. Folded history
+/// is translated, and opened, only with `quotes`.
 pub fn render_translated(
     parsed: &ParsedMessage,
     gm_msgid: u64,
     opts: &RenderOpts,
+    quotes: bool,
     known: &mut Texts,
     translate: &mut Translate,
 ) -> Result<Outcome<Rendered>> {
     let mut body = body(parsed, gm_msgid, opts);
-    match translate::translated(&body.html, known, translate)? {
+    match translate::translated_body(&body.html, &body.styles, quotes, known, translate)? {
         Outcome::Done(html) => body.html = html,
         Outcome::Stopped(why) => return Ok(Outcome::Stopped(why)),
     }
     Ok(Outcome::Done(document(body)))
+}
+
+/// A subject, translated by the rules of [`render_translated`].
+pub fn translated_line(
+    line: &str,
+    known: &mut Texts,
+    translate: &mut Translate,
+) -> Result<Outcome<String>> {
+    translate::translated_line(line, known, translate)
 }
 
 /// The text of a mail for finding its language: without addresses and, if

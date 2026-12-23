@@ -46,7 +46,7 @@ fn translated(
 ) -> Rendered {
     let mut translate =
         |texts: &[String]| Ok(Outcome::Done(texts.iter().map(|t| answer(t)).collect()));
-    match render_translated(parsed, 7, opts, &mut Texts::new(), &mut translate).unwrap() {
+    match render_translated(parsed, 7, opts, true, &mut Texts::new(), &mut translate).unwrap() {
         Outcome::Done(r) => r,
         Outcome::Stopped(why) => panic!("{why:?}"),
     }
@@ -54,7 +54,10 @@ fn translated(
 
 /// Every tag of the document, in order. Text has no unescaped `<`.
 fn tags(html: &str) -> Vec<String> {
-    let body = html.replace(FRAME_SCRIPT, "");
+    let body = html
+        .replace(FRAME_SCRIPT, "")
+        // The one change: translated history is shown open.
+        .replace("<details open=\"\" class=\"q\"", "<details class=\"q\"");
     body.split('<')
         .skip(1)
         .map(|t| t[..=t.find('>').unwrap_or_else(|| panic!("open tag: <{t}"))].to_owned())
@@ -167,7 +170,7 @@ fn a_missing_pack_is_a_result_and_not_an_error() {
     let opts = every_opts().next().unwrap();
     for why in [Stopped::NotInstalled, Stopped::Unsupported] {
         let mut known = Texts::new();
-        let result = render_translated(&parsed, 7, &opts, &mut known, &mut |_| {
+        let result = render_translated(&parsed, 7, &opts, true, &mut known, &mut |_| {
             Ok(Outcome::Stopped(why))
         });
         assert_eq!(result.unwrap(), Outcome::Stopped(why));
@@ -184,7 +187,7 @@ fn a_cancel_ends_the_work() {
     let opts = every_opts().next().unwrap();
     let mut calls = 0;
     // The first answer has no tags, so the block needs a second request.
-    let result = render_translated(&parsed, 7, &opts, &mut Texts::new(), &mut |texts| {
+    let result = render_translated(&parsed, 7, &opts, true, &mut Texts::new(), &mut |texts| {
         calls += 1;
         Ok(match calls {
             1 => Outcome::Done(texts.iter().map(|_| "no tags".into()).collect()),
@@ -223,4 +226,35 @@ fn finds_the_language_of_the_new_text() {
     ] {
         assert_eq!(language(&mail(unclear)), None, "{unclear}");
     }
+}
+
+const WITH_HISTORY: &str = "<p>new</p><blockquote type=\"cite\"><p>old</p></blockquote>";
+
+#[test]
+fn folded_history_is_translated_only_when_asked_for() {
+    let parsed = ParsedMessage {
+        html: Some(WITH_HISTORY.into()),
+        ..Default::default()
+    };
+    let opts = every_opts().next().unwrap();
+    let show = |quotes| {
+        let mut asked = Vec::new();
+        let mut upper = |texts: &[String]| {
+            asked.extend(texts.to_vec());
+            Ok(Outcome::Done(
+                texts.iter().map(|t| t.to_uppercase()).collect(),
+            ))
+        };
+        let mut known = Texts::new();
+        match render_translated(&parsed, 7, &opts, quotes, &mut known, &mut upper).unwrap() {
+            Outcome::Done(r) => (r.html, asked),
+            Outcome::Stopped(why) => panic!("{why:?}"),
+        }
+    };
+    let (html, asked) = show(false);
+    assert_eq!(asked, ["new"]);
+    assert!(html.contains("<p>NEW</p><details class=\"q\">") && html.contains("<p>old</p>"));
+    let (html, asked) = show(true);
+    assert_eq!(asked, ["new", "old"]);
+    assert!(html.contains("<details open=\"\" class=\"q\">") && html.contains("<p>OLD</p>"));
 }

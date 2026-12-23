@@ -13,6 +13,7 @@
 use super::escape;
 use crate::translate::{Outcome, Stopped};
 use crate::{CoreError, Result};
+use reqwest::Url;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
@@ -179,6 +180,129 @@ impl Link {
     fn is_fixed(&self) -> bool {
         !translatable(&self.text)
     }
+
+    /// Where it leads: the host of a web address or the recipients of a mail
+    /// link.
+    fn place(&self, tokens: &[Token]) -> Option<String> {
+        let href = attribute(tokens[self.tokens.start].raw(), "href")?;
+        let url = Url::parse(&unescape(href)).ok()?;
+        match url.scheme() {
+            "mailto" => Some(url.path().to_owned()),
+            _ => url.host_str().map(str::to_owned),
+        }
+    }
+}
+
+/// What the style sheets of a mail may hide: `.class`, `#id` or `tag`, and
+/// `*` for a selector that is not one of these. In lower case.
+#[derive(Debug, Default)]
+struct Hiding(BTreeSet<String>);
+
+impl Hiding {
+    fn new(styles: &str) -> Hiding {
+        let css = without_comments(&styles.to_ascii_lowercase());
+        let mut out = BTreeSet::new();
+        // In `@media … { a { … } }` the last `{` before a `}` is the rule's.
+        for (selectors, rule) in css.split('}').filter_map(|r| r.rsplit_once('{')) {
+            if !hides(rule) {
+                continue;
+            }
+            let selectors = selectors.rsplit(['{', ';']).next().unwrap_or("");
+            for selector in selectors.split(',') {
+                let last = selector
+                    .split(|c: char| c.is_whitespace() || matches!(c, '>' | '+' | '~'))
+                    .rfind(|s| !s.is_empty());
+                out.extend(last.map(subject));
+            }
+        }
+        Hiding(out)
+    }
+
+    /// Whether the element of this start tag may be hidden.
+    fn covers(&self, tag: &str) -> bool {
+        if attribute(tag, "style")
+            .is_some_and(|s| hides(&without_comments(&unescape(s).to_ascii_lowercase())))
+        {
+            return true;
+        }
+        let has = |mark: &str, name: &str| {
+            self.0
+                .contains(&format!("{mark}{name}").to_ascii_lowercase())
+        };
+        !self.0.is_empty()
+            && (has("", "*")
+                || has("", tag_name(tag).0)
+                || attribute(tag, "id").is_some_and(|id| has("#", id.trim()))
+                || attribute(tag, "class")
+                    .is_some_and(|c| c.split_whitespace().any(|c| has(".", c))))
+    }
+}
+
+/// The first class, id or else tag that `selector` (`p.a:hover`) asks for.
+fn subject(selector: &str) -> String {
+    let end = |s: &str| {
+        s.find(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_')))
+            .unwrap_or(s.len())
+    };
+    let tag = &selector[..end(selector)];
+    let rest = &selector[tag.len()..];
+    if let Some(name) = rest.strip_prefix(['.', '#']) {
+        return rest[..1 + end(name)].to_owned();
+    }
+    if tag.is_empty() {
+        return "*".to_owned();
+    }
+    tag.to_owned()
+}
+
+/// The value of an attribute, escaped. The serialiser writes ` name="value"`
+/// and escapes quotes in values. One by one, because a value can look like
+/// the start of another attribute.
+fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let (_, mut rest) = tag.split_once(' ')?;
+    loop {
+        let (this, after) = rest.split_once("=\"")?;
+        let (value, after) = after.split_once('"')?;
+        if this.trim_start() == name {
+            return Some(value);
+        }
+        rest = after;
+    }
+}
+
+fn without_comments(css: &str) -> String {
+    let mut out = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some((before, after)) = rest.split_once("/*") {
+        out.push_str(before);
+        rest = after.split_once("*/").map_or("", |(_, after)| after);
+    }
+    out + rest
+}
+
+/// Whether declarations in lower case hide an element or its text by one of
+/// the usual ways. A colour like the background is not seen.
+fn hides(css: &str) -> bool {
+    let css: String = css.chars().filter(|c| !c.is_whitespace()).collect();
+    let up_to = |property: &str, most: f32| {
+        css.match_indices(property).any(|(i, _)| {
+            let value = &css[i + property.len()..];
+            let end = value.find(|c: char| !c.is_ascii_digit() && c != '.');
+            let (number, unit) = value.split_at(end.unwrap_or(value.len()));
+            // `1em` is no small text.
+            number
+                .parse::<f32>()
+                .is_ok_and(|n| n == 0.0 || n <= most && unit.starts_with("px"))
+        })
+    };
+    css.contains("display:none")
+        || css.contains("visibility:hidden")
+        || css.contains("visibility:collapse")
+        || up_to("opacity:", 0.0)
+        || up_to("font-size:", 1.0)
+        || up_to("font:", 1.0)
+        || up_to("max-height:", 0.0)
+        || up_to("max-width:", 0.0)
 }
 
 /// A run of text and inline tags between two block boundaries.
@@ -189,13 +313,25 @@ struct Block {
     links: Vec<Link>,
 }
 
-fn blocks(tokens: &[Token]) -> Vec<Block> {
+/// Cuts at [`BLOCK_TAGS`] and at inline elements that may be hidden: a block
+/// is shown in one of its texts, so it must not mix hidden and visible ones.
+fn blocks(tokens: &[Token], hiding: &Hiding) -> Vec<Block> {
     let mut out = Vec::new();
     let mut start = 0;
+    // For each open inline element, whether it may be hidden.
+    let mut open = Vec::new();
     for i in 0..=tokens.len() {
         let ends = match tokens.get(i) {
             None | Some(Token::Break(_)) => true,
-            Some(Token::Tag(t)) => BLOCK_TAGS.contains(&tag_name(t).0),
+            Some(Token::Tag(t)) => match tag_name(t) {
+                (name, _) if BLOCK_TAGS.contains(&name) => true,
+                ("img" | "wbr" | "area", _) => false,
+                (_, true) => open.pop().unwrap_or(false),
+                (_, false) => {
+                    open.push(hiding.covers(t));
+                    open.last() == Some(&true)
+                }
+            },
             Some(Token::Text(_)) => false,
         };
         if ends {
@@ -355,9 +491,9 @@ fn plain(source: &str, slots: Vec<usize>) -> Plain {
     }
 }
 
-fn plan(tokens: &[Token]) -> (Vec<Plain>, Vec<Tagged>) {
+fn plan(tokens: &[Token], hiding: &Hiding) -> (Vec<Plain>, Vec<Tagged>) {
     let (mut plains, mut tagged) = (Vec::new(), Vec::new());
-    for block in blocks(tokens) {
+    for block in blocks(tokens, hiding) {
         let around = slots(tokens, block.tokens.clone(), &block.links);
         let outside: String = around
             .iter()
@@ -430,15 +566,59 @@ fn fetch<'a>(
     }
 }
 
+/// Where the quoted history starts; see `fold_quotes`.
+const FOLD: &str = "<details class=\"q\"";
+
+/// [`translated`] without the folded history, which stays as it is. With
+/// `quotes` the history is translated too, and shown open. `styles` is the
+/// text of the mail's style sheets.
+pub(super) fn translated_body(
+    html: &str,
+    styles: &str,
+    quotes: bool,
+    known: &mut Texts,
+    translate: &mut Translate,
+) -> Result<Outcome<String>> {
+    let hiding = Hiding::new(styles);
+    if quotes {
+        let open = html.replacen(FOLD, "<details open=\"\" class=\"q\"", 1);
+        return translated(&open, &hiding, known, translate);
+    }
+    let (new, history) = html.split_at(html.find(FOLD).unwrap_or(html.len()));
+    Ok(match translated(new, &hiding, known, translate)? {
+        Outcome::Done(new) => Outcome::Done(new + history),
+        stopped => stopped,
+    })
+}
+
+/// One line of text, such as a subject.
+pub(super) fn translated_line(
+    line: &str,
+    known: &mut Texts,
+    translate: &mut Translate,
+) -> Result<Outcome<String>> {
+    let line = line.trim().to_owned();
+    if !translatable(&line) {
+        return Ok(Outcome::Done(line));
+    }
+    if let Some(why) = fetch(std::iter::once(&line), known, translate)? {
+        return Ok(Outcome::Stopped(why));
+    }
+    let answer = known[&line].trim();
+    let answer = if answer.is_empty() { &line } else { answer };
+    Ok(Outcome::Done(answer.to_owned()))
+}
+
 /// `html` with its text translated. `html` must come from the sanitiser.
 /// Texts in `known` are not asked for again; new ones are added to it.
-pub(super) fn translated(
+fn translated(
     html: &str,
+    hiding: &Hiding,
     known: &mut Texts,
     translate: &mut Translate,
 ) -> Result<Outcome<String>> {
     let tokens = tokens(html);
-    let (plains, tagged) = plan(&tokens);
+    let (plains, tagged) = plan(&tokens, hiding);
     // A mail that writes our tags itself could move text into its links.
     let (forged, tagged): (Vec<_>, Vec<_>) = tagged
         .into_iter()
@@ -508,7 +688,15 @@ fn insert_tagged(tokens: &[Token], block: &Tagged, texts: &[&str], out: &mut [St
     for (k, link) in block.links.iter().enumerate() {
         if !link.is_fixed() {
             let slots = slots(tokens, link.tokens.clone(), &[]);
-            put(tokens, &slots, texts[2 * k + 1].trim(), out);
+            let text = texts[2 * k + 1].trim();
+            put(tokens, &slots, text, out);
+            // The right tags can hold the wrong words, so the reader sees
+            // where the link leads.
+            if let Some(place) = link.place(tokens)
+                && !text.contains(&place)
+            {
+                out[link.tokens.end - 1].push_str(&format!(" ({})", escape(&place)));
+            }
         }
     }
     for k in 0..=n {
@@ -558,7 +746,7 @@ pub(super) fn reading_text(html: &str) -> String {
     let tokens = tokens(html);
     let words = |tokens: &[Token], quotes: bool| {
         let mut out = String::new();
-        for block in blocks(tokens) {
+        for block in blocks(tokens, &Hiding::default()) {
             let text = text_of(tokens, block.tokens);
             if !quotes && text.trim_start().starts_with('>') {
                 continue;
@@ -572,7 +760,7 @@ pub(super) fn reading_text(html: &str) -> String {
     };
     let fold = tokens
         .iter()
-        .position(|t| t.raw().starts_with("<details class=\"q\""))
+        .position(|t| t.raw().starts_with(FOLD))
         .unwrap_or(tokens.len());
     let new = words(&tokens[..fold], false);
     if new.chars().filter(|c| c.is_alphabetic()).count() >= 20 {
@@ -589,6 +777,14 @@ mod tests {
     /// Translates by upper-casing everything but our tags, which it changes
     /// with `tags`. Returns the document and the texts it was asked for.
     fn run(html: &str, tags: impl Fn(String) -> String) -> (String, Vec<Vec<String>>) {
+        styled("", html, tags)
+    }
+
+    fn styled(
+        css: &str,
+        html: &str,
+        tags: impl Fn(String) -> String,
+    ) -> (String, Vec<Vec<String>>) {
         let mut asked = Vec::new();
         let mut translate = |texts: &[String]| {
             asked.push(texts.to_vec());
@@ -599,7 +795,7 @@ mod tests {
             });
             Ok(Outcome::Done(upper.collect()))
         };
-        let out = translated(html, &mut Texts::new(), &mut translate).unwrap();
+        let out = translated(html, &Hiding::new(css), &mut Texts::new(), &mut translate).unwrap();
         let Outcome::Done(out) = out else {
             panic!("stopped")
         };
@@ -633,8 +829,34 @@ mod tests {
         assert_eq!(asked, [["see <x1>this page</x1>, or <x2>that</x2>"]]);
         assert_eq!(
             out,
-            "<p>- SEE <a href=\"https://a.example/\">THIS PAGE<b></b></a>, OR <a href=\"https://b.example/\">THAT</a></p>"
+            "<p>- SEE <a href=\"https://a.example/\">THIS PAGE<b></b></a> (a.example), OR <a href=\"https://b.example/\">THAT</a> (b.example)</p>"
         );
+    }
+
+    #[test]
+    fn a_translated_link_says_where_it_leads() {
+        let html = "<p>write <a href=\"mailto:a@b.example?subject=x\">to us</a> or <a href=\"https://u@c.example:8080/?a=1&amp;b\">look</a></p>";
+        let out = same(html);
+        assert!(out.contains("TO US</a> (a@b.example)"), "{out}");
+        assert!(out.contains("LOOK</a> (c.example)"), "{out}");
+        let html = "<p>see <a title=\" href=\" href=\"https://a.example/\">this</a> now</p>";
+        assert!(same(html).contains("THIS</a> (a.example)"));
+    }
+
+    #[test]
+    fn a_subject_is_translated_and_kept() {
+        let mut asked = 0;
+        let mut known = Texts::new();
+        for _ in 0..2 {
+            let line = translated_line(" Hei <b> ", &mut known, &mut |texts| {
+                asked += 1;
+                Ok(Outcome::Done(
+                    texts.iter().map(|t| t.to_uppercase()).collect(),
+                ))
+            });
+            assert_eq!(line.unwrap(), Outcome::Done("HEI <B>".into()));
+        }
+        assert_eq!(asked, 1);
     }
 
     #[test]
@@ -659,12 +881,12 @@ mod tests {
         let html = "<p>open <a href=\"https://a.example/\">the page</a> now</p>";
         assert_eq!(
             run(html, |_| "<x1>sayfa</x1>'yı aç".into()).0,
-            "<p><a href=\"https://a.example/\">sayfa</a>'yı aç</p>"
+            "<p><a href=\"https://a.example/\">sayfa</a> (a.example)'yı aç</p>"
         );
         let html = "<p><a href=\"https://a.example/\">one</a><a href=\"https://b.example/\">two</a> end</p>";
         assert_eq!(
             run(html, |_| "Ah, <x1>bir</x1> ve <x2>iki</x2> son".into()).0,
-            "<p>Ah, <a href=\"https://a.example/\">bir</a> ve <a href=\"https://b.example/\">iki</a> son</p>"
+            "<p>Ah, <a href=\"https://a.example/\">bir</a> (a.example) ve <a href=\"https://b.example/\">iki</a> (b.example) son</p>"
         );
     }
 
@@ -736,7 +958,13 @@ mod tests {
             asked.extend(texts.to_vec());
             Ok(Outcome::Done(vec![String::new(); texts.len()]))
         };
-        let out = translated("<p>one</p><p>two</p>", &mut known, &mut translate).unwrap();
+        let out = translated(
+            "<p>one</p><p>two</p>",
+            &Hiding::default(),
+            &mut known,
+            &mut translate,
+        )
+        .unwrap();
         // No answer for a text shows the original.
         assert_eq!(out, Outcome::Done("<p>bir</p><p>two</p>".to_owned()));
         assert_eq!(asked, ["two"]);
@@ -744,10 +972,55 @@ mod tests {
     }
 
     #[test]
+    fn hidden_and_visible_text_are_never_mixed() {
+        let css = "@media print { p, td .Pre:hover { DISPLAY: /**/ none !important } }\n#gone { font-size: 0px } .big { font-size: 0.9em; opacity: 1 }";
+        for hidden in [
+            "style=\"color:red; Display : none\"",
+            "style=\"font-size:1px\"",
+            "style=\"opacity:0.0;x:1\"",
+            "class=\"a pre\"",
+            "id=\"gone\"",
+            "title=\" style=\" style=\"display:none\"",
+        ] {
+            let html = format!(
+                "<div><span {hidden}>a long text that <b>nobody</b> sees</span>due now</div>"
+            );
+            let (out, asked) = styled(css, &html, |t| t);
+            assert_eq!(
+                asked,
+                [["a long text that nobody sees", "due now"]],
+                "{hidden}"
+            );
+            assert!(out.ends_with("</span>DUE NOW</div>"), "{out}");
+            let link = format!(
+                "<p>see <a href=\"https://a.example/\"><i {hidden}>not</i>this</a> <a {hidden}>x</a> now</p>"
+            );
+            let out = styled(css, &link, |t| t).0;
+            assert!(
+                out.contains("</i>THIS</a>") && out.ends_with(">X</a> NOW</p>"),
+                "{out}"
+            );
+        }
+        let html =
+            "<p>one <b class=\"big\" style=\"max-width:100px;font-size:1em\">two</b> three</p>";
+        assert_eq!(styled(css, html, |t| t).1, [["one two three"]]);
+        assert_eq!(
+            styled("[x] { display: none }", html, |t| t)
+                .1
+                .concat()
+                .len(),
+            3
+        );
+    }
+
+    #[test]
     fn a_short_answer_is_an_error() {
-        let result = translated("<p>one</p>", &mut Texts::new(), &mut |_| {
-            Ok(Outcome::Done(vec![]))
-        });
+        let result = translated(
+            "<p>one</p>",
+            &Hiding::default(),
+            &mut Texts::new(),
+            &mut |_| Ok(Outcome::Done(vec![])),
+        );
         assert!(matches!(result, Err(CoreError::Translate)));
     }
 }
