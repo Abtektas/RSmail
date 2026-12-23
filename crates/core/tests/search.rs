@@ -204,3 +204,54 @@ fn has_attachment_filters() {
     assert_eq!(ids("invoice has:attachment"), vec![2]);
     assert_eq!(ids("has:attachment"), vec![2]);
 }
+
+#[test]
+fn markup_in_a_plain_part_is_not_indexed() {
+    use rsmail_core::mime;
+    let mut f = fixture();
+    f.store
+        .upsert_messages(f.acct, f.all_mail, &[meta(1, 1, 1, Flags::empty(), &[])])
+        .unwrap();
+    let raw = "Subject: s\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n\
+        <p style=\"color:red\">S&oslash;knaden er <strong>mottatt</strong> <a href=\"x>her</a> i dag, \
+        skriv til <post@example.com>&nbsp;</p>";
+    f.store
+        .store_body(
+            f.acct,
+            1,
+            &rsmail_core::blobs::BlobHash("00".into()),
+            1,
+            &mime::parse(raw.as_bytes()),
+        )
+        .unwrap();
+    let found = |q: &str| !f.store.search(f.acct, q, 10).unwrap().is_empty();
+    for q in ["strong", "style", "color", "href", "nbsp", "oslash"] {
+        assert!(!found(q), "query {q}");
+    }
+    for q in ["søknaden", "\"er mottatt her\"", "dag", "post@example.com"] {
+        assert!(found(q), "query {q}");
+    }
+}
+
+#[test]
+fn code_quoted_in_a_plain_mail_is_found() {
+    use rsmail_core::mime;
+    let mut f = fixture();
+    f.store
+        .upsert_messages(f.acct, f.all_mail, &[meta(1, 1, 1, Flags::empty(), &[])])
+        .unwrap();
+    let raw = b"Subject: s\r\n\r\nUse Vec<String> and #include <stdio.h>, then in <head> put \
+        <script>launch(1)</script> if a<limit && b>floor.\r\n";
+    f.store
+        .store_body(
+            f.acct,
+            1,
+            &rsmail_core::blobs::BlobHash("00".into()),
+            1,
+            &mime::parse(raw),
+        )
+        .unwrap();
+    for q in ["string", "stdio.h", "launch", "limit", "floor"] {
+        assert_eq!(f.store.search(f.acct, q, 10).unwrap(), [1], "query {q}");
+    }
+}
