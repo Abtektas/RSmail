@@ -6,7 +6,13 @@
 //! (or, once allowed, pointed at the `mail://` proxy); the document CSP only
 //! lets `mail:` and `data:` images and the one pinned [`FRAME_SCRIPT`] run.
 
+mod translate;
+
+pub use translate::{Texts, Translate};
+
+use crate::Result;
 use crate::mime::ParsedMessage;
+use crate::translate::Outcome;
 use base64::Engine;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
@@ -53,35 +59,71 @@ pub fn csp() -> String {
 }
 
 pub fn render(parsed: &ParsedMessage, gm_msgid: u64, opts: &RenderOpts) -> Rendered {
-    let (body, styles, themed, remote_count, remote_urls) = match (&parsed.html, opts.plain) {
+    document(body(parsed, gm_msgid, opts))
+}
+
+/// [`render`] with the text translated: the same document, so the same
+/// links, images and [`csp`]. Texts in `known` are not translated again; new
+/// ones are added to it, for a later render of the same mail.
+pub fn render_translated(
+    parsed: &ParsedMessage,
+    gm_msgid: u64,
+    opts: &RenderOpts,
+    known: &mut Texts,
+    translate: &mut Translate,
+) -> Result<Outcome<Rendered>> {
+    let mut body = body(parsed, gm_msgid, opts);
+    match translate::translated(&body.html, known, translate)? {
+        Outcome::Done(html) => body.html = html,
+        Outcome::Stopped(why) => return Ok(Outcome::Stopped(why)),
+    }
+    Ok(Outcome::Done(document(body)))
+}
+
+/// The sanitised content of a mail, before [`document`] wraps it.
+struct Body {
+    html: String,
+    styles: String,
+    /// Follows the theme of the app; see [`has_own_colours`].
+    themed: bool,
+    remote_count: u32,
+    remote_urls: Vec<String>,
+}
+
+fn body(parsed: &ParsedMessage, gm_msgid: u64, opts: &RenderOpts) -> Body {
+    match (&parsed.html, opts.plain) {
         (Some(html), false) => {
             let s = sanitize(html, gm_msgid, opts.remote);
             let (styles, css_removed) = style_blocks(html);
-            (
-                s.html,
+            Body {
+                html: s.html,
                 styles,
-                !has_own_colours(html),
-                s.removed + css_removed,
-                s.proxied,
-            )
+                themed: !has_own_colours(html),
+                remote_count: s.removed + css_removed,
+                remote_urls: s.proxied,
+            }
         }
-        _ => (
-            plain_html(parsed.text.as_deref().unwrap_or("")),
-            String::new(),
-            true,
-            0,
-            Vec::new(),
-        ),
-    };
-    let scheme = if themed { "light dark" } else { "light" };
+        _ => Body {
+            html: plain_html(parsed.text.as_deref().unwrap_or("")),
+            styles: String::new(),
+            themed: true,
+            remote_count: 0,
+            remote_urls: Vec::new(),
+        },
+    }
+}
+
+fn document(body: Body) -> Rendered {
+    let scheme = if body.themed { "light dark" } else { "light" };
+    let (styles, content) = (body.styles, body.html);
     let html = format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>{BASE_CSS}:root{{color-scheme: {scheme};}}</style><style>{styles}</style></head><body>{body}<script>{FRAME_SCRIPT}</script></body></html>"
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>{BASE_CSS}:root{{color-scheme: {scheme};}}</style><style>{styles}</style></head><body>{content}<script>{FRAME_SCRIPT}</script></body></html>"
     );
     Rendered {
         html,
         csp: csp(),
-        remote_count,
-        remote_urls,
+        remote_count: body.remote_count,
+        remote_urls: body.remote_urls,
     }
 }
 

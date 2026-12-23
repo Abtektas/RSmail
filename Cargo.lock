@@ -3696,6 +3696,7 @@ dependencies = [
  "mail-builder",
  "mail-parser",
  "reqwest",
+ "rsmail-apple-bridge",
  "rsmail-core",
  "rusqlite",
  "serde",
