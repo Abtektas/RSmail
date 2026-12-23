@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- An R from a sheet of paper and the opened flap of an envelope. The tile
+       is 824 px wide with a clear border, as macOS app icons are. -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#0b5fcc"/>
+  <g transform="translate(83.500 100) scale(8.240)">
+    <path d="M28 24H43L76 42 43 60V76H28Z" fill="#fff"/>
+    <path d="M43 60 57 52.360 76 76H56Z" fill="#a9cdf2"/>
+  </g>
+</svg>
