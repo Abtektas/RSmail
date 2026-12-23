@@ -16,6 +16,7 @@ use async_imap::imap_proto::{
     AttributeValue, MailboxDatum, NameAttribute, Response, ResponseCode, Status,
 };
 use futures_util::TryStreamExt;
+use socket2::{SockRef, TcpKeepalive};
 use std::collections::HashMap;
 use std::future::Future;
 use std::ops::RangeInclusive;
@@ -37,6 +38,12 @@ const SILENCE_LIMIT: Duration = Duration::from_secs(60);
 /// The same for an APPEND: its last megabytes can sit in the socket's send
 /// buffer, and a slow line needs minutes for them.
 const APPEND_SILENCE_LIMIT: Duration = Duration::from_secs(5 * 60);
+/// Silence before the system probes the connection, and the time between
+/// probes. An IDLE is silent for minutes, and a router that forgets the
+/// connection in that time tells neither side: new mail would go unnoticed
+/// until the next write fails.
+const KEEPALIVE_AFTER: Duration = Duration::from_secs(60);
+const KEEPALIVE_EVERY: Duration = Duration::from_secs(10);
 /// Capabilities sync depends on.
 const REQUIRED_CAPS: [&str; 2] = ["X-GM-EXT-1", "CONDSTORE"];
 
@@ -84,6 +91,7 @@ impl GmailSession {
             .with_root_certificates(roots)
             .with_no_client_auth();
         let tcp = TcpStream::connect((HOST, PORT)).await?;
+        keep_alive(&tcp)?;
         let name = ServerName::try_from(HOST).expect("valid host name");
         let tls = TlsConnector::from(Arc::new(config))
             .connect(name, tcp)
@@ -641,6 +649,14 @@ impl Idle for GmailSession {
     }
 }
 
+fn keep_alive(tcp: &TcpStream) -> std::io::Result<()> {
+    SockRef::from(tcp).set_tcp_keepalive(
+        &TcpKeepalive::new()
+            .with_time(KEEPALIVE_AFTER)
+            .with_interval(KEEPALIVE_EVERY),
+    )
+}
+
 fn imap_err(e: async_imap::error::Error) -> CoreError {
     match e {
         async_imap::error::Error::Io(io) => CoreError::Io(io),
@@ -651,6 +667,22 @@ fn imap_err(e: async_imap::error::Error) -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_silent_connection_is_probed() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let tcp = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        assert!(!SockRef::from(&tcp).keepalive().unwrap());
+        keep_alive(&tcp).unwrap();
+        let sock = SockRef::from(&tcp);
+        assert!(sock.keepalive().unwrap());
+        assert_eq!(sock.tcp_keepalive_time().unwrap(), KEEPALIVE_AFTER);
+        assert_eq!(sock.tcp_keepalive_interval().unwrap(), KEEPALIVE_EVERY);
+    }
 
     #[test]
     fn raw_query_is_quoted() {
