@@ -1,5 +1,8 @@
 <script lang="ts">
-  import { api, type Appearance } from './api';
+  import { onMount } from 'svelte';
+  import { api, type Appearance, type TranslationSettings } from './api';
+  import { custom, loadCustom } from './custom';
+  import { languageName, TARGETS } from './languages';
   import { appearance } from './appearance';
   import { strings } from './strings';
 
@@ -7,6 +10,33 @@
 
   const text = strings.look;
   let error = $state<string | null>(null);
+
+  let translation = $state<TranslationSettings | null>(null);
+  let system = $state('en');
+
+  onMount(() => {
+    void loadCustom();
+    api.translationSettings().then(
+      ([saved, language]) => ([translation, system] = [saved, language]),
+      () => {},
+    );
+  });
+
+  async function translate(change: Partial<TranslationSettings>) {
+    if (!translation) return;
+    translation = { ...translation, ...change };
+    try {
+      await api.setTranslationSettings(translation);
+      error = null;
+    } catch (e) {
+      error = String(e);
+    }
+  }
+
+  function askAgain(language: string) {
+    const { [language]: _, ...languages } = translation?.languages ?? {};
+    void translate({ languages });
+  }
 
   async function choose(change: Partial<Appearance>) {
     const next = { ...$appearance, ...change };
@@ -42,6 +72,41 @@
   {@render choice('theme', text.theme, text.themeNote, text.themes)}
   {@render choice('density', text.density, text.densityNote, text.densities)}
   {@render choice('textSize', text.textSize, text.textSizeNote, text.textSizes)}
+
+  {#if translation}
+    {@const words = strings.translation}
+    <h2>{words.title}</h2>
+    <div class="set">
+      <div class="about">
+        <label class="name" for="set-target">{words.target}</label>
+        <div class="note">{words.targetNote}</div>
+      </div>
+      <select id="set-target" value={translation.target ?? ''} onchange={(e) => translate({ target: e.currentTarget.value || null })}>
+        <option value="">{words.system(languageName(system))}</option>
+        {#each TARGETS as code (code)}<option value={code}>{languageName(code)}</option>{/each}
+      </select>
+    </div>
+    {#each Object.entries(translation.languages) as [language, choice] (language)}
+      <div class="set">
+        <div class="about">
+          <div class="name">{languageName(language)}</div>
+          <div class="note">{words.choice[choice]}</div>
+        </div>
+        <button class="plain" aria-label="{words.askAgain}: {languageName(language)}" onclick={() => askAgain(language)}>{words.askAgain}</button>
+      </div>
+    {/each}
+  {/if}
+
+  <h2>{strings.customise.title}</h2>
+  <div class="set">
+    <div class="about">
+      <div class="name">{strings.customise.count($custom.commands.length)}</div>
+      <div class="note">{strings.customise.note}</div>
+    </div>
+    <button class="plain" onclick={() => api.openLink(strings.customise.url)}>{strings.customise.help}</button>
+    <button class="plain" onclick={() => api.showCustomFolder().catch((e) => (error = String(e)))}>{strings.customise.folder}</button>
+  </div>
+  {#each $custom.problems as problem}<p class="problem">{problem}</p>{/each}
 </div>
 
 <style>
@@ -83,6 +148,28 @@
   }
   .warn {
     color: var(--warn);
+  }
+  .problem {
+    margin-top: 10px;
+    color: var(--warn);
+    font-size: 13px;
+    overflow-wrap: anywhere;
+    -webkit-user-select: text;
+    user-select: text;
+  }
+  select,
+  .plain {
+    height: 32px;
+    padding: 0 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--ink);
+    font: inherit;
+    font-size: 13px;
+  }
+  .plain:hover {
+    background: var(--hover);
   }
   .options {
     display: flex;

@@ -5,7 +5,9 @@
 use rsmail_core::CoreError;
 use rsmail_core::compose::DraftId;
 use rsmail_core::gmail::{Idle, ImapOps};
-use rsmail_core::service::MailService;
+use rsmail_core::render::Rendered;
+use rsmail_core::service::{MailService, Show};
+use rsmail_core::translate::{Outcome, Stopped};
 use tauri::http::{Response, StatusCode, header};
 
 /// Parts above this are never sent whole (spike S7: WebKit copies the
@@ -19,8 +21,9 @@ const PART_CSP: &str = "sandbox; default-src 'none'";
 pub enum Route {
     Msg {
         id: u64,
-        plain: bool,
-        images: bool,
+        show: Show,
+        /// Translated into this language, as `translation::translate` kept it.
+        lang: Option<String>,
     },
     Cid {
         id: u64,
@@ -49,8 +52,15 @@ pub fn parse_route(uri: &str) -> Option<Route> {
     match seg.as_slice() {
         ["msg", file] => Some(Route::Msg {
             id: file.strip_suffix(".html")?.parse().ok()?,
-            plain: flag("plain"),
-            images: flag("images"),
+            show: Show {
+                plain: flag("plain"),
+                images: flag("images"),
+                quotes: flag("quotes"),
+            },
+            lang: query
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("lang="))
+                .map(str::to_owned),
         }),
         ["cid", id, cid] if !cid.is_empty() => Some(Route::Cid {
             id: id.parse().ok()?,
@@ -157,6 +167,30 @@ fn part(mime: &str, bytes: Vec<u8>, range: Option<&str>) -> Response<Vec<u8>> {
         .unwrap()
 }
 
+/// The translation the window asked for just before. Nothing is translated
+/// here: a request of the frame cannot be cancelled.
+fn kept_translation<S>(
+    svc: &MailService<S>,
+    id: u64,
+    show: Show,
+    lang: &str,
+) -> rsmail_core::Result<Option<Rendered>>
+where
+    S: ImapOps + Idle + Send + 'static,
+{
+    let Some(source) = svc.message_language(id)? else {
+        return Ok(None);
+    };
+    let page = svc.translate_message(id, show, (&source, lang), &mut |_| {
+        Ok(Outcome::Stopped(Stopped::Cancelled))
+    })?;
+    let Some(Outcome::Done(t)) = page else {
+        return Ok(None);
+    };
+    svc.gate_images(id, show.images)?;
+    Ok(Some(t.body))
+}
+
 /// Answers one request. Async because `remote` may fetch and an uncached
 /// message body is downloaded first.
 pub async fn respond<S>(
@@ -168,13 +202,17 @@ where
     S: ImapOps + Idle + Send + 'static,
 {
     match route {
-        Route::Msg { id, plain, images } => {
+        Route::Msg { id, show, lang } => {
             if let Ok(None) = svc.cached_body(id)
                 && let Err(e) = svc.get_message_body(id).await
             {
                 return error(&e);
             }
-            match svc.render_message(id, plain, images) {
+            let page = match lang {
+                Some(lang) => kept_translation(svc, id, show, &lang),
+                None => svc.render_message(id, show.plain, show.images),
+            };
+            match page {
                 Ok(Some(r)) => base(StatusCode::OK)
                     .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
                     .header(header::CONTENT_SECURITY_POLICY, r.csp)
@@ -235,16 +273,24 @@ mod tests {
             parse_route("mail://localhost/msg/12.html?plain=1&images=0"),
             Some(Route::Msg {
                 id: 12,
-                plain: true,
-                images: false
+                show: Show {
+                    plain: true,
+                    images: false,
+                    quotes: false
+                },
+                lang: None,
             })
         );
         assert_eq!(
             parse_route("mail://localhost/msg/12.html"),
             Some(Route::Msg {
                 id: 12,
-                plain: false,
-                images: false
+                show: Show {
+                    plain: false,
+                    images: false,
+                    quotes: false
+                },
+                lang: None,
             })
         );
         assert_eq!(
@@ -277,6 +323,46 @@ mod tests {
         ] {
             assert_eq!(parse_route(bad), None, "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_kept_translation_is_served_and_nothing_is_translated_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut fake = FakeImap::new();
+        let raw = "Subject: s\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Hei, møtet er flyttet til torsdag klokken ti. Gi beskjed hvis det ikke passer for deg.</p>";
+        fake.add(meta(1));
+        fake.set_raw(1, raw.as_bytes().to_vec());
+        let svc = MailService::with_connector(dir.path(), "u@example.com", move || {
+            let c = fake.clone();
+            async move { Ok::<_, CoreError>(c) }
+        })
+        .unwrap();
+        svc.sync_once().await.unwrap();
+        svc.get_message_body(1).await.unwrap();
+        assert_eq!(svc.message_language(1).unwrap().as_deref(), Some("nb"));
+
+        let url = "mail://localhost/msg/1.html?plain=0&images=0&quotes=0&lang=en";
+        let get = || respond(&svc, parse_route(url).unwrap(), None);
+        assert_eq!(get().await.status(), 404);
+        let mut asked = 0;
+        for _ in 0..2 {
+            let done = svc.translate_message(1, Show::default(), ("nb", "en"), &mut |texts| {
+                asked += texts.len();
+                Ok(Outcome::Done(
+                    texts.iter().map(|t| t.to_uppercase()).collect(),
+                ))
+            });
+            let Some(Outcome::Done(t)) = done.unwrap() else {
+                panic!("not translated")
+            };
+            assert_eq!(t.subject, "S");
+        }
+        assert_eq!(asked, 2, "subject and paragraph, once");
+        let r = get().await;
+        assert_eq!(r.status(), 200);
+        assert!(r.headers().contains_key("content-security-policy"));
+        let html = String::from_utf8(r.into_body()).unwrap();
+        assert!(html.contains("<p>HEI, MØTET ER FLYTTET"));
     }
 
     #[test]
@@ -347,8 +433,8 @@ mod tests {
             &svc,
             Route::Msg {
                 id: 1,
-                plain: false,
-                images: false,
+                show: Show::default(),
+                lang: None,
             },
             None,
         )
@@ -366,8 +452,8 @@ mod tests {
             &svc,
             Route::Msg {
                 id: 99,
-                plain: false,
-                images: false,
+                show: Show::default(),
+                lang: None,
             },
             None,
         )

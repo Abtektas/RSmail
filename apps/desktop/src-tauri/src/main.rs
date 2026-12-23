@@ -3,7 +3,6 @@
 
 mod autostart;
 mod commands;
-#[allow(dead_code)] // Until the window calls it.
 mod custom;
 mod dto;
 mod events;
@@ -13,6 +12,7 @@ mod platform;
 mod scheme;
 mod settings;
 mod state;
+mod translation;
 mod tray;
 mod window_state;
 
@@ -58,6 +58,11 @@ fn main() {
         // Used from Rust only, as above.
         .plugin(window_state::plugin())
         .manage(AppState::default())
+        .manage(translation::Translations::default())
+        .manage(custom::UserCommands::new(
+            // Without a home directory there are no files to read.
+            default_data_dir().unwrap_or_else(|_| "/var/empty".into()),
+        ))
         .register_asynchronous_uri_scheme_protocol("mail", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
             let uri = request.uri().to_string();
@@ -104,6 +109,7 @@ fn main() {
             tray::hide_after_fullscreen(app.handle());
             window_state::watch_fullscreen(app.handle());
             tray::setup(app.handle())?;
+            custom::menu::setup(app.handle())?;
             let settings = app.state::<settings::SettingsFile>().get();
             settings.appearance.apply(app.handle());
             // Signed in before: open the mailbox and sync. Otherwise the
@@ -156,6 +162,17 @@ fn main() {
             commands::sync_now,
             commands::show_log_file,
             commands::open_notification_settings,
+            translation::translation_offer,
+            translation::translate,
+            translation::stop_translation,
+            translation::translation_settings,
+            translation::set_translation_settings,
+            translation::open_language_settings,
+            custom::window::user_commands,
+            custom::window::run_user_command,
+            custom::window::cancel_user_command,
+            custom::window::user_theme,
+            custom::window::show_custom_folder,
         ])
         .build(context)
         .expect("error while running RSmail");

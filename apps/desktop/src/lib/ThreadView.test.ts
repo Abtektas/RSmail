@@ -2,7 +2,12 @@ import { fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { vi } from 'vitest';
 
-const { getThread, loadBody, markRead, act, openLink, draftOfMessage, newReply } = vi.hoisted(() => ({
+const { getThread, loadBody, markRead, act, openLink, draftOfMessage, newReply, ...translation } = vi.hoisted(() => ({
+  translationOffer: vi.fn(async (): Promise<unknown> => null),
+  translate: vi.fn(),
+  stopTranslation: vi.fn(async () => {}),
+  translationSettings: vi.fn(async () => [{ target: null, languages: { de: 'never' } }, 'en']),
+  setTranslationSettings: vi.fn(async () => {}),
   draftOfMessage: vi.fn(),
   newReply: vi.fn(),
   openLink: vi.fn(),
@@ -13,7 +18,7 @@ const { getThread, loadBody, markRead, act, openLink, draftOfMessage, newReply }
 }));
 vi.mock('./api', async (orig) => ({
   ...(await orig<typeof import('./api')>()),
-  api: { getThread, loadBody, markRead, act, allowSender: vi.fn(), openLink, draftOfMessage, newReply },
+  api: { getThread, loadBody, markRead, act, allowSender: vi.fn(), openLink, draftOfMessage, newReply, ...translation },
 }));
 
 import { get } from 'svelte/store';
@@ -236,4 +241,121 @@ test('new_mail_shows_in_the_open_thread_and_is_read_once_in_sight', async () => 
   await flush();
   expect(markRead).toHaveBeenCalledTimes(1);
   focus.mockRestore();
+});
+
+const words = strings.translation;
+const offer = { source: 'nb', target: 'en', installed: true, always: false };
+const src = () => (screen.getByTitle('Message') as HTMLIFrameElement).getAttribute('src');
+const done = { kind: 'done', subject: 'Hello there', target: 'en' };
+
+async function openForeign(o: object = offer) {
+  translation.translationOffer.mockResolvedValue(o);
+  translation.translate.mockReset().mockResolvedValue(done);
+  translation.stopTranslation.mockClear();
+  translation.setTranslationSettings.mockClear();
+  loadBody.mockReset().mockResolvedValue({ remoteCount: 0, spam: false, attachments: [] });
+  getThread.mockReset().mockResolvedValue({ thrid: '7', subject: 'Hei', scope: 'mail', messages: [mail('1', false)] });
+  const view = render(ThreadView, { thrid: '7', onclose: () => {} });
+  await flush();
+  return view;
+}
+
+test('a_mail_is_translated_on_request_and_the_original_is_one_click_away', async () => {
+  await openForeign();
+  expect(translation.translate).not.toHaveBeenCalled();
+  await fireEvent.click(screen.getByText(words.translate('English')));
+  await flush();
+  expect(translation.translate).toHaveBeenCalledExactlyOnceWith('1', { plain: false, images: false, quotes: false });
+  expect(src()).toBe('mail://localhost/msg/1.html?plain=0&images=0&quotes=0&lang=en');
+  expect(screen.getByText('Hello there')).toBeTruthy();
+  expect(screen.getByRole('heading', { name: 'Hei' })).toBeTruthy();
+
+  await fireEvent.click(screen.getByText(words.original));
+  await flush();
+  expect(src()).toBe('mail://localhost/msg/1.html?plain=0&images=0');
+  expect(screen.queryByText('Hello there')).toBeNull();
+});
+
+test('opening_the_history_translates_it_and_the_old_page_stays_until_then', async () => {
+  await openForeign({ ...offer, always: true });
+  const before = src();
+  expect(before).toContain('lang=en');
+  let finish = (_: unknown) => {};
+  translation.translate.mockReturnValue(new Promise((ok) => (finish = ok)));
+  const frame = screen.getByTitle('Message') as HTMLIFrameElement;
+  window.dispatchEvent(new MessageEvent('message', { data: { quotes: 1 }, source: frame.contentWindow }));
+  await flush();
+  expect(translation.translate).toHaveBeenLastCalledWith('1', { plain: false, images: false, quotes: true });
+  expect(src()).toBe(before);
+  finish(done);
+  await flush();
+  expect(src()).toContain('&quotes=1&lang=en');
+});
+
+test('closing_a_mail_stops_its_translation', async () => {
+  const view = await openForeign();
+  translation.translate.mockReturnValue(new Promise(() => {}));
+  await fireEvent.click(screen.getByText(words.translate('English')));
+  await flush();
+  expect(screen.getByText(words.busy)).toBeTruthy();
+  view.unmount();
+  expect(translation.stopTranslation).toHaveBeenCalledWith('1');
+});
+
+test('never_keeps_the_other_choices', async () => {
+  await openForeign();
+  await fireEvent.click(screen.getByText(words.never));
+  await flush();
+  expect(translation.setTranslationSettings).toHaveBeenCalledWith({ target: null, languages: { de: 'never', nb: 'never' } });
+  expect(screen.queryByText(words.offer('Norwegian Bokmål'))).toBeNull();
+});
+
+test('a_missing_language_leads_to_the_settings_and_is_looked_for_again', async () => {
+  await openForeign({ ...offer, installed: false, always: true });
+  expect(translation.translate).not.toHaveBeenCalled();
+  expect(screen.getByText(words.openSettings)).toBeTruthy();
+  translation.translationOffer.mockResolvedValue(offer);
+  await fireEvent.focus(window);
+  await flush();
+  expect(screen.getByText(words.translate('English'))).toBeTruthy();
+});
+
+test('reading_the_thread_again_does_not_translate_again', async () => {
+  await openForeign({ ...offer, always: true });
+  getThread.mockResolvedValue({ thrid: '7', subject: 'Hei', scope: 'mail', messages: [mail('1', false)] });
+  await fireEvent.focus(window);
+  await flush();
+  expect(translation.translate).toHaveBeenCalledTimes(1);
+});
+
+test('the_focus_stays_in_the_bar', async () => {
+  await openForeign();
+  const button = screen.getByText(words.translate('English'));
+  button.focus();
+  await fireEvent.click(button);
+  await flush();
+  expect(document.activeElement).toBe(screen.getByText(words.original));
+});
+
+test('always_translates_once_the_language_is_there', async () => {
+  await openForeign({ ...offer, installed: false, always: true });
+  translation.translationOffer.mockResolvedValue({ ...offer, always: true });
+  await fireEvent.focus(window);
+  await flush();
+  expect(screen.getByText(words.original)).toBeTruthy();
+  await fireEvent.click(screen.getByText(words.original));
+  await fireEvent.focus(window);
+  await flush();
+  expect(translation.translate).toHaveBeenCalledTimes(1);
+});
+
+test('never_is_not_undone_by_a_late_offer', async () => {
+  await openForeign({ ...offer, installed: false });
+  let finish = (_: unknown) => {};
+  translation.translationOffer.mockReturnValue(new Promise((ok) => (finish = ok)));
+  await fireEvent.focus(window);
+  await fireEvent.click(screen.getByText(words.never));
+  finish(offer);
+  await flush();
+  expect(screen.queryByText(words.never)).toBeNull();
 });

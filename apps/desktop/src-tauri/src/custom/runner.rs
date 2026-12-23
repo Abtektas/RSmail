@@ -157,10 +157,17 @@ fn check_program(path: &Path) -> Result<(), RunError> {
     if !meta.is_file() || meta.mode() & 0o111 == 0 {
         return Err(RunError::Program("is not an executable file"));
     }
-    if meta.mode() & 0o022 != 0 {
+    if others_can_change(meta.uid(), meta.mode()) {
         return Err(RunError::Program("can be changed by other users"));
     }
     Ok(())
+}
+
+/// The owner can always change a file, whatever its mode says.
+fn others_can_change(owner: u32, mode: u32) -> bool {
+    // SAFETY: only reads the id of this process.
+    let me = unsafe { libc::geteuid() };
+    !(owner == 0 || owner == me) || mode & 0o022 != 0
 }
 
 /// Ends every process of the group when dropped.
@@ -544,5 +551,8 @@ pub(super) mod tests {
         assert_eq!(why().await, "can be changed by other users");
         mode(0o755);
         assert_eq!(output(&c, &mail("")).await.text, "ran\n");
+        let me = std::fs::metadata(&file).unwrap().uid();
+        assert!(!others_can_change(me, 0o755) && !others_can_change(0, 0o755));
+        assert!(others_can_change(me + 1, 0o755));
     }
 }

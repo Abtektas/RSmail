@@ -44,6 +44,55 @@ export interface Appearance {
   textSize: 'small' | 'normal' | 'large';
 }
 
+/** Which version of a mail the frame shows. */
+export interface Show {
+  plain: boolean;
+  images: boolean;
+  /** The quoted history too; only a translation looks at it. */
+  quotes: boolean;
+}
+
+/** What the bar over a mail in another language offers. Languages are BCP 47 codes. */
+export interface Offer {
+  source: string;
+  target: string;
+  /** `false`: macOS has to download a language first. */
+  installed: boolean;
+  /** Translate without asking. */
+  always: boolean;
+}
+
+export type TranslationAnswer =
+  | { kind: 'done'; subject: string; target: string }
+  | { kind: 'notInstalled' | 'unsupported' | 'cancelled' };
+
+export interface TranslationSettings {
+  /** `null` follows macOS. */
+  target: string | null;
+  languages: Record<string, 'always' | 'never'>;
+}
+
+/** One entry of the user's `commands.toml`. */
+export interface UserCommand {
+  id: string;
+  title: string;
+  /** Such as `cmd+shift+u`. */
+  key: string | null;
+}
+
+/** What a user's program answered. Show it as text only. */
+export interface CommandOutput {
+  ok: boolean;
+  text: string;
+  errorText: string;
+}
+
+/** A CSS variable of `theme.css`, without the dashes. */
+export interface Token {
+  name: string;
+  value: string;
+}
+
 /** The folder an action works in. */
 export type Scope = 'mail' | 'trash' | 'spam';
 
@@ -227,7 +276,8 @@ export type EventName =
   | 'send-retrying'
   | 'outbox-changed'
   | 'drafts-changed'
-  | 'open-target';
+  | 'open-target'
+  | 'menu-command';
 
 /** The window's offset from UTC in seconds, for quote lines. */
 const tzOffset = () => -new Date().getTimezoneOffset() * 60;
@@ -287,6 +337,24 @@ export const api = {
   /** Applies at once; rejects when the choice could not be saved. */
   setAppearance: (appearance: Appearance) => invoke<void>('set_appearance', { appearance }),
   openNotificationSettings: () => invoke<void>('open_notification_settings'),
+  /** `null`: nothing to offer for this mail. */
+  translationOffer: (msgid: Id) => invoke<Offer | null>('translation_offer', { msgid }),
+  /** After `done` the frame can load the mail with `lang=<target>`. */
+  translate: (msgid: Id, show: Show) => invoke<TranslationAnswer>('translate', { msgid, show }),
+  stopTranslation: (msgid: Id) => invoke<void>('stop_translation', { msgid }),
+  /** The choices, and the language of macOS. */
+  translationSettings: () => invoke<[TranslationSettings, string]>('translation_settings'),
+  setTranslationSettings: (translation: TranslationSettings) =>
+    invoke<void>('set_translation_settings', { translation }),
+  openLanguageSettings: () => invoke<void>('open_language_settings'),
+  /** The usable commands, and a sentence on each mistake in the file. */
+  userCommands: () => invoke<[UserCommand[], string[]]>('user_commands'),
+  /** `null`: the user did not agree to run it. Rejects with a sentence. */
+  runUserCommand: (msgid: Id, id: string) => invoke<CommandOutput | null>('run_user_command', { msgid, id }),
+  cancelUserCommand: () => invoke<void>('cancel_user_command'),
+  /** Rejects with a list of sentences. */
+  userTheme: () => invoke<{ light: Token[]; dark: Token[]; sizes: Token[] }>('user_theme'),
+  showCustomFolder: () => invoke<void>('show_custom_folder'),
   /** Files dropped on the window, as paths (the bytes stay on disk). */
   onFileDrop: async (cb: (paths: string[]) => void): Promise<UnlistenFn> => {
     const { getCurrentWebview } = await import('@tauri-apps/api/webview');

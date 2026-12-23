@@ -1,7 +1,9 @@
 //! `settings.json` in the data directory: the switches of the tray menu and
 //! how the window looks.
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -9,19 +11,38 @@ use tauri::Manager;
 
 pub const FILE: &str = "settings.json";
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub notifications: bool,
     pub show_sender_and_subject: bool,
-    #[serde(deserialize_with = "known_appearance")]
+    #[serde(deserialize_with = "known")]
     pub appearance: Appearance,
+    #[serde(deserialize_with = "known")]
+    pub translation: Translation,
 }
 
-/// A value from a newer version resets the look, not the switches beside it.
-fn known_appearance<'de, D: Deserializer<'de>>(d: D) -> Result<Appearance, D::Error> {
+/// A value from a newer version resets its own part, not the switches beside
+/// it.
+fn known<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
     let value = serde_json::Value::deserialize(d)?;
     Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Translation {
+    /// A BCP 47 code; `None` follows the language of macOS.
+    pub target: Option<String>,
+    /// Languages the user does not want to be asked about.
+    pub languages: BTreeMap<String, Choice>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Choice {
+    Always,
+    Never,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -87,6 +108,7 @@ impl Default for Settings {
             notifications: true,
             show_sender_and_subject: true,
             appearance: Appearance::default(),
+            translation: Translation::default(),
         }
     }
 }
@@ -101,13 +123,13 @@ fn load(path: &Path) -> Settings {
 
 /// Writes a new file and renames it over the old one, so a crash cannot
 /// leave half a file.
-fn save(path: &Path, settings: Settings) -> io::Result<()> {
+fn save(path: &Path, settings: &Settings) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("json.tmp");
     let mut file = std::fs::File::create(&tmp)?;
-    file.write_all(&serde_json::to_vec_pretty(&settings)?)?;
+    file.write_all(&serde_json::to_vec_pretty(settings)?)?;
     file.sync_all()?;
     std::fs::rename(tmp, path)
 }
@@ -126,7 +148,7 @@ impl SettingsFile {
     }
 
     pub fn get(&self) -> Settings {
-        *self.current.lock().unwrap()
+        self.current.lock().unwrap().clone()
     }
 
     /// Applies `change` and writes the file. The change holds in memory
@@ -135,7 +157,7 @@ impl SettingsFile {
         let mut current = self.current.lock().unwrap();
         change(&mut current);
         match &self.path {
-            Some(path) => save(path, *current),
+            Some(path) => save(path, &current),
             None => Ok(()),
         }
     }

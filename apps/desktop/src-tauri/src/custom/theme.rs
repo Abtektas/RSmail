@@ -19,8 +19,7 @@ const COLOURS: &[&str] = &[
     "accink", "hit", "hitink", "card", "field", "warn", "warnbg",
 ];
 
-/// Sizes in pixels: token, smallest, largest. `theme.css` has no such tokens
-/// yet; the window still writes 380px and 760px out.
+/// Sizes in pixels: token, smallest, largest.
 const SIZES: &[(&str, u16, u16)] = &[
     // Widest the mail list gets.
     ("list-width", 300, 560),

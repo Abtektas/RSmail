@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { typingIn } from './keys';
-  import { api, type ActionName, type BodyInfo, type Message, type Scope, type ThreadDetail } from './api';
+  import { api, type ActionName, type BodyInfo, type Id, type Message, type Scope, type ThreadDetail } from './api';
   import { performReporting, toolbarActions } from './actions';
   import { ACTION_ICONS } from './actionIcons';
   import { formatFullDate, formatListDate, senderName, senderNames } from './format';
@@ -15,6 +15,8 @@
   import { strings } from './strings';
   import { showToast } from './toast';
   import { today } from './today';
+  import TranslationBar, { type Shown } from './TranslationBar.svelte';
+  import type { PaletteItem } from './Palette.svelte';
 
   let {
     thrid,
@@ -22,6 +24,7 @@
     changed = 0,
     back = true,
     onreply = () => {},
+    oncommands,
     onclose,
   }: {
     thrid: string;
@@ -32,6 +35,8 @@
     back?: boolean;
     /** A reply box opened or closed. */
     onreply?: (open: boolean) => void;
+    /** Shows the list of commands. */
+    oncommands?: () => void;
     onclose: () => void;
   } = $props();
 
@@ -42,6 +47,15 @@
   let bodies = $state<Record<string, Body>>({});
   let plain = $state<Record<string, boolean>>({});
   let images = $state<Record<string, boolean>>({});
+  let quotes = $state<Record<string, boolean>>({});
+  let translated = $state<Record<string, Shown | null>>({});
+  /** The subject of the newest translated mail, under the real one. */
+  const subject = $derived(
+    thread?.messages
+      .map((m) => translated[m.msgid]?.subject)
+      .filter((s) => s && s !== thread?.subject)
+      .at(-1),
+  );
   let confirmLink = $state<LinkTarget | null>(null);
   let scroller = $state<HTMLDivElement | null>(null);
   /** The reply box under the last message; `n` reopens it on each button press. */
@@ -59,6 +73,29 @@
   /** A reply answers the last mail, not a draft under it. */
   const answered = $derived(thread?.messages.filter((m) => !m.draft).at(-1));
 
+  /** The mail a command works on: the newest one that is unfolded. */
+  export function current(): Id | null {
+    const unfolded = thread?.messages.filter((m) => !m.draft && expanded[m.msgid]).at(-1);
+    return (unfolded ?? answered)?.msgid ?? null;
+  }
+
+  /** What the list of commands offers for this mail. */
+  export function commands(): PaletteItem[] {
+    if (!thread) return [];
+    const item = (id: string, title: string, run: () => void) => ({ id, title, hint: strings.commands.mail, run });
+    const answers = answered
+      ? [
+          item('reply', strings.reply, () => startReply('reply')),
+          item('reply_all', strings.replyAll, () => startReply('reply_all')),
+          item('forward', strings.forward, () => startReply('forward')),
+        ]
+      : [];
+    return [
+      ...answers,
+      ...toolbarActions(scope ?? thread.scope).map((a) => item(a, strings.actionTips[a], () => void act(a))),
+    ];
+  }
+
   async function edit(m: Message) {
     const draft = await api.draftOfMessage(m.msgid).catch(() => null);
     if (draft) openSaved(draft);
@@ -71,10 +108,10 @@
   let seen = new Set<string>();
 
   /** By value: opening the thread that is already open must not reset it. */
-  const current = $derived(thrid);
+  const shownThread = $derived(thrid);
 
   $effect(() => {
-    const id = current;
+    const id = shownThread;
     seen = new Set();
     thread = null;
     reply = null;
@@ -82,6 +119,8 @@
     bodies = {};
     plain = {};
     images = {};
+    quotes = {};
+    translated = {};
     confirmLink = null;
     untrack(() => scroller && (scroller.scrollTop = 0));
     api.getThread(id).then((t) => {
@@ -179,11 +218,17 @@
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">{#each ACTION_ICONS[a] as d}<path {d} />{/each}</svg>
         </button>
       {/each}
+      {#if oncommands}
+        <button class="tool" title={strings.commands.open} aria-label={strings.commands.title} onclick={oncommands}>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 8 4 4-4 4" /><path d="M13 16h5" /></svg>
+        </button>
+      {/if}
     {/if}
   </div>
   <div class="scroll" bind:this={scroller}>
     <div class="page">
       <h1>{thread?.subject || (thread ? strings.noSubject : '')}</h1>
+      {#if subject}<p class="subject" dir="auto">{subject}</p>{/if}
       {#if thread}
         {#each thread.messages as m (m.msgid)}
           {@const body = bodies[m.msgid]}
@@ -223,7 +268,7 @@
               {:else}
                 {#if body.info.remoteCount > 0 && !images[m.msgid] && !plain[m.msgid]}
                   <div class="notice">
-                    <span class="blocked">{strings.imagesBlocked(body.info.remoteCount)}</span>
+                    <span>{strings.imagesBlocked(body.info.remoteCount)}</span>
                     <!-- Spam never loads remote content (Rust refuses it too). -->
                     {#if !body.info.spam}
                       <button onclick={() => (images[m.msgid] = true)}>{strings.showImages}</button>
@@ -233,7 +278,19 @@
                     {/if}
                   </div>
                 {/if}
-                <MessageFrame msgid={m.msgid} plain={!!plain[m.msgid]} images={!!images[m.msgid]} {onlink} />
+                {@const show = { plain: !!plain[m.msgid], images: !!images[m.msgid], quotes: !!quotes[m.msgid] }}
+                {@const shown = translated[m.msgid]}
+                {#if !m.draft}
+                  <TranslationBar msgid={m.msgid} {show} onshown={(t) => (translated[m.msgid] = t)} />
+                {/if}
+                <!-- Until another version is translated, the last one stays. -->
+                <MessageFrame
+                  msgid={m.msgid}
+                  {...shown?.show ?? show}
+                  lang={shown?.lang}
+                  {onlink}
+                  onquotes={() => (quotes[m.msgid] = true)}
+                />
                 {#if body.info.attachments.length}
                   <Attachments msgid={m.msgid} items={body.info.attachments} />
                 {/if}
@@ -315,7 +372,7 @@
     user-select: text;
   }
   .page {
-    max-width: 760px;
+    max-width: var(--reading-width);
     margin: 0 auto;
     padding: 24px 24px 28px;
   }
@@ -394,7 +451,13 @@
   .fail button:hover {
     background: var(--hover);
   }
-  .notice {
+  .subject {
+    margin: -10px 0 18px;
+    font-size: 16px;
+    color: var(--mute);
+    overflow-wrap: anywhere;
+  }
+  .msg :global(.notice) {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -407,10 +470,10 @@
     font-size: 13px;
     color: var(--ink2);
   }
-  .blocked {
+  .msg :global(.notice > span) {
     flex: 1 1 150px;
   }
-  .notice button {
+  .msg :global(.notice button) {
     max-width: 100%;
     min-height: 30px;
     padding: 3px 10px;
@@ -422,7 +485,7 @@
     overflow-wrap: anywhere;
     text-align: left;
   }
-  .notice button:hover {
+  .msg :global(.notice button:hover) {
     background: var(--hover);
   }
   .note {
@@ -467,7 +530,7 @@
   .answer {
     flex: none;
     width: 100%;
-    max-width: 760px;
+    max-width: var(--reading-width);
     margin: 0 auto;
     display: flex;
     gap: 8px;

@@ -13,5 +13,7 @@ test('accepts_only_own_frame_messages', () => {
   expect(acceptFrameMessage(ev({ open: 'x'.repeat(4097), text: '' }), own)).toBeNull();
   expect(acceptFrameMessage(ev(null), own)).toBeNull();
   expect(acceptFrameMessage(ev({ h: 300 }), own)).toEqual({ h: 300 });
+  expect(acceptFrameMessage(ev({ quotes: 'x' }), own)).toEqual({ quotes: true });
+  expect(acceptFrameMessage(ev({ quotes: 1 }, {}), own)).toBeNull();
   expect(acceptFrameMessage(ev({ open: 'https://a.no/x', text: 'https://b.no' }), own)).toEqual({ open: 'https://a.no/x' });
 });

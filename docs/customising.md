@@ -3,8 +3,8 @@
 Two files add your own commands and colours. Both are optional and live in
 RSmail's data folder, `~/Library/Application Support/mailclient/`.
 
-> The window does not use them yet: this page describes the part that reads
-> the files and runs the commands.
+RSmail reads them again whenever its window comes to the front. **Settings**
+has a button for the folder and lists every mistake.
 
 RSmail reads a file only if it is a regular file that belongs to you and that
 nobody else can change. A symbolic link is refused, also for the folder. If
@@ -13,7 +13,9 @@ RSmail says that other users can change the file, run `chmod go-w` on it.
 ## commands.toml
 
 A command is a program of yours, or an Apple Shortcut, that you start on the
-open mail.
+open mail: with its key, from the **Commands** menu, or from the list of
+commands (⇧⌘P). In a conversation
+that is the newest mail that is unfolded.
 
 ```toml
 [[command]]
@@ -56,7 +58,8 @@ With `input = "text"` it is the text of the mail and nothing more. With
 {"version":1,"from":{"name":"Shop","address":"shop@example.com"},"to":["me@example.com"],"cc":[],"date":1766000000,"subject":"Hello","text":"…"}
 ```
 
-`from.name` can be `null`. `date` is in Unix seconds. New fields may be added;
+`from.name` can be `null`, and `from.address` is the whole `From:` line when that
+line does not clearly name one address. `date` is in Unix seconds. New fields may be added;
 `version` changes only if a field changes its meaning or goes away.
 
 **Treat the mail as hostile.** A stranger wrote it. Do not put its text into a
@@ -125,4 +128,5 @@ accepted. Leave out what you do not want to change.
 | `reading-width`: widest a mail gets | 480 | 1200 |
 
 One mistake and RSmail keeps its own look, with a message on what is wrong.
-Text size and row density are in the settings, not here.
+Text size and row density are in the settings, not here. A mail keeps its own
+text colours, so keep `bg` light in `[light]` and dark in `[dark]`.

@@ -14,6 +14,24 @@ use rsmail_core::store::{
 };
 use serde::{Deserialize, Serialize};
 
+/// Which version of a mail the frame shows.
+#[derive(Deserialize, Clone, Copy)]
+pub struct Show {
+    plain: bool,
+    images: bool,
+    quotes: bool,
+}
+
+impl From<Show> for rsmail_core::service::Show {
+    fn from(s: Show) -> Self {
+        Self {
+            plain: s.plain,
+            images: s.images,
+            quotes: s.quotes,
+        }
+    }
+}
+
 /// The six views of the sidebar and the inbox tabs.
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]

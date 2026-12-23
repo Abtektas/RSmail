@@ -1,9 +1,9 @@
-/** Messages a mail frame may send: its height, or a clicked link. */
-export type FrameMessage = { h: number } | { open: string };
+/** Messages a mail frame may send: its height, a clicked link, or that the quoted history was opened. */
+export type FrameMessage = { h: number } | { open: string } | { quotes: true };
 
 /**
  * Accepts a `message` event only from `frame` (the mail's own iframe
- * window) and only in the two shapes the pinned frame script sends. The
+ * window) and only in the shapes the pinned frame script sends. The
  * frame is untrusted mail content: everything else is dropped.
  */
 export function acceptFrameMessage(ev: MessageEvent, frame: Window | null | undefined): FrameMessage | null {
@@ -14,6 +14,7 @@ export function acceptFrameMessage(ev: MessageEvent, frame: Window | null | unde
     const h = d.h;
     return typeof h === 'number' && Number.isFinite(h) && h > 0 && h < 200_000 ? { h } : null;
   }
+  if ('quotes' in d) return { quotes: true };
   if ('open' in d) {
     if (typeof d.open !== 'string' || d.open.length > 4096) return null;
     // The script also sends the link text; it is not trustworthy and is dropped.

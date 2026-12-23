@@ -21,6 +21,9 @@
   --field: #e1e6ec;
   --warn: #b3261e;
   --warnbg: #fdecea;
+  /* Widest the mail list and a mail get. */
+  --list-width: 380px;
+  --reading-width: 760px;
   color-scheme: light dark;
 }
 

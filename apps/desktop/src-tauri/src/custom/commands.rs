@@ -152,6 +152,7 @@ fn hidden(c: char) -> bool {
 const TAKEN: &[(&str, &[&str])] = &[
     // `SearchField.svelte` does not look at ctrl.
     ("the search field", &["cmd+k", "cmd+ctrl+k"]),
+    ("the command list", &["cmd+shift+p"]),
     (
         "the menu bar",
         &[

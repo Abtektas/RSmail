@@ -9,13 +9,16 @@
 pub mod commands;
 mod consent;
 mod files;
+pub mod menu;
 pub mod runner;
 pub mod theme;
+pub mod window;
 
 use commands::{Command, List};
 use runner::{Mail, Output, RunError};
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::{Mutex, Notify};
 
 /// What the user must see and agree to before a command runs.
@@ -43,6 +46,8 @@ pub struct UserCommands {
     dir: PathBuf,
     running: Mutex<()>,
     cancelled: Notify,
+    /// How often the user cancelled, for the time before a program runs.
+    cancels: AtomicU64,
 }
 
 impl UserCommands {
@@ -51,6 +56,7 @@ impl UserCommands {
             dir,
             running: Mutex::new(()),
             cancelled: Notify::new(),
+            cancels: AtomicU64::new(0),
         }
     }
 
@@ -61,6 +67,10 @@ impl UserCommands {
 
     fn find(&self, id: &str) -> Option<Command> {
         self.list().commands.into_iter().find(|c| c.id == id)
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     /// Remembers that the user agreed to what [`Consent`] showed. An error,
@@ -90,8 +100,14 @@ impl UserCommands {
             .map(Outcome::Finished)
     }
 
+    /// Another number than before: the user cancelled in between.
+    pub fn cancels(&self) -> u64 {
+        self.cancels.load(Ordering::SeqCst)
+    }
+
     /// Ends the running command, if there is one.
     pub fn cancel(&self) {
+        self.cancels.fetch_add(1, Ordering::SeqCst);
         self.cancelled.notify_waiters();
     }
 }
@@ -100,7 +116,6 @@ impl UserCommands {
 mod tests {
     use super::runner::tests::mail;
     use super::*;
-    use std::path::Path;
 
     fn write(dir: &Path, program: &str, args: &str) {
         let text = format!(
