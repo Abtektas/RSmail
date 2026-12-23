@@ -17,6 +17,8 @@ private enum Code {
     static let unsupported: Int32 = 2
     static let cancelled: Int32 = 3
     static let failed: Int32 = 4
+    static let off: Int32 = 5
+    static let loading: Int32 = 6
 }
 
 /// UTF-8 text owned by the Rust caller.
@@ -244,10 +246,10 @@ public func language(
     return best.value
 }
 
-/// `ok` when Apple's on-device model can be used now, `notInstalled` when
-/// Apple Intelligence is off or the model is still being downloaded.
-@_cdecl("roligmail_model_availability")
-public func modelAvailability() -> Int32 {
+/// `ok` when Apple's on-device model can be used now, `off` when Apple
+/// Intelligence is off, `loading` when its model is not there yet.
+@_cdecl("roligmail_model_state")
+public func modelState() -> Int32 {
     guard #available(macOS 26.0, *) else { return Code.unsupported }
     return modelStatus()
 }
@@ -256,14 +258,17 @@ public func modelAvailability() -> Int32 {
 @_cdecl("roligmail_summarize")
 public func summarize(
     _ job: UnsafeMutableRawPointer,
-    _ instructions: Bytes?, _ instructionsCount: Int, _ mail: Bytes?, _ mailCount: Int,
+    _ instructions: Bytes?, _ instructionsCount: Int,
+    _ answer: Bytes?, _ answerCount: Int,
+    _ mail: Bytes?, _ mailCount: Int,
     _ context: UnsafeMutableRawPointer?, _ to: Emit
 ) -> Int32 {
     guard #available(macOS 26.0, *) else { return Code.unsupported }
     let job = Unmanaged<Job>.fromOpaque(job).takeUnretainedValue()
     let instructions = string(instructions, instructionsCount)
+    let answer = string(answer, answerCount)
     let mail = string(mail, mailCount)
-    let result = run(job) { await summary(of: mail, instructions) }
+    let result = run(job) { await summary(of: mail, instructions, answer) }
     if result.code == Code.ok, let text = result.texts.first { emit(text, context, to) }
     return result.code
 }
@@ -273,7 +278,8 @@ private func modelStatus() -> Int32 {
     switch SystemLanguageModel.default.availability {
     case .available: return Code.ok
     case .unavailable(.deviceNotEligible): return Code.unsupported
-    case .unavailable: return Code.notInstalled
+    case .unavailable(.appleIntelligenceNotEnabled): return Code.off
+    case .unavailable: return Code.loading
     @unknown default: return Code.unsupported
     }
 }
@@ -282,7 +288,9 @@ private func modelStatus() -> Int32 {
 /// tools. Asking for the sender in a field of its own keeps the model from
 /// mixing up who wrote and who is written about.
 @available(macOS 26.0, *)
-private func summary(of mail: String, _ instructions: String) async -> (Int32, [String]) {
+private func summary(
+    of mail: String, _ instructions: String, _ description: String
+) async -> (Int32, [String]) {
     let code = modelStatus()
     if code != Code.ok { return (code, []) }
     if Task.isCancelled { return (Code.cancelled, []) }
@@ -293,10 +301,7 @@ private func summary(of mail: String, _ instructions: String) async -> (Int32, [
             .init(
                 name: "sender", description: "The company or person who wrote the mail",
                 schema: text),
-            .init(
-                name: "summary",
-                description: "One or two plain sentences: who wrote and what they want or tell",
-                schema: text),
+            .init(name: "summary", description: description, schema: text),
         ])
     do {
         let schema = try GenerationSchema(root: overview, dependencies: [])
@@ -304,7 +309,7 @@ private func summary(of mail: String, _ instructions: String) async -> (Int32, [
             model: SystemLanguageModel.default, instructions: instructions)
         let answer = try await session.respond(
             to: mail, schema: schema,
-            options: GenerationOptions(sampling: .greedy, maximumResponseTokens: 300))
+            options: GenerationOptions(sampling: .greedy, maximumResponseTokens: 500))
         if Task.isCancelled { return (Code.cancelled, []) }
         return (Code.ok, [try answer.content.value(String.self, forProperty: "summary")])
     } catch {

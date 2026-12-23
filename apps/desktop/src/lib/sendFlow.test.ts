@@ -9,7 +9,7 @@ import ComposeHost from './ComposeHost.svelte';
 import { composer, openComposer, sendDraft } from './composeStore';
 import { strings } from './strings';
 import Toast from './Toast.svelte';
-import { SEND_UNDO_MS, hideToast } from './toast';
+import { hideToast, showToast } from './toast';
 
 const flush = async () => {
   for (let i = 0; i < 8; i++) {
@@ -40,16 +40,16 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-test('send_shows_10s_toast_and_undo_reopens', async () => {
+test('send_shows_a_toast_and_undo_reopens', async () => {
   vi.useFakeTimers();
-  vi.spyOn(api, 'send').mockResolvedValue('77');
+  vi.spyOn(api, 'send').mockResolvedValue(['77', 20]);
   const cancel = vi.spyOn(api, 'cancelSend').mockResolvedValue(true);
   vi.spyOn(api, 'getDraft').mockResolvedValue(d({ subject: 'back' }));
   render(Toast);
   await sendDraft('5', 1);
   await flush();
   expect(screen.getByText(strings.sendingUndo)).toBeTruthy();
-  vi.advanceTimersByTime(SEND_UNDO_MS - 1);
+  vi.advanceTimersByTime(20_000 - 1);
   await flush();
   expect(screen.getByText(strings.sendingUndo)).toBeTruthy();
   await fireEvent.click(screen.getByText(strings.undo));
@@ -59,19 +59,39 @@ test('send_shows_10s_toast_and_undo_reopens', async () => {
   expect(screen.queryByText(strings.sendingUndo)).toBeNull();
 });
 
-test('toast_goes_after_10s', async () => {
+test('undo_comes_back_after_another_toast', async () => {
   vi.useFakeTimers();
-  vi.spyOn(api, 'send').mockResolvedValue('77');
+  vi.spyOn(api, 'send').mockResolvedValue(['77', 20]);
+  const cancel = vi.spyOn(api, 'cancelSend').mockResolvedValue(true);
+  vi.spyOn(api, 'getDraft').mockResolvedValue(d());
+  render(Toast);
+  await sendDraft('5', 1);
+  vi.advanceTimersByTime(4000);
+  showToast('Archived', null);
+  await flush();
+  expect(screen.queryByText(strings.sendingUndo)).toBeNull();
+  vi.advanceTimersByTime(5000);
+  await flush();
+  expect(screen.getByText(strings.sendingUndo)).toBeTruthy();
+  await fireEvent.click(screen.getByText(strings.undo));
+  await flush();
+  expect(cancel).toHaveBeenCalledWith('77');
+  expect(screen.queryByText(strings.sendingUndo)).toBeNull();
+});
+
+test('toast_goes_after_the_chosen_time', async () => {
+  vi.useFakeTimers();
+  vi.spyOn(api, 'send').mockResolvedValue(['77', 20]);
   render(Toast);
   await sendDraft('5', 1);
   await flush();
-  vi.advanceTimersByTime(SEND_UNDO_MS);
+  vi.advanceTimersByTime(20_000);
   await flush();
   expect(screen.queryByText(strings.sendingUndo)).toBeNull();
 });
 
 test('undo_after_start_says_already_sent', async () => {
-  vi.spyOn(api, 'send').mockResolvedValue('77');
+  vi.spyOn(api, 'send').mockResolvedValue(['77', 20]);
   vi.spyOn(api, 'cancelSend').mockResolvedValue(false);
   const getDraft = vi.spyOn(api, 'getDraft');
   render(Toast);

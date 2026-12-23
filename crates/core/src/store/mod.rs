@@ -127,6 +127,17 @@ pub struct MessageSummary {
 }
 
 /// Sync cursor of one IMAP folder.
+/// How much the database holds; see [`Store::kept`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Kept {
+    pub messages: u64,
+    pub summaries: u64,
+    /// Mails with a translation, in whatever language.
+    pub translations: u64,
+    /// Cached remote images.
+    pub image_bytes: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FolderState {
     pub uidvalidity: u32,
@@ -1167,6 +1178,16 @@ impl Store {
         Ok(unused)
     }
 
+    /// Empties the image cache. Returns its blobs. Not a trim to 0: rows of
+    /// older builds have no size.
+    pub fn remote_cache_clear(&mut self) -> Result<Vec<BlobHash>> {
+        let mut rows = self
+            .conn
+            .prepare("DELETE FROM remote_cache RETURNING blob")?;
+        let blobs = rows.query_map([], |r| r.get(0).map(BlobHash))?;
+        Ok(blobs.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// "Always show images" for an address or a whole domain.
     pub fn allow_sender(&mut self, acct: AccountId, sender_or_domain: &str) -> Result<()> {
         self.conn.execute(
@@ -1175,6 +1196,45 @@ impl Store {
             params![acct, sender_or_domain.trim().to_lowercase()],
         )?;
         Ok(())
+    }
+
+    /// What [`Self::allow_sender`] keeps, in order.
+    pub fn allowed_senders(&self, acct: AccountId) -> Result<Vec<String>> {
+        let mut rows = self.conn.prepare(
+            "SELECT sender_or_domain FROM remote_content_allow
+             WHERE account_id = ?1 ORDER BY sender_or_domain",
+        )?;
+        let senders = rows.query_map([acct], |r| r.get(0))?;
+        Ok(senders.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Takes back [`Self::allow_sender`].
+    pub fn forget_sender(&mut self, acct: AccountId, sender_or_domain: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM remote_content_allow WHERE account_id = ?1 AND sender_or_domain = ?2",
+            params![acct, sender_or_domain],
+        )?;
+        Ok(())
+    }
+
+    /// Counts what the database holds, for all accounts.
+    pub fn kept(&self) -> Result<Kept> {
+        Ok(self.conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM messages),
+                    (SELECT COUNT(*) FROM summaries),
+                    (SELECT COUNT(DISTINCT message_id) FROM translations),
+                    (SELECT COALESCE(SUM(size), 0) FROM remote_cache)",
+            [],
+            |r| {
+                let n = |i| r.get::<_, i64>(i).map(|n| n as u64);
+                Ok(Kept {
+                    messages: n(0)?,
+                    summaries: n(1)?,
+                    translations: n(2)?,
+                    image_bytes: n(3)?,
+                })
+            },
+        )?)
     }
 
     /// Whether `addr` or its domain is allowed. `addr` is the bare address

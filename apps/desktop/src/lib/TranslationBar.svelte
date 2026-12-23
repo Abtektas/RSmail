@@ -102,7 +102,7 @@
     lookup++;
     if (choice === 'always') wanted = true;
     else offer = null;
-    const [saved] = await api.translationSettings();
+    const saved = await api.translationSettings();
     await api.setTranslationSettings({ ...saved, languages: { ...saved.languages, [source]: choice } });
   }
 </script>

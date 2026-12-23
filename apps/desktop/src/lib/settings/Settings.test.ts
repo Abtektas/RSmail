@@ -1,0 +1,175 @@
+import { fireEvent, render, screen } from '@testing-library/svelte';
+import { tick } from 'svelte';
+import { vi } from 'vitest';
+
+const events = vi.hoisted((): Record<string, () => void> => ({}));
+vi.mock('../api', async (orig) => ({
+  ...(await orig<typeof import('../api')>()),
+  onEvent: vi.fn(async (name: string, f: () => void) => {
+    events[name] = f;
+    return () => {};
+  }),
+}));
+
+import { api, type Mac, type Settings as Data } from '../api';
+import { strings } from '../strings';
+import Settings from './Settings.svelte';
+import { defaults } from './testSettings';
+
+const text = strings.prefs;
+let saved: Data;
+
+const flush = async () => {
+  for (let i = 0; i < 20; i++) {
+    await Promise.resolve();
+    await tick();
+  }
+};
+
+beforeEach(() => {
+  saved = structuredClone(defaults);
+  vi.spyOn(api, 'settings').mockImplementation(async () => [saved, { login: false, loginPossible: true, language: 'tr' }]);
+  vi.spyOn(api, 'changeSettings').mockImplementation(async (change) => {
+    saved = { ...saved, ...change };
+  });
+  vi.spyOn(api, 'notificationPermission').mockResolvedValue('allowed');
+  vi.spyOn(api, 'allowedSenders').mockResolvedValue([]);
+  vi.spyOn(api, 'summaryModel').mockResolvedValue('ready');
+  vi.spyOn(api, 'installedLanguages').mockResolvedValue(['en', 'nb']);
+  vi.spyOn(api, 'userCommands').mockResolvedValue([[], []]);
+  vi.spyOn(api, 'userTheme').mockResolvedValue({ light: [], dark: [], sizes: [] });
+  vi.spyOn(api, 'storage').mockResolvedValue({
+    messages: 1234,
+    mailBytes: 3 * 1024 ** 3,
+    imageBytes: 2048,
+    summaries: 1,
+    translations: 0,
+  });
+});
+afterEach(() => vi.restoreAllMocks());
+
+async function open(page: keyof typeof text.pages) {
+  render(Settings, { email: 'u@example.com' });
+  await flush();
+  await fireEvent.click(screen.getByRole('tab', { name: text.pages[page] }));
+  await flush();
+}
+/** Picks `option` of the setting called `name`. */
+async function pick(name: string, option: string) {
+  const group = screen.getByRole('group', { name });
+  const button = [...group.querySelectorAll('button')].find((b) => b.textContent === option)!;
+  await fireEvent.click(button);
+  await flush();
+  return button;
+}
+const flip = async (name: string) => {
+  await fireEvent.click(screen.getByRole('switch', { name }));
+  await flush();
+};
+const choose = async (name: string, value: string) => {
+  await fireEvent.change(screen.getByRole('combobox', { name }), { target: { value } });
+  await flush();
+};
+
+test('a_switch_saves_and_the_tray_can_change_it_too', async () => {
+  await open('general');
+  await flip(text.notify);
+  expect(api.changeSettings).toHaveBeenCalledExactlyOnceWith({ notifications: false });
+  expect((screen.getByRole('switch', { name: text.sound }) as HTMLButtonElement).disabled).toBe(true);
+  saved = { ...saved, notifications: true };
+  events['settings-changed']();
+  await flush();
+  expect(screen.getByRole('switch', { name: text.notify }).getAttribute('aria-checked')).toBe('true');
+});
+
+test('an_older_answer_does_not_undo_a_quick_second_click', async () => {
+  await open('summaries');
+  const old = structuredClone(saved);
+  let answer = (_: [Data, Mac]) => {};
+  vi.mocked(api.settings).mockReturnValueOnce(new Promise((ok) => (answer = ok)));
+  events['settings-changed']();
+  await pick(text.summary.length, text.summary.lengths.long);
+  answer([old, { login: false, loginPossible: true, language: 'tr' }]);
+  await flush();
+  await pick(text.summary.mails, '800');
+  expect(saved.summary).toMatchObject({ length: 'long', mails: 'longer' });
+});
+
+test('open_at_login_is_asked_of_macos', async () => {
+  const set = vi.spyOn(api, 'setOpenAtLogin').mockRejectedValue('not allowed');
+  await open('general');
+  await flip(text.login);
+  expect(set).toHaveBeenCalledWith(true);
+  expect(screen.getByRole('alert').textContent).toBe('not allowed');
+});
+
+test('images_undo_and_senders', async () => {
+  vi.mocked(api.allowedSenders).mockResolvedValueOnce(['a@x.no', 'b@x.no']).mockResolvedValue(['b@x.no']);
+  const forget = vi.spyOn(api, 'forgetSender').mockResolvedValue();
+  await open('mail');
+  await pick(text.undo, text.seconds(30));
+  expect(api.changeSettings).toHaveBeenLastCalledWith({ undoSendSecs: 30 });
+  await fireEvent.click(screen.getByRole('button', { name: `${text.remove}: a@x.no` }));
+  await flush();
+  expect(forget).toHaveBeenCalledWith('a@x.no');
+  expect(screen.queryByText('a@x.no')).toBeNull();
+  await pick(text.images, text.always);
+  expect(api.changeSettings).toHaveBeenLastCalledWith({ alwaysShowImages: true });
+  expect(screen.queryByText('b@x.no')).toBeNull();
+});
+
+test('summaries_keep_their_options_while_they_are_off', async () => {
+  await open('summaries');
+  expect(screen.getByText(text.summary.states.ready)).toBeTruthy();
+  await pick(text.summary.length, text.summary.lengths.long);
+  await pick(text.summary.language, 'Turkish');
+  await pick(text.summary.when, text.summary.onRequest);
+  const summary = { onRequest: true, translate: true, length: 'long', mails: 'most' };
+  expect(saved).toMatchObject({ summaries: true, summary });
+  await pick(text.summary.when, text.summary.off);
+  expect(saved).toMatchObject({ summaries: false, summary });
+  expect(screen.queryByRole('group', { name: text.summary.length })).toBeNull();
+});
+
+test('a_model_that_is_off_leads_to_system_settings', async () => {
+  vi.mocked(api.summaryModel).mockResolvedValue('off');
+  const go = vi.spyOn(api, 'openModelSettings').mockResolvedValue();
+  await open('summaries');
+  await fireEvent.click(screen.getByRole('button', { name: text.systemSettings }));
+  expect(go).toHaveBeenCalled();
+});
+
+test('a_language_can_have_its_own_rule', async () => {
+  const words = text.translation;
+  await open('translation');
+  expect(screen.getByText('English, Norwegian Bokmål')).toBeTruthy();
+  await choose(words.add, 'de');
+  expect(saved.translation.languages).toEqual({ de: 'never' });
+  await choose('German', 'always');
+  expect(saved.translation.languages).toEqual({ de: 'always' });
+  await choose('German', '');
+  expect(saved.translation.languages).toEqual({});
+  await pick(words.others, text.never);
+  expect(saved.translation).toEqual({ target: null, languages: {}, others: 'never' });
+});
+
+test('what_is_kept_can_be_deleted', async () => {
+  const clear = vi.spyOn(api, 'clearKept').mockResolvedValue();
+  await open('advanced');
+  expect(screen.getByText('1,234 mails, 3.0 GB')).toBeTruthy();
+  const button = (name: string) => screen.getByRole('button', { name: `${strings.delete}: ${name}` }) as HTMLButtonElement;
+  expect(button(text.storage.translations).disabled).toBe(true);
+  await fireEvent.click(button(text.storage.summaries));
+  await flush();
+  expect(clear).toHaveBeenCalledExactlyOnceWith('summaries');
+  expect(api.storage).toHaveBeenCalledTimes(2);
+});
+
+test('arrow_keys_go_through_the_tabs', async () => {
+  await open('general');
+  const tab = (name: keyof typeof text.pages) => screen.getByRole('tab', { name: text.pages[name] });
+  tab('general').focus();
+  await fireEvent.keyDown(tab('general'), { key: 'ArrowLeft' });
+  expect(tab('advanced').getAttribute('aria-selected')).toBe('true');
+  expect(document.activeElement).toBe(tab('advanced'));
+});

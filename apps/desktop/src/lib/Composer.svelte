@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import type { Editor } from '@tiptap/core';
-  import { api, onEvent, type AttachmentRef, type DraftDto, type Id } from './api';
+  import { api, onEvent, type AttachmentRef, type DraftDto, type Id, type Sending } from './api';
   import AddressInput from './AddressInput.svelte';
   import { DraftSession, losesFormatting, validate } from './compose';
   import { actionError } from './actions';
@@ -25,7 +25,7 @@
     draft: DraftDto;
     onClose: () => void;
     /** Called once the draft is queued, with the outbox id and draft id. */
-    onSent?: (outboxId: Id, draftId: Id) => void;
+    onSent?: (sending: Sending, draftId: Id) => void;
     /** The quoted original at the end of `draft.html`: kept out of the editor so its HTML goes out unchanged. */
     quote?: string;
     /** In the thread (reply box) instead of the bottom-right panel. */

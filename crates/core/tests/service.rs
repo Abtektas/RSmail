@@ -4,8 +4,9 @@ use common::meta;
 use roligmail_core::CoreError;
 use roligmail_core::compose::{Draft, DraftKind};
 use roligmail_core::events::CoreEvent;
-use roligmail_core::service::{MailService, Show};
+use roligmail_core::service::{MailService, Show, UNDO_SEND_SECS};
 use roligmail_core::store::{Action, Category, Flags, Scope, Store, View};
+use roligmail_core::summary::{Length, Options};
 use roligmail_core::testing::{FakeImap, FakeSmtp};
 use roligmail_core::translate::Outcome;
 use std::sync::Arc;
@@ -370,6 +371,55 @@ mod reader {
         })
         .unwrap();
         assert_eq!(svc.remote_image(20, 0).await.unwrap(), image);
+
+        let storage = svc.storage().unwrap();
+        assert_eq!(storage.kept.image_bytes, 6);
+        assert_eq!(storage.kept.translations, 1);
+        // A row of an older build has no size.
+        Store::open(&svc.db_path())
+            .unwrap()
+            .remote_cache_put(&url, "image/gif", &h, 0)
+            .unwrap();
+        assert!(storage.kept.messages > 0);
+        assert!(storage.database_bytes > 0 && storage.mail_bytes > 0);
+        svc.clear_images().unwrap();
+        svc.clear_translations().unwrap();
+        let storage = svc.storage().unwrap();
+        assert_eq!(storage.kept.image_bytes, 0);
+        assert_eq!(storage.kept.translations, 0);
+        assert!(!BlobStore::new(dir.path().join("remote")).exists(&h));
+        assert!(svc.cached_body(20).unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn images_can_always_show_but_never_in_spam() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = reader_box();
+        let svc = service(&dir, &fake);
+        svc.sync_once().await.unwrap();
+        for id in [20, 22] {
+            svc.get_message_body(id).await.unwrap();
+        }
+        let shown = |id| {
+            let r = svc.render_message(id, false, false).unwrap().unwrap();
+            !r.remote_urls.is_empty()
+        };
+        assert!(!shown(20));
+        svc.always_show_images(true);
+        assert!(shown(20) && !shown(22));
+        svc.always_show_images(false);
+        assert!(!shown(20));
+    }
+
+    #[test]
+    fn an_allowed_sender_can_be_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(&dir, &FakeImap::new());
+        svc.allow_sender("b@x.no").unwrap();
+        svc.allow_sender("A@x.no").unwrap();
+        assert_eq!(svc.allowed_senders().unwrap(), ["a@x.no", "b@x.no"]);
+        svc.forget_sender("a@x.no").unwrap();
+        assert_eq!(svc.allowed_senders().unwrap(), ["b@x.no"]);
     }
 
     #[tokio::test]
@@ -385,7 +435,7 @@ mod reader {
         let mut asked = 0;
         let mut ask = |id, answer: Result<Outcome<String>, CoreError>| {
             let mut answer = Some(answer);
-            svc.summarize_message(id, &text, &mut |r| {
+            svc.summarize_message(id, &text, Options::default(), &mut |r| {
                 asked += 1;
                 assert!(r.mail.contains("three firms"));
                 answer.take().unwrap()
@@ -400,13 +450,23 @@ mod reader {
         assert_eq!(ask(20, Ok(cancelled)).unwrap(), None);
         assert_eq!(ask(20, done(" \n")).unwrap(), None);
         assert_eq!(ask(20, done(&"long ".repeat(200))).unwrap(), None);
-        assert_eq!(svc.kept_summary(20).unwrap(), None);
+        assert_eq!(svc.kept_summary(20, Options::default()).unwrap(), None);
 
         let first = ask(20, done("Ann writes\nabout the roof. ")).unwrap();
         assert_eq!(first.as_deref(), Some("Ann writes about the roof."));
         assert_eq!(ask(20, done("Again")).unwrap(), first);
-        assert_eq!(svc.kept_summary(20).unwrap(), first);
+        assert_eq!(svc.kept_summary(20, Options::default()).unwrap(), first);
         assert_eq!(asked, 5);
+
+        // Other options, another summary.
+        let long = Options {
+            length: Length::Long,
+            ..Options::default()
+        };
+        assert_eq!(svc.kept_summary(20, long).unwrap(), None);
+        assert_eq!(svc.storage().unwrap().kept.summaries, 1);
+        svc.clear_summaries().unwrap();
+        assert_eq!(svc.kept_summary(20, Options::default()).unwrap(), None);
     }
 
     #[tokio::test(start_paused = true)]
@@ -548,7 +608,7 @@ async fn send_goes_out_on_next_pass_after_window() {
     let svc = service(&dir, &fake).with_smtp(Arc::new(smtp.clone()));
     let id = svc.save_draft(hello()).unwrap().id;
     let t0 = now();
-    svc.send(id, 1, false).unwrap();
+    svc.send(id, 1, false, UNDO_SEND_SECS).unwrap();
     assert!(svc.list_drafts().unwrap().is_empty(), "hidden while queued");
     assert_eq!(svc.send_due(t0 + 5).await.unwrap(), 0);
     assert!(smtp.sent().is_empty());
@@ -567,7 +627,7 @@ async fn cancel_send_brings_draft_back() {
     let smtp = FakeSmtp::new();
     let svc = service(&dir, &fake).with_smtp(Arc::new(smtp.clone()));
     let id = svc.save_draft(hello()).unwrap().id;
-    let out = svc.send(id, 1, false).unwrap();
+    let out = svc.send(id, 1, false, UNDO_SEND_SECS).unwrap();
     assert!(svc.cancel_send(out).unwrap());
     assert_eq!(svc.send_due(now() + 60).await.unwrap(), 0);
     assert!(smtp.sent().is_empty());
@@ -579,7 +639,10 @@ async fn send_rejects_bad_draft_before_queueing() {
     let dir = tempfile::tempdir().unwrap();
     let svc = service(&dir, &mailbox());
     let id = svc.save_draft(Draft::default()).unwrap().id;
-    assert!(matches!(svc.send(id, 1, false), Err(CoreError::Compose(_))));
+    assert!(matches!(
+        svc.send(id, 1, false, UNDO_SEND_SECS),
+        Err(CoreError::Compose(_))
+    ));
     assert_eq!(svc.list_drafts().unwrap().len(), 1);
 }
 
@@ -712,7 +775,7 @@ async fn sent_mail_uses_the_name_of_earlier_sent_mail() {
     let svc = service(&dir, &fake).with_smtp(Arc::new(smtp.clone()));
     let from = async |t: i64| {
         let id = svc.save_draft(hello()).unwrap().id;
-        svc.send(id, 1, false).unwrap();
+        svc.send(id, 1, false, UNDO_SEND_SECS).unwrap();
         assert_eq!(svc.send_due(t).await.unwrap(), 1);
         let sent = smtp.sent().pop().unwrap();
         assert_eq!(sent.from, "user@example.com", "envelope stays bare");
@@ -787,7 +850,7 @@ async fn forward_keeps_cid_images() {
 
     d.to = vec!["bob@example.com".into()];
     let id = svc.save_draft(d).unwrap().id;
-    svc.send(id, 1, false).unwrap();
+    svc.send(id, 1, false, UNDO_SEND_SECS).unwrap();
     assert_eq!(svc.send_due(now() + 60).await.unwrap(), 1);
     let out = roligmail_core::mime::parse(&smtp.sent()[0].raw);
     assert!(out.html.unwrap().contains("cid:logo%2B1@x"));

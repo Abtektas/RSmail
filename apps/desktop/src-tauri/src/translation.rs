@@ -54,13 +54,13 @@ fn primary(code: &str) -> &str {
 }
 
 /// The first language in the settings of macOS.
-fn system_language() -> String {
+pub fn system_language() -> String {
     let first = NSLocale::preferredLanguages().firstObject();
     let first = first.map_or("en".to_owned(), |l| l.to_string());
     primary(&first).to_owned()
 }
 
-fn target(settings: &Translation) -> String {
+pub fn target(settings: &Translation) -> String {
     settings.target.clone().unwrap_or_else(system_language)
 }
 
@@ -69,9 +69,10 @@ fn wanted(settings: &Translation, source: &str, target: &str) -> Option<bool> {
     if primary(source) == primary(target) {
         return None;
     }
-    match settings.languages.get(primary(source)) {
+    let choice = settings.languages.get(primary(source)).copied();
+    match choice.or(settings.others) {
         Some(Choice::Never) => None,
-        choice => Some(choice == Some(&Choice::Always)),
+        choice => Some(choice == Some(Choice::Always)),
     }
 }
 
@@ -163,19 +164,23 @@ pub fn stop_translation(translations: State<'_, Translations>, msgid: String) ->
     Ok(())
 }
 
-/// The choices, and the language of macOS for "follow macOS".
 #[tauri::command]
-pub fn translation_settings(settings: State<'_, SettingsFile>) -> (Translation, String) {
-    (settings.get().translation, system_language())
+pub fn translation_settings(settings: State<'_, SettingsFile>) -> Translation {
+    settings.get().translation
 }
 
+/// Which of `languages` this Mac can translate now, into the user's own.
 #[tauri::command]
-pub fn set_translation_settings(
+pub async fn installed_languages(
     settings: State<'_, SettingsFile>,
-    translation: Translation,
-) -> CmdResult<()> {
-    settings
-        .update(|s| s.translation = translation)
+    languages: Vec<String>,
+) -> CmdResult<Vec<String>> {
+    let target = target(&settings.get().translation);
+    let installed = move |code: &String| {
+        translate::availability(code, &target).is_ok_and(|a| a == Availability::Installed)
+    };
+    spawn_blocking(move || languages.into_iter().filter(installed).collect())
+        .await
         .map_err(err)
 }
 
@@ -204,6 +209,7 @@ mod tests {
                 ("en".to_owned(), Choice::Never),
             ]
             .into(),
+            others: None,
         };
         assert_eq!(target(&settings), "tr");
         assert_eq!(wanted(&settings, "nb", "tr"), Some(true));
@@ -211,6 +217,13 @@ mod tests {
         assert_eq!(wanted(&settings, "en", "tr"), None);
         assert_eq!(wanted(&settings, "tr", "tr"), None);
         assert_eq!(wanted(&settings, "pt-BR", "pt"), None);
+
+        let quiet = Translation {
+            others: Some(Choice::Never),
+            ..settings
+        };
+        assert_eq!(wanted(&quiet, "nb", "tr"), Some(true));
+        assert_eq!(wanted(&quiet, "de", "tr"), None);
     }
 
     #[test]

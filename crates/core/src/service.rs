@@ -3,7 +3,7 @@
 //! reads, fetching what is missing on demand.
 
 use crate::auth::{AppPassword, KeychainStore, Login, OAuthClient, TokenManager};
-use crate::blobs::BlobStore;
+use crate::blobs::{BlobHash, BlobStore};
 use crate::compose::import;
 use crate::compose::mime::{ComposeError, MAX_SEND_BYTES, build, random_hex};
 use crate::compose::prefill::{self, Original, mailbox_key};
@@ -20,7 +20,7 @@ use crate::repair;
 use crate::search::{SearchHit, parse_query};
 use crate::smtp::{GmailSmtp, NoSmtp, SmtpSender};
 use crate::store::{
-    Action, Applied, BodyState, InboxMessage, MessageSummary, OpId, OutboxId, Scope, Store,
+    Action, Applied, BodyState, InboxMessage, Kept, MessageSummary, OpId, OutboxId, Scope, Store,
     ThreadCursor, ThreadSummary, Unfinished, View,
 };
 use crate::summary;
@@ -34,6 +34,7 @@ use crate::{AccountId, AuthError, CoreError, Result};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::{Notify, broadcast};
@@ -44,7 +45,8 @@ const SIGN_IN_KEY: &str = "sign_in";
 const APP_PASSWORD: &str = "app_password";
 /// Longest wait for one on-demand IMAP step (connect, or select + fetch).
 const ON_DEMAND_TIMEOUT: Duration = Duration::from_secs(20);
-/// Seconds a sent mail waits so the user can undo it.
+/// Seconds a sent mail waits so the user can undo it, unless they chose
+/// another time.
 pub const UNDO_SEND_SECS: i64 = 10;
 /// Most bytes of remote images kept in the cache; the oldest go first.
 const REMOTE_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
@@ -113,10 +115,36 @@ pub struct MailService<S> {
     /// load `mail://localhost/remote/…`, at most
     /// [`REMOTE_IMAGES_AT_ONCE`] at a time.
     remote_ok: std::sync::Mutex<std::collections::HashMap<u64, Arc<tokio::sync::Semaphore>>>,
+    /// Load remote images without asking, from every sender but not in spam.
+    always_images: AtomicBool,
     /// Tells the sync worker that an action or a send is waiting.
     ops_queued: Arc<Notify>,
     draft_saved: Arc<Notify>,
     smtp: Arc<dyn SmtpSender>,
+}
+
+/// What the mailbox holds on this Mac; see [`MailService::storage`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Storage {
+    pub kept: Kept,
+    pub database_bytes: u64,
+    /// Downloaded mails and their attachments.
+    pub mail_bytes: u64,
+}
+
+/// The size of the files in `dir`, at any depth; 0 for what cannot be read.
+fn dir_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|e| match e.metadata() {
+            Ok(m) if m.is_dir() => dir_bytes(&e.path()),
+            Ok(m) => m.len(),
+            Err(_) => 0,
+        })
+        .sum()
 }
 
 /// Which version of a mail to show; see [`MailService::translate_message`].
@@ -281,6 +309,7 @@ where
             cfg: SchedulerConfig::default(),
             remote: RemoteFetcher::new(),
             remote_ok: Default::default(),
+            always_images: AtomicBool::new(false),
             ops_queued: Arc::new(Notify::new()),
             draft_saved: Arc::new(Notify::new()),
             smtp: Arc::new(NoSmtp),
@@ -560,8 +589,8 @@ where
     }
 
     /// The mail as a safe document; `None` until its body is downloaded.
-    /// Remote images load when the user asked (`show_images`) or always
-    /// allows the sender and Gmail authenticated it, never in spam.
+    /// Remote images load when the user asked (`show_images`), always wants
+    /// them, or allows the sender and Gmail authenticated it; never in spam.
     pub fn render_message(
         &self,
         gm_msgid: u64,
@@ -577,7 +606,10 @@ where
     }
 
     fn image_policy(&self, gm_msgid: u64, show_images: bool) -> Result<RemotePolicy> {
-        let allowed = (show_images || self.sender_trusted(gm_msgid)?) && !self.in_spam(gm_msgid)?;
+        let wanted = show_images
+            || self.always_images.load(Ordering::Relaxed)
+            || self.sender_trusted(gm_msgid)?;
+        let allowed = wanted && !self.in_spam(gm_msgid)?;
         Ok(if allowed {
             RemotePolicy::Allow
         } else {
@@ -654,21 +686,31 @@ where
         Ok(Some(Outcome::Done(Translated { subject, body })))
     }
 
-    /// The kept summary of a mail.
-    pub fn kept_summary(&self, gm_msgid: u64) -> Result<Option<String>> {
-        self.lock().summary(self.acct, gm_msgid, summary::VERSION)
+    /// The summary of a mail that was made with `options` and kept.
+    pub fn kept_summary(&self, gm_msgid: u64, options: summary::Options) -> Result<Option<String>> {
+        self.lock().summary(self.acct, gm_msgid, options.version())
     }
 
     /// What to ask the model about a mail; `None` when it gets no summary.
     /// One in spam gets none: a summary would make it look serious.
     /// `text` is what its reader sees; see [`summary::request`].
-    pub fn summary_request(&self, gm_msgid: u64, text: &str) -> Result<Option<summary::Request>> {
+    pub fn summary_request(
+        &self,
+        gm_msgid: u64,
+        text: &str,
+        options: summary::Options,
+    ) -> Result<Option<summary::Request>> {
         let mail = self.get_message(gm_msgid)?;
         let draft = mail.labels.iter().any(|l| l == "\\Draft");
         if draft || self.in_spam(gm_msgid)? {
             return Ok(None);
         }
-        Ok(summary::request(&mail.from.raw, &mail.subject, text))
+        Ok(summary::request(
+            &mail.from.raw,
+            &mail.subject,
+            text,
+            options,
+        ))
     }
 
     /// The summary of a mail, kept or made now with `summarize`. `None` when
@@ -677,23 +719,24 @@ where
         &self,
         gm_msgid: u64,
         text: &str,
+        options: summary::Options,
         summarize: &mut dyn FnMut(&summary::Request) -> Result<Outcome<String>>,
     ) -> Result<Option<String>> {
-        if let Some(kept) = self.kept_summary(gm_msgid)? {
+        if let Some(kept) = self.kept_summary(gm_msgid, options)? {
             return Ok(Some(kept));
         }
-        let Some(request) = self.summary_request(gm_msgid, text)? else {
+        let Some(request) = self.summary_request(gm_msgid, text, options)? else {
             return Ok(None);
         };
         // Without the store: this waits for the model.
         let Outcome::Done(answer) = summarize(&request)? else {
             return Ok(None);
         };
-        let Some(text) = summary::tidy(&answer) else {
+        let Some(text) = summary::tidy(&answer, options) else {
             return Ok(None);
         };
         self.lock()
-            .save_summary(self.acct, gm_msgid, summary::VERSION, &text)?;
+            .save_summary(self.acct, gm_msgid, options.version(), &text)?;
         Ok(Some(text))
     }
 
@@ -729,6 +772,57 @@ where
     /// "Always show images" from this address or domain.
     pub fn allow_sender(&self, sender_or_domain: &str) -> Result<()> {
         self.lock().allow_sender(self.acct, sender_or_domain)
+    }
+
+    /// The addresses and domains whose images always show, in order.
+    pub fn allowed_senders(&self) -> Result<Vec<String>> {
+        self.lock().allowed_senders(self.acct)
+    }
+
+    /// Takes back [`Self::allow_sender`].
+    pub fn forget_sender(&self, sender_or_domain: &str) -> Result<()> {
+        self.lock().forget_sender(self.acct, sender_or_domain)
+    }
+
+    /// Whether remote images load without asking, from every sender.
+    pub fn always_show_images(&self, always: bool) {
+        self.always_images.store(always, Ordering::Relaxed);
+    }
+
+    /// How much the mailbox holds on this Mac. Looks at every file: not for
+    /// the main thread.
+    pub fn storage(&self) -> Result<Storage> {
+        let kept = self.lock().kept()?;
+        let file = |name: &str| std::fs::metadata(self.data_dir.join(name)).map_or(0, |m| m.len());
+        Ok(Storage {
+            kept,
+            database_bytes: file("mail.db") + file("mail.db-wal"),
+            mail_bytes: dir_bytes(&self.data_dir.join("blobs")),
+        })
+    }
+
+    /// Deletes the cached remote images; they load again when needed.
+    pub fn clear_images(&self) -> Result<()> {
+        let unused = self.lock().remote_cache_clear()?;
+        self.remove_images(&unused);
+        Ok(())
+    }
+
+    /// Deletes the kept summaries; they are made again when needed.
+    pub fn clear_summaries(&self) -> Result<()> {
+        self.lock().clear_summaries()
+    }
+
+    /// Deletes the kept translations; they are made again when needed.
+    pub fn clear_translations(&self) -> Result<()> {
+        self.lock().clear_translations()
+    }
+
+    fn remove_images(&self, unused: &[BlobHash]) {
+        for u in unused {
+            // Best effort: a blob left behind is only wasted space.
+            let _ = self.remote_blobs.remove(u);
+        }
     }
 
     /// Image `n` of the message's proxied remote images, from the cache or
@@ -777,10 +871,7 @@ where
             st.remote_cache_put(url, mime, &h, bytes.len() as u64)?;
             st.remote_cache_trim(max_bytes)?
         };
-        for u in unused {
-            // Best effort: a blob left behind is only wasted space.
-            let _ = self.remote_blobs.remove(&u);
-        }
+        self.remove_images(&unused);
         Ok(())
     }
 
@@ -1068,13 +1159,13 @@ where
             .collect()
     }
 
-    /// Builds the message and queues it to go out after the undo window.
+    /// Builds the message and queues it to go out after `undo_secs`.
     /// A draft that cannot be sent (no recipient, bad address, too large)
     /// fails here, before anything is queued, as does one already queued.
     /// `rev` is the revision the user saw: if Gmail's version replaced it,
     /// nothing is queued. `again` says the user knows that the draft was sent
     /// or deleted in Gmail and wants to send it all the same.
-    pub fn send(&self, id: DraftId, rev: i64, again: bool) -> Result<OutboxId> {
+    pub fn send(&self, id: DraftId, rev: i64, again: bool, undo_secs: i64) -> Result<OutboxId> {
         let draft = self.get_draft(id)?.ok_or(CoreError::NotFound)?;
         if draft.rev != rev {
             return Err(ComposeError::Changed.into());
@@ -1091,7 +1182,7 @@ where
             if again {
                 store.allow_send(self.acct, id)?;
             }
-            store.enqueue_send(self.acct, id, rev, &built, &raw, now + UNDO_SEND_SECS)?
+            store.enqueue_send(self.acct, id, rev, &built, &raw, now + undo_secs)?
         };
         // The worker sets its timer for the end of the window.
         self.ops_queued.notify_one();

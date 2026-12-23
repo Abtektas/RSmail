@@ -5,6 +5,6 @@ import { api, type Appearance } from './api';
 export const appearance = writable<Appearance>({ theme: 'system', density: 'comfortable', textSize: 'normal' });
 
 export async function loadAppearance() {
-  const saved = await api.appearance().catch(() => null);
-  if (saved) appearance.set(saved);
+  const saved = await api.settings().catch(() => null);
+  if (saved) appearance.set(saved[0].appearance);
 }

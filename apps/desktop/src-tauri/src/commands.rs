@@ -6,7 +6,7 @@ use crate::logging;
 use crate::notify::Target;
 use crate::platform::macos::{sanitize_filename, set_quarantine};
 use crate::platform::notifications;
-use crate::settings::{Appearance, SettingsFile};
+use crate::settings::SettingsFile;
 use crate::state::{AppState, Service};
 use roligmail_core::mime::{Disposition, PartInfo};
 use roligmail_core::service::{MailService, UndoToken, default_data_dir};
@@ -538,21 +538,23 @@ pub async fn pick_attachments(
         .collect())
 }
 
-/// Queues the draft; it goes out after the undo window. `rev` is the
+/// Queues the draft; it goes out after the undo time. `rev` is the
 /// revision the window shows; `again` says the user confirmed sending a
 /// draft that was sent or deleted in Gmail. Returns the outbox id for
-/// `cancel_send`.
+/// `cancel_send`, and the seconds it can be used.
 #[tauri::command]
 pub fn send(
     state: State<'_, AppState>,
+    settings: State<'_, SettingsFile>,
     draft_id: String,
     rev: i64,
     again: bool,
-) -> CmdResult<String> {
+) -> CmdResult<(String, i64)> {
+    let undo_secs = settings.get().undo_secs();
     let out = svc(&state)?
-        .send(dto::parse_draft_id(&draft_id)?, rev, again)
+        .send(dto::parse_draft_id(&draft_id)?, rev, again, undo_secs)
         .map_err(err)?;
-    Ok(out.0.to_string())
+    Ok((out.0.to_string(), undo_secs))
 }
 
 #[tauri::command]
@@ -616,22 +618,6 @@ pub fn diagnostics(state: State<'_, AppState>) -> CmdResult<dto::Diagnostics> {
         notifications: notifications::permission().into(),
         version: roligmail_core::VERSION,
     })
-}
-
-#[tauri::command]
-pub fn appearance(settings: State<'_, SettingsFile>) -> Appearance {
-    settings.get().appearance
-}
-
-/// Applies the choice at once, also when it cannot be saved.
-#[tauri::command]
-pub fn set_appearance(
-    app: AppHandle,
-    settings: State<'_, SettingsFile>,
-    appearance: Appearance,
-) -> CmdResult<()> {
-    appearance.apply(&app);
-    settings.update(|s| s.appearance = appearance).map_err(err)
 }
 
 #[tauri::command]

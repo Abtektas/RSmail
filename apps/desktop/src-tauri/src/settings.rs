@@ -1,6 +1,8 @@
-//! `settings.json` in the data directory: the switches of the tray menu and
-//! how the window looks.
+//! `settings.json` in the data directory: what the user chose in Settings and
+//! in the tray menu.
 
+use roligmail_core::service::UNDO_SEND_SECS;
+use roligmail_core::summary;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
@@ -16,12 +18,46 @@ pub const FILE: &str = "settings.json";
 pub struct Settings {
     pub notifications: bool,
     pub show_sender_and_subject: bool,
+    pub notification_sound: bool,
     #[serde(deserialize_with = "known")]
     pub appearance: Appearance,
     #[serde(deserialize_with = "known")]
     pub translation: Translation,
     /// A summary over an open mail.
     pub summaries: bool,
+    #[serde(deserialize_with = "known")]
+    pub summary: Summary,
+    /// Load remote images without asking, never in spam.
+    pub always_show_images: bool,
+    /// How long a sent mail can be taken back; read it with
+    /// [`Settings::undo_secs`].
+    #[serde(deserialize_with = "secs")]
+    pub undo_send_secs: i64,
+}
+
+/// The same for a number.
+fn secs<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(value.as_i64().unwrap_or(UNDO_SEND_SECS))
+}
+
+impl Settings {
+    /// The file can hold any number; the worker needs a sensible one.
+    pub fn undo_secs(&self) -> i64 {
+        self.undo_send_secs.clamp(5, 30)
+    }
+}
+
+/// How summaries are made, when they are on.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Summary {
+    /// Only after a click in the mail.
+    pub on_request: bool,
+    /// Into the language mails are translated to.
+    pub translate: bool,
+    #[serde(flatten)]
+    pub options: summary::Options,
 }
 
 /// A value from a newer version resets its own part, not the switches beside
@@ -38,6 +74,8 @@ pub struct Translation {
     pub target: Option<String>,
     /// Languages the user does not want to be asked about.
     pub languages: BTreeMap<String, Choice>,
+    /// For every other language; `None` asks.
+    pub others: Option<Choice>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,9 +147,13 @@ impl Default for Settings {
         Settings {
             notifications: true,
             show_sender_and_subject: true,
+            notification_sound: true,
             appearance: Appearance::default(),
             translation: Translation::default(),
             summaries: true,
+            summary: Summary::default(),
+            always_show_images: false,
+            undo_send_secs: UNDO_SEND_SECS,
         }
     }
 }
@@ -225,6 +267,39 @@ mod tests {
         let s = load(&path);
         assert!(!s.notifications);
         assert_eq!(s.appearance, Appearance::default());
+    }
+
+    #[test]
+    fn a_strange_undo_time_is_brought_into_range() {
+        let secs = |undo_send_secs| {
+            let s = Settings {
+                undo_send_secs,
+                ..Settings::default()
+            };
+            s.undo_secs()
+        };
+        assert_eq!([secs(-1), secs(20), secs(i64::MAX)], [5, 20, 30]);
+
+        let odd = r#"{"summaries": false, "undoSendSecs": 7.5}"#;
+        let odd: Settings = serde_json::from_str(odd).unwrap();
+        assert!(!odd.summaries);
+        assert_eq!(odd.undo_secs(), UNDO_SEND_SECS);
+    }
+
+    /// `api.ts` uses the same words.
+    #[test]
+    fn a_summary_has_the_names_the_window_uses() {
+        assert_eq!(
+            serde_json::to_value(Summary::default()).unwrap(),
+            serde_json::json!({
+                "onRequest": false, "translate": false, "length": "normal", "mails": "most"
+            })
+        );
+        let read = r#"{"onRequest": true, "length": "long", "mails": "longest"}"#;
+        let read: Summary = serde_json::from_str(read).unwrap();
+        assert!(read.on_request && !read.translate);
+        assert_eq!(read.options.length, summary::Length::Long);
+        assert_eq!(read.options.mails, summary::Mails::Longest);
     }
 
     /// `api.ts` uses the same words.

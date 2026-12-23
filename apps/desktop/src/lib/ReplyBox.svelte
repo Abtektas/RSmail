@@ -34,7 +34,7 @@
 
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { api, type Id } from './api';
+  import { api, type Id, type Sending } from './api';
   import Composer from './Composer.svelte';
   import { showSendToast } from './composeStore';
   import { strings } from './strings';
@@ -50,7 +50,7 @@
     msgid: Id;
     mode?: Mode;
     onclose: () => void;
-    onSent?: (outboxId: Id, draftId: Id) => void;
+    onSent?: (sending: Sending, draftId: Id) => void;
   } = $props();
 
   let current = $state<{ draft: DraftDto; quote: string; prefill: AttachmentRef[]; n: number; unsaved: boolean; caret?: number | null } | null>(

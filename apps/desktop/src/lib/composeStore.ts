@@ -1,9 +1,9 @@
 import { writable } from 'svelte/store';
-import { api, type DraftDto, type Id } from './api';
+import { api, type DraftDto, type Id, type Sending } from './api';
 import { splitQuote } from './compose';
 import { actionError } from './actions';
 import { strings } from './strings';
-import { SEND_UNDO_MS, showToast } from './toast';
+import { showToast } from './toast';
 
 /**
  * The one compose panel. Opening another replaces it; the panel being
@@ -33,10 +33,10 @@ export function closeComposer() {
   composer.set(null);
 }
 
-/** "Sending… Undo" for the undo window. Undo puts the draft back in a panel. */
-export function showSendToast(outboxId: Id, draftId: Id) {
+/** "Sending… Undo" for as long as it can be undone. Undo puts the draft back in a panel. */
+export function showSendToast([outboxId, undoSecs]: Sending, draftId: Id) {
   showToast(strings.sendingUndo, null, {
-    ms: SEND_UNDO_MS,
+    ms: undoSecs * 1000,
     undo: async () => {
       if (!(await api.cancelSend(outboxId))) {
         showToast(strings.alreadySent, null);

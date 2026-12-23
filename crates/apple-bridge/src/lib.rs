@@ -158,22 +158,35 @@ pub fn translate(
     }
 }
 
-/// Whether the language model of macOS can be used now. `NotInstalled`: Apple
-/// Intelligence is off, or its model is still being downloaded.
-pub fn model_availability() -> Availability {
+/// Whether the language model of macOS can be used now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Model {
+    Ready,
+    /// Apple Intelligence is off in System Settings.
+    Off,
+    /// macOS is still downloading it.
+    Loading,
+    /// Not on this Mac or this macOS.
+    Unsupported,
+}
+
+pub fn model() -> Model {
     // SAFETY: no arguments; reads a property that any thread may read.
-    match unsafe { roligmail_model_availability() } {
-        OK => Availability::Installed,
-        NOT_INSTALLED => Availability::NotInstalled,
-        _ => Availability::Unsupported,
+    match unsafe { roligmail_model_state() } {
+        OK => Model::Ready,
+        OFF => Model::Off,
+        LOADING => Model::Loading,
+        _ => Model::Unsupported,
     }
 }
 
-/// Summarises `mail` by `instructions` with the model on this Mac. Blocks
+/// Summarises `mail` by `instructions` with the model on this Mac; `answer`
+/// describes the text to give back. Blocks
 /// until it is done or cancelled: not for the main thread. [`Failed`] is a
 /// normal answer here, because the model refuses some mails.
 pub fn summarize(
     instructions: &str,
+    answer: &str,
     mail: &str,
     cancel: &Cancel,
 ) -> Result<Outcome<String>, Failed> {
@@ -187,6 +200,8 @@ pub fn summarize(
             job.0,
             instructions.as_ptr(),
             instructions.len(),
+            answer.as_ptr(),
+            answer.len(),
             mail.as_ptr(),
             mail.len(),
             (&raw mut out).cast(),
@@ -196,7 +211,7 @@ pub fn summarize(
     cancel.end(&job);
     match (code, out.pop()) {
         (OK, Some(text)) => Ok(Outcome::Done(text)),
-        (NOT_INSTALLED, _) => Ok(Outcome::Stopped(Stopped::NotInstalled)),
+        (OFF | LOADING, _) => Ok(Outcome::Stopped(Stopped::NotInstalled)),
         (UNSUPPORTED, _) => Ok(Outcome::Stopped(Stopped::Unsupported)),
         (CANCELLED, _) => Ok(Outcome::Stopped(Stopped::Cancelled)),
         _ => Err(Failed),
@@ -249,6 +264,8 @@ const OK: i32 = 0;
 const NOT_INSTALLED: i32 = 1;
 const UNSUPPORTED: i32 = 2;
 const CANCELLED: i32 = 3;
+const OFF: i32 = 5;
+const LOADING: i32 = 6;
 
 type Emit = unsafe extern "C" fn(*mut c_void, *const u8, usize);
 
@@ -274,11 +291,13 @@ unsafe extern "C" {
         context: *mut c_void,
         emit: Emit,
     ) -> i32;
-    fn roligmail_model_availability() -> i32;
+    fn roligmail_model_state() -> i32;
     fn roligmail_summarize(
         job: *mut c_void,
         instructions: *const u8,
         instructions_len: usize,
+        answer: *const u8,
+        answer_len: usize,
         mail: *const u8,
         mail_len: usize,
         context: *mut c_void,

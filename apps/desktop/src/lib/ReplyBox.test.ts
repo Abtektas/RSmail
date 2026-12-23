@@ -118,7 +118,7 @@ test('switch_after_the_draft_was_sent_in_gmail_still_asks', async () => {
     // Gone from Gmail while it was open and edited.
     pre(all ? { cc: ['c@x.com'] } : { id: '9', rev: 3 }),
   );
-  const send = vi.spyOn(api, 'send').mockResolvedValue('1');
+  const send = vi.spyOn(api, 'send').mockResolvedValue(['1', 10]);
   render(ReplyBox, { msgid: '42', mode: 'reply', onclose: vi.fn() });
   await flush();
   await fireEvent.input(screen.getByLabelText('To'), { target: { value: 'bob@x.com' } });

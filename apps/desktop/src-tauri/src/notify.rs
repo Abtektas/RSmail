@@ -187,7 +187,9 @@ fn handle(app: &AppHandle, event: Event) {
             mail_notes(&new, svc.email(), thread_in_sight(app), show)
         }
     };
-    notes.iter().for_each(notifications::post);
+    notes
+        .iter()
+        .for_each(|n| notifications::post(n, settings.notification_sound));
 }
 
 /// The open thread, if the window has the focus.

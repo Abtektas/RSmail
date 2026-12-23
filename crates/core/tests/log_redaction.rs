@@ -4,7 +4,7 @@ mod common;
 
 use common::meta;
 use roligmail_core::compose::{Draft, DraftKind};
-use roligmail_core::service::MailService;
+use roligmail_core::service::{MailService, UNDO_SEND_SECS};
 use roligmail_core::smtp::SmtpError;
 use roligmail_core::store::{Action, Flags, Scope};
 use roligmail_core::testing::{FakeImap, FakeSmtp};
@@ -189,7 +189,8 @@ async fn a_failing_send_logs_no_mail_text() {
         SmtpError::AfterData(text.clone()),
     ] {
         let saved = svc.save_draft(draft(&svc, &dir)).unwrap();
-        svc.send(saved.id, saved.rev, false).unwrap();
+        svc.send(saved.id, saved.rev, false, UNDO_SEND_SECS)
+            .unwrap();
         smtp.fail_next(error);
         assert_eq!(svc.send_due(later).await.unwrap(), 0);
     }

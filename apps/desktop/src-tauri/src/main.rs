@@ -9,6 +9,7 @@ mod events;
 mod logging;
 mod notify;
 mod platform;
+mod preferences;
 mod scheme;
 mod settings;
 mod state;
@@ -160,22 +161,29 @@ fn main() {
             commands::thread_open,
             commands::take_target,
             commands::diagnostics,
-            commands::appearance,
-            commands::set_appearance,
             commands::sync_now,
             commands::show_log_file,
             commands::open_notification_settings,
             summary::summary,
             summary::summarize,
             summary::stop_summary,
-            summary::summary_settings,
-            summary::set_summaries,
             translation::translation_offer,
             translation::translate,
             translation::stop_translation,
             translation::translation_settings,
-            translation::set_translation_settings,
+            translation::installed_languages,
             translation::open_language_settings,
+            preferences::settings,
+            preferences::change_settings,
+            preferences::set_open_at_login,
+            preferences::notification_permission,
+            preferences::summary_model,
+            preferences::open_model_settings,
+            preferences::allowed_senders,
+            preferences::forget_sender,
+            preferences::storage,
+            preferences::clear_kept,
+            preferences::show_data_folder,
             custom::window::user_commands,
             custom::window::run_user_command,
             custom::window::cancel_user_command,
