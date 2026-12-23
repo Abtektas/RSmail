@@ -3,6 +3,8 @@
 
 mod autostart;
 mod commands;
+#[allow(dead_code)] // Until the window calls it.
+mod custom;
 mod dto;
 mod events;
 mod logging;
