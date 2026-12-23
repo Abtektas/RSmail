@@ -1,5 +1,5 @@
-//! What users add themselves (`docs/customising.md`): `commands.toml` in
-//! the data directory.
+//! What users add themselves (`docs/customising.md`): `commands.toml` and
+//! `theme.toml` in the data directory.
 //!
 //! The files are the user's, but may be copied from somewhere, and the mail
 //! is a stranger's. So nothing here is code of the app: a command is another
@@ -10,6 +10,7 @@ pub mod commands;
 mod consent;
 mod files;
 pub mod runner;
+pub mod theme;
 
 use commands::{Command, List};
 use runner::{Mail, Output, RunError};
