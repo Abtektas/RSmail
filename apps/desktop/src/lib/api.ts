@@ -66,6 +66,9 @@ export type TranslationAnswer =
   | { kind: 'done'; subject: string; target: string }
   | { kind: 'notInstalled' | 'unsupported' | 'cancelled' };
 
+/** The summary over a mail; `possible`: `summarize` can make one. */
+export type Summary = { kind: 'none' | 'possible' } | { kind: 'done'; text: string };
+
 export interface TranslationSettings {
   /** `null` follows macOS. */
   target: string | null;
@@ -337,6 +340,13 @@ export const api = {
   /** Applies at once; rejects when the choice could not be saved. */
   setAppearance: (appearance: Appearance) => invoke<void>('set_appearance', { appearance }),
   openNotificationSettings: () => invoke<void>('open_notification_settings'),
+  /** `text`: what the frame of the mail shows; without it only a kept summary is found. */
+  summary: (msgid: Id, text: string | null) => invoke<Summary>('summary', { msgid, text }),
+  summarize: (msgid: Id, text: string) => invoke<string | null>('summarize', { msgid, text }),
+  stopSummary: (msgid: Id) => invoke<void>('stop_summary', { msgid }),
+  /** Whether summaries are on, and whether this Mac can make them now. */
+  summarySettings: () => invoke<[boolean, boolean]>('summary_settings'),
+  setSummaries: (on: boolean) => invoke<void>('set_summaries', { on }),
   /** `null`: nothing to offer for this mail. */
   translationOffer: (msgid: Id) => invoke<Offer | null>('translation_offer', { msgid }),
   /** After `done` the frame can load the mail with `lang=<target>`. */

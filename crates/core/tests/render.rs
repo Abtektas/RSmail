@@ -249,7 +249,7 @@ fn css_escapes_and_mail_urls_never_survive() {
             r.html
         );
         assert!(
-            !r.html.contains('\\'),
+            !r.html.replace(FRAME_SCRIPT, "").contains('\\'),
             "escape survived, {policy:?}: {}",
             r.html
         );

@@ -414,7 +414,7 @@ fn has_letters(s: &str) -> bool {
     s.chars().any(char::is_alphabetic)
 }
 
-fn is_address(word: &str) -> bool {
+pub(super) fn is_address(word: &str) -> bool {
     word.contains("://") || word.contains('@') || word.starts_with("www.")
 }
 

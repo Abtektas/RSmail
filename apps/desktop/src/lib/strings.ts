@@ -143,6 +143,16 @@ export const strings = {
     textSizeNote: 'For the whole window, mails too',
     textSizes: { small: 'Small', normal: 'Normal', large: 'Large' },
   },
+  summary: {
+    title: 'Summary',
+    busy: 'Summarising on this Mac…',
+    done: 'Summary made on this Mac. It can be wrong.',
+    show: 'Show a summary',
+    note: 'In one or two sentences over longer mails in English, Norwegian and Turkish. Made on this Mac, the mail is never sent anywhere for it',
+    notReady: 'Needs Apple Intelligence, which is off, still loading or not on this Mac',
+    on: 'On',
+    off: 'Off',
+  },
   translation: {
     title: 'Translation',
     offer: (language: string) => `This mail is in ${language}.`,

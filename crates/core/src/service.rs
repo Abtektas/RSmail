@@ -23,6 +23,7 @@ use crate::store::{
     Action, Applied, BodyState, InboxMessage, MessageSummary, OpId, OutboxId, Scope, Store,
     ThreadCursor, ThreadSummary, Unfinished, View,
 };
+use crate::summary;
 use crate::sync::incremental::{self, SyncReport};
 use crate::sync::scheduler::{
     LAST_SYNC_KEY, Outbound, Scheduler, SchedulerConfig, SchedulerHandle,
@@ -651,6 +652,49 @@ where
                 .save_translation(self.acct, gm_msgid, source, target, version, &known)?;
         }
         Ok(Some(Outcome::Done(Translated { subject, body })))
+    }
+
+    /// The kept summary of a mail.
+    pub fn kept_summary(&self, gm_msgid: u64) -> Result<Option<String>> {
+        self.lock().summary(self.acct, gm_msgid, summary::VERSION)
+    }
+
+    /// What to ask the model about a mail; `None` when it gets no summary.
+    /// One in spam gets none: a summary would make it look serious.
+    /// `text` is what its reader sees; see [`summary::request`].
+    pub fn summary_request(&self, gm_msgid: u64, text: &str) -> Result<Option<summary::Request>> {
+        let mail = self.get_message(gm_msgid)?;
+        let draft = mail.labels.iter().any(|l| l == "\\Draft");
+        if draft || self.in_spam(gm_msgid)? {
+            return Ok(None);
+        }
+        Ok(summary::request(&mail.from.raw, &mail.subject, text))
+    }
+
+    /// The summary of a mail, kept or made now with `summarize`. `None` when
+    /// it gets none. May take seconds.
+    pub fn summarize_message(
+        &self,
+        gm_msgid: u64,
+        text: &str,
+        summarize: &mut dyn FnMut(&summary::Request) -> Result<Outcome<String>>,
+    ) -> Result<Option<String>> {
+        if let Some(kept) = self.kept_summary(gm_msgid)? {
+            return Ok(Some(kept));
+        }
+        let Some(request) = self.summary_request(gm_msgid, text)? else {
+            return Ok(None);
+        };
+        // Without the store: this waits for the model.
+        let Outcome::Done(answer) = summarize(&request)? else {
+            return Ok(None);
+        };
+        let Some(text) = summary::tidy(&answer) else {
+            return Ok(None);
+        };
+        self.lock()
+            .save_summary(self.acct, gm_msgid, summary::VERSION, &text)?;
+        Ok(Some(text))
     }
 
     /// A mail and its text, for the user's own commands. Downloads the body

@@ -1,6 +1,6 @@
 mod common;
 
-use common::{UNDO_V10_TO_V8, fixture};
+use common::{UNDO_V11_TO_V8, fixture};
 use roligmail_core::blobs::BlobHash;
 use roligmail_core::compose::{AttachmentRef, Draft, DraftKind};
 use roligmail_core::store::Store;
@@ -153,7 +153,7 @@ fn migrate_from_v3_keeps_old_drafts() {
     // Turn the file back into a V3 database with one old-style draft.
     {
         let c = rusqlite::Connection::open(&path).unwrap();
-        c.execute_batch(UNDO_V10_TO_V8).unwrap();
+        c.execute_batch(UNDO_V11_TO_V8).unwrap();
         c.execute_batch(
             "DROP TABLE outbox;
              ALTER TABLE drafts DROP COLUMN kind;

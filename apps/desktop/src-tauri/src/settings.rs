@@ -20,6 +20,8 @@ pub struct Settings {
     pub appearance: Appearance,
     #[serde(deserialize_with = "known")]
     pub translation: Translation,
+    /// A summary over an open mail.
+    pub summaries: bool,
 }
 
 /// A value from a newer version resets its own part, not the switches beside
@@ -109,6 +111,7 @@ impl Default for Settings {
             show_sender_and_subject: true,
             appearance: Appearance::default(),
             translation: Translation::default(),
+            summaries: true,
         }
     }
 }
@@ -207,6 +210,7 @@ mod tests {
         let s = load(&path);
         assert!(!s.notifications);
         assert_eq!(s.appearance, Appearance::default());
+        assert!(s.summaries);
     }
 
     #[test]

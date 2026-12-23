@@ -3,7 +3,8 @@
 
 use libtest_mimic::{Arguments, Trial};
 use roligmail_apple_bridge::{
-    Availability, Cancel, Failed, Outcome, Stopped, availability, language, translate,
+    Availability, Cancel, Failed, Outcome, Stopped, availability, language, model_availability,
+    summarize, translate,
 };
 use std::time::{Duration, Instant};
 
@@ -23,6 +24,10 @@ fn main() {
         test("missing_pack", a_missing_pack_is_a_normal_result),
         test("cancelled_before", a_cancelled_translation_does_not_start),
         test("finds_the_language", finds_the_language),
+        test("no_model", a_missing_model_is_a_normal_result),
+        // These need Apple Intelligence.
+        test("summarizes", summarizes).with_ignored_flag(true),
+        test("cancel_a_summary", cancel_stops_a_running_summary).with_ignored_flag(true),
         // These need the English and Turkish language packs.
         test("translates_in_order", translates_in_order).with_ignored_flag(true),
         test("cancel_while_running", cancel_stops_a_running_translation).with_ignored_flag(true),
@@ -136,4 +141,42 @@ fn cancel_stops_a_running_translation() {
         "{:?}",
         start.elapsed()
     );
+}
+
+const SHORT: &str = "Say in one plain English sentence who wrote the mail and what they want.";
+
+fn a_missing_model_is_a_normal_result() {
+    let expected = match model_availability() {
+        Availability::Installed => return,
+        Availability::NotInstalled => Stopped::NotInstalled,
+        Availability::Unsupported => Stopped::Unsupported,
+    };
+    assert_eq!(
+        summarize(SHORT, "Hello", &Cancel::new()),
+        Ok(Outcome::Stopped(expected))
+    );
+}
+
+fn summarizes() {
+    let mail = "From: Kari Nilsen\nSubject: Boat house\n\nCan you bring the key to the boat house on Saturday? I lost mine.";
+    let Ok(Outcome::Done(text)) = summarize(SHORT, mail, &Cancel::new()) else {
+        panic!("no summary");
+    };
+    assert!(text.contains("Kari") && text.contains("key"), "{text}");
+}
+
+fn cancel_stops_a_running_summary() {
+    let mail = "The garden needs water, new soil and a fence before May. ".repeat(60);
+    let cancel = Cancel::new();
+    let stopper = cancel.clone();
+    let thread = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        stopper.cancel();
+        Instant::now()
+    });
+    let result = summarize(SHORT, &mail, &cancel);
+    let returned = Instant::now();
+    assert_eq!(result, Ok(Outcome::Stopped(Stopped::Cancelled)));
+    let waited = returned.saturating_duration_since(thread.join().unwrap());
+    assert!(waited < Duration::from_millis(500), "{waited:?}");
 }

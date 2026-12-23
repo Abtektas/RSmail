@@ -12,9 +12,11 @@ mod platform;
 mod scheme;
 mod settings;
 mod state;
+mod summary;
 mod translation;
 mod tray;
 mod window_state;
+mod work;
 
 use roligmail_core::service::{MailService, default_data_dir};
 use state::AppState;
@@ -58,6 +60,7 @@ fn main() {
         // Used from Rust only, as above.
         .plugin(window_state::plugin())
         .manage(AppState::default())
+        .manage(summary::Summaries::default())
         .manage(translation::Translations::default())
         .manage(custom::UserCommands::new(
             // Without a home directory there are no files to read.
@@ -162,6 +165,11 @@ fn main() {
             commands::sync_now,
             commands::show_log_file,
             commands::open_notification_settings,
+            summary::summary,
+            summary::summarize,
+            summary::stop_summary,
+            summary::summary_settings,
+            summary::set_summaries,
             translation::translation_offer,
             translation::translate,
             translation::stop_translation,

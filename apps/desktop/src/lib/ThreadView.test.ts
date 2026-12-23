@@ -2,7 +2,12 @@ import { fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { vi } from 'vitest';
 
-const { getThread, loadBody, markRead, act, openLink, draftOfMessage, newReply, ...translation } = vi.hoisted(() => ({
+const { getThread, loadBody, markRead, act, openLink, draftOfMessage, newReply, summaries, ...translation } = vi.hoisted(() => ({
+  summaries: {
+    summary: vi.fn(async (): Promise<unknown> => ({ kind: 'none' })),
+    summarize: vi.fn(),
+    stopSummary: vi.fn(async () => {}),
+  },
   translationOffer: vi.fn(async (): Promise<unknown> => null),
   translate: vi.fn(),
   stopTranslation: vi.fn(async () => {}),
@@ -18,7 +23,7 @@ const { getThread, loadBody, markRead, act, openLink, draftOfMessage, newReply, 
 }));
 vi.mock('./api', async (orig) => ({
   ...(await orig<typeof import('./api')>()),
-  api: { getThread, loadBody, markRead, act, allowSender: vi.fn(), openLink, draftOfMessage, newReply, ...translation },
+  api: { getThread, loadBody, markRead, act, allowSender: vi.fn(), openLink, draftOfMessage, newReply, ...summaries, ...translation },
 }));
 
 import { get } from 'svelte/store';
@@ -358,4 +363,67 @@ test('never_is_not_undone_by_a_late_offer', async () => {
   finish(offer);
   await flush();
   expect(screen.queryByText(words.never)).toBeNull();
+});
+
+async function openLong(spam = false, draft = false) {
+  summaries.summarize.mockClear();
+  summaries.stopSummary.mockClear();
+  summaries.summary.mockClear();
+  loadBody.mockReset().mockResolvedValue({ remoteCount: 0, spam, attachments: [] });
+  getThread.mockReset().mockResolvedValue({ thrid: '7', subject: 'Roof', scope: 'mail', messages: [{ ...mail('1', false), draft }] });
+  const view = render(ThreadView, { thrid: '7', onclose: () => {} });
+  await flush();
+  const frame = document.querySelector('iframe')!.contentWindow;
+  window.dispatchEvent(new MessageEvent('message', { data: { text: 'What it shows' }, source: frame }));
+  await flush();
+  return view;
+}
+
+test('a_summary_is_made_and_shown_as_text', async () => {
+  let finish = (_: unknown) => {};
+  summaries.summary.mockResolvedValue({ kind: 'possible' });
+  summaries.summarize.mockReturnValue(new Promise((ok) => (finish = ok)));
+  await openLong();
+  expect(summaries.summarize).toHaveBeenCalledExactlyOnceWith('1', 'What it shows');
+  expect(screen.getByText(strings.summary.busy)).toBeTruthy();
+  finish('Ann <b>needs</b> a roof.');
+  await flush();
+  expect(screen.getByText('Ann <b>needs</b> a roof.')).toBeTruthy();
+  expect(screen.getByText(strings.summary.done)).toBeTruthy();
+  expect(screen.queryByText(strings.summary.busy)).toBeNull();
+});
+
+test('a_kept_summary_needs_no_model', async () => {
+  summaries.summary.mockResolvedValue({ kind: 'done', text: 'Kept.' });
+  await openLong();
+  expect(screen.getByText('Kept.')).toBeTruthy();
+  expect(summaries.summarize).not.toHaveBeenCalled();
+});
+
+test('without_a_summary_nothing_shows', async () => {
+  summaries.summary.mockResolvedValue({ kind: 'possible' });
+  for (const answer of [Promise.resolve(null), Promise.reject('no summary')]) {
+    summaries.summarize.mockReturnValue(answer);
+    const view = await openLong();
+    expect(screen.queryByLabelText(strings.summary.title)).toBeNull();
+    view.unmount();
+  }
+  summaries.summary.mockRejectedValue('signed-out');
+  await openLong();
+  expect(screen.queryByLabelText(strings.summary.title)).toBeNull();
+});
+
+test('closing_a_mail_stops_its_summary', async () => {
+  summaries.summary.mockResolvedValue({ kind: 'possible' });
+  summaries.summarize.mockReturnValue(new Promise(() => {}));
+  const view = await openLong();
+  view.unmount();
+  expect(summaries.stopSummary).toHaveBeenCalledWith('1');
+});
+
+test('spam_and_drafts_get_no_summary', async () => {
+  summaries.summary.mockResolvedValue({ kind: 'done', text: 'Kept.' });
+  (await openLong(true)).unmount();
+  (await openLong(false, true)).unmount();
+  expect(summaries.summary).not.toHaveBeenCalled();
 });

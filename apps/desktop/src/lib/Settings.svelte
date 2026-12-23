@@ -13,9 +13,14 @@
 
   let translation = $state<TranslationSettings | null>(null);
   let system = $state('en');
+  let summaries = $state<{ on: boolean; ready: boolean } | null>(null);
 
   onMount(() => {
     void loadCustom();
+    api.summarySettings().then(
+      ([on, ready]) => (summaries = { on, ready }),
+      () => {},
+    );
     api.translationSettings().then(
       ([saved, language]) => ([translation, system] = [saved, language]),
       () => {},
@@ -27,6 +32,16 @@
     translation = { ...translation, ...change };
     try {
       await api.setTranslationSettings(translation);
+      error = null;
+    } catch (e) {
+      error = String(e);
+    }
+  }
+
+  async function summarize(on: boolean) {
+    if (summaries) summaries.on = on;
+    try {
+      await api.setSummaries(on);
       error = null;
     } catch (e) {
       error = String(e);
@@ -72,6 +87,21 @@
   {@render choice('theme', text.theme, text.themeNote, text.themes)}
   {@render choice('density', text.density, text.densityNote, text.densities)}
   {@render choice('textSize', text.textSize, text.textSizeNote, text.textSizes)}
+
+  {#if summaries}
+    {@const words = strings.summary}
+    <h2>{words.title}</h2>
+    <div class="set">
+      <div class="about">
+        <div class="name" id="set-summaries">{words.show}</div>
+        <div class="note">{summaries.ready ? words.note : words.notReady}</div>
+      </div>
+      <div class="options" role="group" aria-labelledby="set-summaries">
+        <button aria-pressed={summaries.on} onclick={() => summarize(true)}>{words.on}</button>
+        <button aria-pressed={!summaries.on} onclick={() => summarize(false)}>{words.off}</button>
+      </div>
+    </div>
+  {/if}
 
   {#if translation}
     {@const words = strings.translation}

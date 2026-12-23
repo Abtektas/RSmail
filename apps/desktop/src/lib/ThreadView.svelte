@@ -15,6 +15,7 @@
   import { strings } from './strings';
   import { showToast } from './toast';
   import { today } from './today';
+  import Summary from './Summary.svelte';
   import TranslationBar, { type Shown } from './TranslationBar.svelte';
   import type { PaletteItem } from './Palette.svelte';
 
@@ -48,6 +49,8 @@
   let plain = $state<Record<string, boolean>>({});
   let images = $state<Record<string, boolean>>({});
   let quotes = $state<Record<string, boolean>>({});
+  /** What the frame of a mail showed first. */
+  let texts = $state<Record<string, string>>({});
   let translated = $state<Record<string, Shown | null>>({});
   /** The subject of the newest translated mail, under the real one. */
   const subject = $derived(
@@ -121,6 +124,7 @@
     images = {};
     quotes = {};
     translated = {};
+    texts = {};
     confirmLink = null;
     untrack(() => scroller && (scroller.scrollTop = 0));
     api.getThread(id).then((t) => {
@@ -266,6 +270,9 @@
                   <button onclick={() => load(m.msgid)}>{strings.retry}</button>
                 </p>
               {:else}
+                {#if !m.draft && !body.info.spam}
+                  <Summary msgid={m.msgid} source={texts[m.msgid] ?? null} />
+                {/if}
                 {#if body.info.remoteCount > 0 && !images[m.msgid] && !plain[m.msgid]}
                   <div class="notice">
                     <span>{strings.imagesBlocked(body.info.remoteCount)}</span>
@@ -290,6 +297,7 @@
                   lang={shown?.lang}
                   {onlink}
                   onquotes={() => (quotes[m.msgid] = true)}
+                  ontext={(t) => (texts[m.msgid] ??= t)}
                 />
                 {#if body.info.attachments.length}
                   <Attachments msgid={m.msgid} items={body.info.attachments} />
