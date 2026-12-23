@@ -97,6 +97,15 @@ impl From<ActionName> for Action {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignInWays {
+    /// A Google client file is there.
+    pub google: bool,
+    /// The open account signs in with an app password.
+    pub app_password: bool,
+}
+
+#[derive(Serialize)]
 pub struct Counts {
     pub primary: u32,
     pub promotions: u32,

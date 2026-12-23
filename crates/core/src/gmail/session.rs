@@ -1,4 +1,4 @@
-//! The real Gmail IMAP session (TLS, XOAUTH2).
+//! The real Gmail IMAP session (TLS, XOAUTH2 or an app password).
 //!
 //! FETCH and SEARCH go through `run_command` + `read_response`, not the
 //! typed fetch stream: only the parsed response carries `X-GM-THRID`
@@ -6,10 +6,10 @@
 
 use super::parse;
 use super::patience::Patience;
-use crate::auth::{TokenManager, xoauth2_payload};
+use crate::auth::{Credential, Login};
 use crate::gmail::{FlagUpdate, Idle, IdleOutcome, ImapOps, SelectInfo, SpecialUse};
 use crate::store::{Flags, MessageMeta};
-use crate::{CoreError, Result};
+use crate::{AuthError, CoreError, Result};
 use async_imap::extensions::idle::IdleResponse;
 use async_imap::imap_proto::rfc4315::UidSetMember;
 use async_imap::imap_proto::{
@@ -22,7 +22,7 @@ use std::future::Future;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
@@ -59,12 +59,13 @@ pub struct GmailSession {
     folders: HashMap<SpecialUse, String>,
 }
 
-struct XOAuth2 {
+/// Answers the server's one challenge with the SASL payload.
+struct Sasl {
     payload: String,
     sent: bool,
 }
 
-impl async_imap::Authenticator for &mut XOAuth2 {
+impl async_imap::Authenticator for &mut Sasl {
     type Response = String;
 
     fn process(&mut self, _challenge: &[u8]) -> String {
@@ -79,12 +80,16 @@ impl async_imap::Authenticator for &mut XOAuth2 {
 }
 
 impl GmailSession {
-    pub async fn connect(email: &str, tokens: &TokenManager) -> Result<GmailSession> {
-        let token = tokens.access_token().await?;
-        timed(CONNECT_TIMEOUT, Self::sign_in(email, token)).await?
+    pub async fn connect(email: &str, login: &Login) -> Result<GmailSession> {
+        Self::connect_with(email, login.credential().await?).await
     }
 
-    async fn sign_in(email: &str, token: String) -> Result<GmailSession> {
+    /// Connects with a credential that is not stored (yet).
+    pub async fn connect_with(email: &str, credential: Credential) -> Result<GmailSession> {
+        timed(CONNECT_TIMEOUT, Self::sign_in(email, credential)).await?
+    }
+
+    async fn sign_in(email: &str, credential: Credential) -> Result<GmailSession> {
         let mut roots = RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         let config = ClientConfig::builder()
@@ -102,14 +107,7 @@ impl GmailSession {
             .read_response()
             .await?
             .ok_or_else(|| CoreError::Imap("no greeting".into()))?;
-        let mut auth = XOAuth2 {
-            payload: xoauth2_payload(email, &token),
-            sent: false,
-        };
-        let mut session = client
-            .authenticate("XOAUTH2", &mut auth)
-            .await
-            .map_err(|(e, _)| CoreError::Imap(format!("authentication failed: {e}")))?;
+        let mut session = authenticate(client, email, &credential).await?;
 
         let caps = session.capabilities().await.map_err(imap_err)?;
         for cap in REQUIRED_CAPS {
@@ -246,6 +244,43 @@ fn no_or_bad(verb: &str, is_no: bool, info: &str) -> CoreError {
 }
 
 /// Fails when `f` takes longer than `max`.
+async fn authenticate<T>(
+    client: async_imap::Client<T>,
+    email: &str,
+    credential: &Credential,
+) -> Result<async_imap::Session<T>>
+where
+    T: AsyncRead + AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    let mut sasl = Sasl {
+        payload: credential.payload(email),
+        sent: false,
+    };
+    client
+        .authenticate(credential.mechanism(), &mut sasl)
+        .await
+        .map_err(|(e, _)| match (&e, credential) {
+            (async_imap::error::Error::No(text), Credential::Password(_))
+                if password_rejected(text) =>
+            {
+                AuthError::PasswordRejected.into()
+            }
+            _ => CoreError::Imap(format!("authentication failed: {e}")),
+        })
+}
+
+/// Whether Gmail's refusal is about the password. Others, such as too many
+/// connections, pass: asking for a new password would not help.
+fn password_rejected(no: &str) -> bool {
+    [
+        "[AUTHENTICATIONFAILED]",
+        "Invalid credentials",
+        "Application-specific password required",
+    ]
+    .iter()
+    .any(|s| no.contains(s))
+}
+
 async fn timed<T>(max: Duration, f: impl Future<Output = T>) -> Result<T> {
     tokio::time::timeout(max, f)
         .await
@@ -667,6 +702,65 @@ fn imap_err(e: async_imap::error::Error) -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    /// Signs in with an app password at a server that ends with `reply`
+    /// (after the tag). Returns the result and the lines the client sent.
+    async fn sign_in_at(reply: &'static str) -> (Result<()>, Vec<String>) {
+        let (ours, theirs) = tokio::io::duplex(4096);
+        let server = tokio::spawn(async move {
+            let (r, mut w) = tokio::io::split(theirs);
+            let mut lines = BufReader::new(r).lines();
+            let command = lines.next_line().await.unwrap().unwrap();
+            w.write_all(b"+ \r\n").await.unwrap();
+            let answer = lines.next_line().await.unwrap().unwrap();
+            let tag = command.split(' ').next().unwrap().to_owned();
+            w.write_all(format!("{tag} {reply}\r\n").as_bytes())
+                .await
+                .unwrap();
+            vec![command, answer]
+        });
+        let password = Credential::Password("abcdabcdabcdabcd".into());
+        let client = async_imap::Client::new(ours);
+        let r = authenticate(client, "u@example.com", &password).await;
+        (r.map(drop), server.await.unwrap())
+    }
+
+    #[tokio::test]
+    async fn an_app_password_goes_out_as_sasl_plain() {
+        let (r, sent) = sign_in_at("OK u@example.com authenticated (Success)").await;
+        r.unwrap();
+        assert!(sent[0].ends_with(" AUTHENTICATE PLAIN"), "{}", sent[0]);
+        let payload = base64::prelude::BASE64_STANDARD.decode(&sent[1]).unwrap();
+        assert_eq!(payload, b"\0u@example.com\0abcdabcdabcdabcd");
+    }
+
+    #[tokio::test]
+    async fn only_a_refused_password_asks_for_a_new_one() {
+        for no in [
+            "NO [AUTHENTICATIONFAILED] Invalid credentials (Failure)",
+            "NO [ALERT] Invalid credentials (Failure)",
+            "NO [ALERT] Application-specific password required: https://support.google.com/accounts/answer/185833 (Failure)",
+        ] {
+            let (r, _) = sign_in_at(no).await;
+            let e = r.unwrap_err();
+            assert!(
+                matches!(e, CoreError::Auth(AuthError::PasswordRejected)),
+                "{no}: {e}"
+            );
+        }
+        for no in [
+            "NO [ALERT] Too many simultaneous connections. (Failure)",
+            "NO [UNAVAILABLE] Temporary System Error (Failure)",
+            "BAD Could not parse command",
+        ] {
+            let (r, _) = sign_in_at(no).await;
+            let e = r.unwrap_err();
+            assert!(matches!(e, CoreError::Imap(_)), "{no}: {e}");
+            assert!(!e.to_string().contains("abcdabcd"));
+        }
+    }
 
     #[tokio::test]
     async fn a_silent_connection_is_probed() {

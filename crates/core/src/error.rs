@@ -15,6 +15,17 @@ pub enum AuthError {
     /// The user cancelled or did not finish the browser sign-in.
     #[error("sign-in not completed: {0}")]
     Denied(String),
+    /// The user typed something that is no app password; it was not sent.
+    #[error("not an app password")]
+    NotAnAppPassword,
+    #[error("not an email address")]
+    NotAnAddress,
+    /// Google does not accept the app password (wrong, or revoked).
+    #[error("app password rejected")]
+    PasswordRejected,
+    /// The mail on this Mac belongs to another account, named here.
+    #[error("this Mac holds the mail of {0}")]
+    OtherAccount(String),
 }
 
 /// Top-level error of the core crate.
@@ -66,6 +77,10 @@ impl CoreError {
             Self::Auth(AuthError::Network(_)) => "auth network".into(),
             Self::Auth(AuthError::Keychain(_)) => "auth keychain".into(),
             Self::Auth(AuthError::Denied(_)) => "auth denied".into(),
+            Self::Auth(AuthError::NotAnAppPassword) => "auth not_an_app_password".into(),
+            Self::Auth(AuthError::NotAnAddress) => "auth not_an_address".into(),
+            Self::Auth(AuthError::PasswordRejected) => "auth password_rejected".into(),
+            Self::Auth(AuthError::OtherAccount(_)) => "auth other_account".into(),
             Self::Parse(_) => "parse".into(),
             Self::Compose(_) => "compose".into(),
             Self::Throttled => "throttled".into(),
@@ -100,6 +115,10 @@ mod tests {
         assert_eq!(class(CoreError::Rejected(secret())), "rejected");
         assert_eq!(class(AuthError::Network(secret()).into()), "auth network");
         assert_eq!(class(AuthError::Keychain(secret()).into()), "auth keychain");
+        assert_eq!(
+            class(AuthError::OtherAccount(secret()).into()),
+            "auth other_account"
+        );
         let e = io::Error::new(io::ErrorKind::TimedOut, secret());
         assert_eq!(class(e.into()), "io TimedOut");
         let e = io::Error::from_raw_os_error(61);

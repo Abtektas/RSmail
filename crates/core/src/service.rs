@@ -2,11 +2,11 @@
 //! call. It owns the local store, starts background sync, and serves
 //! reads, fetching what is missing on demand.
 
-use crate::auth::{KeychainStore, OAuthClient, TokenManager};
+use crate::auth::{AppPassword, KeychainStore, Login, OAuthClient, TokenManager};
 use crate::blobs::BlobStore;
 use crate::compose::import;
 use crate::compose::mime::{ComposeError, MAX_SEND_BYTES, build, random_hex};
-use crate::compose::prefill::{self, Original};
+use crate::compose::prefill::{self, Original, mailbox_key};
 use crate::compose::{AttachmentRef, Draft, DraftId, DraftSync, SavedDraft};
 use crate::events::{CoreEvent, EventBus, SyncHealth};
 use crate::gmail::{GmailSession, Idle, ImapOps, SpecialUse, trusted_sender};
@@ -37,6 +37,9 @@ use std::time::Duration;
 use tokio::sync::{Notify, broadcast};
 
 const CLIENT_SECRET_KEY: &str = "client_secret_path";
+/// How the account signs in: [`APP_PASSWORD`], else with Google.
+const SIGN_IN_KEY: &str = "sign_in";
+const APP_PASSWORD: &str = "app_password";
 /// Longest wait for one on-demand IMAP step (connect, or select + fetch).
 const ON_DEMAND_TIMEOUT: Duration = Duration::from_secs(20);
 /// Seconds a sent mail waits so the user can undo it.
@@ -121,22 +124,61 @@ pub fn default_data_dir() -> Result<PathBuf> {
     Ok(PathBuf::from(home).join("Library/Application Support/mailclient"))
 }
 
+fn signs_in_with_password(store: &Store) -> Result<bool> {
+    Ok(store.kv_get(SIGN_IN_KEY)?.as_deref() == Some(APP_PASSWORD))
+}
+
+/// The account a typed address stands for. The app holds the mail of one
+/// account, so it must be that one; the spelling already stored stays.
+fn account_for(store: &Store, typed: &str) -> Result<String> {
+    let typed = typed.trim();
+    if !typed.is_ascii() || typed.parse::<lettre::Address>().is_err() {
+        return Err(AuthError::NotAnAddress.into());
+    }
+    match store.first_account()? {
+        Some((_, email)) if mailbox_key(&email) == mailbox_key(typed) => Ok(email),
+        Some((_, email)) => Err(AuthError::OtherAccount(email).into()),
+        None => Ok(typed.to_ascii_lowercase()),
+    }
+}
+
+/// The same check for the address Google reports, whose spelling is right.
+fn take_reported(store: &mut Store, email: &str) -> Result<()> {
+    match store.first_account()? {
+        Some((_, stored)) if mailbox_key(&stored) != mailbox_key(email) => {
+            Err(AuthError::OtherAccount(stored).into())
+        }
+        Some((acct, stored)) if stored != email => store.rename_account(acct, email),
+        _ => Ok(()),
+    }
+}
+
 impl MailService<GmailSession> {
     /// Opens the service for the signed-in account.
     pub fn open(data_dir: &Path) -> Result<Self> {
         let store = Store::open(&data_dir.join("mail.db"))?;
         let (_, email) = store.first_account()?.ok_or(AuthError::InvalidGrant)?;
-        let secret = store
-            .kv_get(CLIENT_SECRET_KEY)?
-            .ok_or(AuthError::InvalidGrant)?;
+        let secrets = Arc::new(KeychainStore::new()?);
+        let login = if signs_in_with_password(&store)? {
+            let email = email.clone();
+            Login::AppPassword { secrets, email }
+        } else {
+            let client = store
+                .kv_get(CLIENT_SECRET_KEY)?
+                .ok_or(AuthError::InvalidGrant)?;
+            let client = OAuthClient::from_file(Path::new(&client))?;
+            TokenManager::new(client, secrets, &email).into()
+        };
         drop(store);
-        Self::for_gmail(data_dir, &email, Path::new(&secret))
+        Self::for_gmail(data_dir, &email, login)
     }
 
     /// Browser sign-in. Keeps the refresh token in the Keychain and
     /// remembers the account Google reports and the client secret path.
     pub async fn login(data_dir: &Path, client_secret: &Path) -> Result<Self> {
         let client_secret = std::path::absolute(client_secret)?;
+        std::fs::create_dir_all(data_dir)?;
+        let db = data_dir.join("mail.db");
         let tm = TokenManager::sign_in(
             OAuthClient::from_file(&client_secret)?,
             Arc::new(KeychainStore::new()?),
@@ -146,25 +188,50 @@ impl MailService<GmailSession> {
                     .arg(url.as_str())
                     .status();
             },
+            |email| account_for(&Store::open(&db)?, email).map(drop),
         )
         .await?;
-        let svc = Self::for_gmail(data_dir, tm.email(), &client_secret)?;
-        svc.lock()
-            .kv_set(CLIENT_SECRET_KEY, &client_secret.to_string_lossy())?;
+        let email = tm.email().to_owned();
+        take_reported(&mut Store::open(&db)?, &email)?;
+        let svc = Self::for_gmail(data_dir, &email, tm.into())?;
+        {
+            let mut store = svc.lock();
+            store.kv_set(CLIENT_SECRET_KEY, &client_secret.to_string_lossy())?;
+            store.kv_set(SIGN_IN_KEY, "google")?;
+        }
         Ok(svc)
     }
 
-    fn for_gmail(data_dir: &Path, email: &str, client_secret: &Path) -> Result<Self> {
-        let tm = Arc::new(TokenManager::new(
-            OAuthClient::from_file(client_secret)?,
-            Arc::new(KeychainStore::new()?),
-            email,
-        ));
+    /// Sign-in with an app password. Only one that Gmail accepts is kept (in
+    /// the Keychain).
+    pub async fn login_app_password(data_dir: &Path, email: &str, typed: &str) -> Result<Self> {
+        let password = AppPassword::parse(typed)?;
+        std::fs::create_dir_all(data_dir)?;
+        let email = account_for(&Store::open(&data_dir.join("mail.db"))?, email)?;
+        let secrets = Arc::new(KeychainStore::new()?);
+        GmailSession::connect_with(&email, password.credential())
+            .await
+            .map_err(|e| match e {
+                CoreError::Io(io) => AuthError::Network(io.to_string()).into(),
+                e => e,
+            })?;
+        password.store(secrets.as_ref(), &email)?;
+        let login = Login::AppPassword {
+            secrets,
+            email: email.clone(),
+        };
+        let svc = Self::for_gmail(data_dir, &email, login)?;
+        svc.lock().kv_set(SIGN_IN_KEY, APP_PASSWORD)?;
+        Ok(svc)
+    }
+
+    fn for_gmail(data_dir: &Path, email: &str, login: Login) -> Result<Self> {
+        let login = Arc::new(login);
         let email = email.to_owned();
-        let smtp = Arc::new(GmailSmtp::new(tm.clone(), email.clone()));
+        let smtp = Arc::new(GmailSmtp::new(login.clone(), email.clone()));
         Ok(Self::with_connector(data_dir, &email.clone(), move || {
-            let (tm, email) = (tm.clone(), email.clone());
-            async move { GmailSession::connect(&email, &tm).await }
+            let (login, email) = (login.clone(), email.clone());
+            async move { GmailSession::connect(&email, &login).await }
         })?
         .with_smtp(smtp))
     }
@@ -211,6 +278,11 @@ where
 
     pub fn account(&self) -> AccountId {
         self.acct
+    }
+
+    /// Whether the account signs in with an app password, not with Google.
+    pub fn uses_app_password(&self) -> Result<bool> {
+        signs_in_with_password(&self.lock())
     }
 
     /// The account's address.
@@ -988,6 +1060,72 @@ fn mime_of(path: &Path) -> &'static str {
 mod tests {
     use super::*;
     use crate::testing::FakeImap;
+
+    #[test]
+    fn a_typed_address_is_the_account_of_this_mac() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("mail.db")).unwrap();
+        let is = |s: &Store, typed: &str| account_for(s, typed);
+        assert_eq!(is(&store, " U@Example.com ").unwrap(), "u@example.com");
+        for typed in [
+            "",
+            "u",
+            "u@",
+            "ü@example.com",
+            "u@example.com\0x",
+            "a b@example.com",
+        ] {
+            let e = is(&store, typed).unwrap_err();
+            assert!(
+                matches!(e, CoreError::Auth(AuthError::NotAnAddress)),
+                "{typed:?}"
+            );
+        }
+        store.ensure_account("Anna@example.com").unwrap();
+        assert_eq!(is(&store, "anna@example.com").unwrap(), "Anna@example.com");
+        let e = is(&store, "bob@example.com").unwrap_err();
+        assert!(
+            matches!(e, CoreError::Auth(AuthError::OtherAccount(a)) if a == "Anna@example.com")
+        );
+    }
+
+    #[test]
+    fn two_spellings_of_a_gmail_address_are_one_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("mail.db")).unwrap();
+        let acct = store.ensure_account("firstlast@gmail.com").unwrap();
+        for typed in ["first.last@gmail.com", "First.Last@googlemail.com"] {
+            assert_eq!(account_for(&store, typed).unwrap(), "firstlast@gmail.com");
+        }
+        // Google knows the right spelling; the mail stays with the account.
+        take_reported(&mut store, "first.last@gmail.com").unwrap();
+        let (id, email) = store.first_account().unwrap().unwrap();
+        assert_eq!((id, email.as_str()), (acct, "first.last@gmail.com"));
+        let e = take_reported(&mut store, "other@gmail.com").unwrap_err();
+        assert!(matches!(e, CoreError::Auth(AuthError::OtherAccount(_))));
+        assert_eq!(
+            store.first_account().unwrap().unwrap().1,
+            "first.last@gmail.com"
+        );
+    }
+
+    /// With an app password no Google client file is needed.
+    #[test]
+    fn the_mailbox_opens_with_the_sign_in_last_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("mail.db")).unwrap();
+        store.ensure_account("u@example.com").unwrap();
+        let open = || MailService::<GmailSession>::open(dir.path());
+        assert!(matches!(
+            open().err().unwrap(),
+            CoreError::Auth(AuthError::InvalidGrant)
+        ));
+        store.kv_set(SIGN_IN_KEY, APP_PASSWORD).unwrap();
+        assert!(open().unwrap().uses_app_password().unwrap());
+        store.kv_set(SIGN_IN_KEY, "google").unwrap();
+        store.kv_set(CLIENT_SECRET_KEY, "/nonexistent").unwrap();
+        assert!(matches!(open().err().unwrap(), CoreError::Io(_)));
+    }
 
     /// The same image can be in the cache and attached to a draft. An
     /// attachment is in no table until the draft is saved.

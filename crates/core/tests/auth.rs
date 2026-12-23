@@ -1,5 +1,6 @@
 use rsmail_core::auth::{
-    MemoryStore, OAuthClient, SecretStore, TokenManager, pkce_challenge, pkce_pair, xoauth2_payload,
+    AppPassword, Login, MemoryStore, OAuthClient, SecretStore, TokenManager, pkce_challenge,
+    pkce_pair, xoauth2_payload,
 };
 use rsmail_core::{AuthError, CoreError};
 use std::io::{Read, Write};
@@ -202,9 +203,14 @@ async fn authorize_exchanges_code_with_pkce() {
     mount_code_exchange(&server, Some(token)).await;
     let dir = tempfile::tempdir().unwrap();
     let secrets = Arc::new(MemoryStore::default());
-    let tm = TokenManager::sign_in(client_for(&server, &dir), secrets.clone(), fake_browser)
-        .await
-        .unwrap();
+    let tm = TokenManager::sign_in(
+        client_for(&server, &dir),
+        secrets.clone(),
+        fake_browser,
+        |_| Ok(()),
+    )
+    .await
+    .unwrap();
     assert_eq!(tm.email(), "me@gmail.com");
     assert_eq!(
         secrets
@@ -230,8 +236,13 @@ async fn sign_in_needs_verified_email() {
         mount_code_exchange(&server, token).await;
         let dir = tempfile::tempdir().unwrap();
         let secrets = Arc::new(MemoryStore::default());
-        let r =
-            TokenManager::sign_in(client_for(&server, &dir), secrets.clone(), fake_browser).await;
+        let r = TokenManager::sign_in(
+            client_for(&server, &dir),
+            secrets.clone(),
+            fake_browser,
+            |_| Ok(()),
+        )
+        .await;
         assert!(matches!(r, Err(CoreError::Auth(AuthError::Network(_)))));
         assert_eq!(secrets.get("refresh_token:me@gmail.com").unwrap(), None);
     }
@@ -245,4 +256,71 @@ fn keychain_roundtrip() {
     assert_eq!(k.get("rsmail-test-key").unwrap().as_deref(), Some("v"));
     k.delete("rsmail-test-key").unwrap();
     assert_eq!(k.get("rsmail-test-key").unwrap(), None);
+}
+
+#[test]
+fn an_app_password_is_16_lowercase_letters_and_nothing_else_is_taken() {
+    let secrets = MemoryStore::default();
+    for typed in [
+        "abcd efgh ijkl mnop",
+        " abcdefghijklmnop\n",
+        "abcd\u{a0}efgh\u{a0}ijkl\u{a0}mnop",
+    ] {
+        let p = AppPassword::parse(typed).unwrap();
+        p.store(&secrets, "a@b.c").unwrap();
+        let stored = secrets.get("app_password:a@b.c").unwrap();
+        assert_eq!(stored.as_deref(), Some("abcdefghijklmnop"), "{typed:?}");
+    }
+    for typed in [
+        "",
+        "abcdefghijklmno",
+        "abcdefghijklmnopq",
+        "Correct-Horse-16",
+        "Summer2024Berlin",
+        "summer2024berlin",
+        "şifreşifreşifre!",
+    ] {
+        let e = AppPassword::parse(typed).err().unwrap();
+        assert!(matches!(e, CoreError::Auth(AuthError::NotAnAppPassword)));
+        assert!(typed.is_empty() || !e.to_string().contains(typed));
+    }
+}
+
+#[tokio::test]
+async fn an_app_password_login_reads_the_store_each_time() {
+    let secrets = Arc::new(MemoryStore::default());
+    let login = Login::AppPassword {
+        secrets: secrets.clone(),
+        email: "a@b.c".into(),
+    };
+    let e = login.credential().await.err().unwrap();
+    assert!(matches!(e, CoreError::Auth(AuthError::InvalidGrant)));
+
+    let p = AppPassword::parse("abcdefghijklmnop").unwrap();
+    p.store(secrets.as_ref(), "a@b.c").unwrap();
+    let c = login.credential().await.unwrap();
+    assert_eq!(c.mechanism(), "PLAIN");
+    assert_eq!(c.payload("a@b.c"), "\0a@b.c\0abcdefghijklmnop");
+}
+
+#[tokio::test]
+async fn a_refused_account_leaves_no_token() {
+    let server = MockServer::start().await;
+    let token = id_token(serde_json::json!({"email": "bob@gmail.com", "email_verified": true}));
+    mount_code_exchange(&server, Some(token)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemoryStore::default());
+    let refuse = |_: &str| Err(AuthError::OtherAccount("anna@gmail.com".into()).into());
+    let r = TokenManager::sign_in(
+        client_for(&server, &dir),
+        secrets.clone(),
+        fake_browser,
+        refuse,
+    )
+    .await;
+    assert!(matches!(
+        r,
+        Err(CoreError::Auth(AuthError::OtherAccount(_)))
+    ));
+    assert_eq!(secrets.get("refresh_token:bob@gmail.com").unwrap(), None);
 }

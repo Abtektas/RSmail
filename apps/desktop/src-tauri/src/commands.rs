@@ -11,6 +11,7 @@ use crate::state::{AppState, Service};
 use rsmail_core::mime::{Disposition, PartInfo};
 use rsmail_core::service::{MailService, UndoToken, default_data_dir};
 use rsmail_core::store::OutboxId;
+use rsmail_core::{AuthError, CoreError};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, State};
@@ -38,16 +39,59 @@ pub fn account(state: State<'_, AppState>) -> Option<String> {
     state.service().map(|s| s.email().to_owned())
 }
 
-/// Browser sign-in; "missing-client-secret" when there is no client file.
+/// Browser sign-in; "missing-client-secret" when there is no client file, or
+/// a code of [`sign_in_error`].
 #[tauri::command]
 pub async fn sign_in(app: AppHandle, state: State<'_, AppState>) -> CmdResult<String> {
     let secret = client_secret().ok_or_else(|| "missing-client-secret".to_owned())?;
     let svc = MailService::login(&default_data_dir().map_err(err)?, &secret)
         .await
-        .map_err(err)?;
+        .map_err(sign_in_error)?;
     let email = svc.email().to_owned();
     state.start(&app, svc);
     Ok(email)
+}
+
+/// Which ways to sign in the window can offer.
+#[tauri::command]
+pub fn sign_in_ways(state: State<'_, AppState>) -> dto::SignInWays {
+    dto::SignInWays {
+        google: client_secret().is_some(),
+        app_password: state
+            .service()
+            .is_some_and(|s| s.uses_app_password().unwrap_or(false)),
+    }
+}
+
+/// Sign-in with an app password; may fail with a code of [`sign_in_error`].
+#[tauri::command]
+pub async fn sign_in_app_password(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    email: String,
+    password: String,
+) -> CmdResult<String> {
+    let dir = default_data_dir().map_err(err)?;
+    let svc = MailService::login_app_password(&dir, &email, &password)
+        .await
+        .map_err(|e| match e {
+            CoreError::Auth(AuthError::Network(_)) => "offline".into(),
+            e => sign_in_error(e),
+        })?;
+    let email = svc.email().to_owned();
+    state.start(&app, svc);
+    Ok(email)
+}
+
+/// Failures the window explains in its own words come back as a code.
+fn sign_in_error(e: CoreError) -> String {
+    match e {
+        CoreError::Auth(AuthError::NotAnAddress) => "not-an-address".into(),
+        CoreError::Auth(AuthError::NotAnAppPassword) => "not-an-app-password".into(),
+        CoreError::Auth(AuthError::PasswordRejected) => "password-rejected".into(),
+        CoreError::Auth(AuthError::OtherAccount(email)) => format!("other-account:{email}"),
+        e => err(e),
+    }
 }
 
 #[tauri::command]

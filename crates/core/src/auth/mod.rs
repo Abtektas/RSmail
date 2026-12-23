@@ -1,9 +1,11 @@
-//! Google OAuth for an installed app, refresh-token storage and the
-//! XOAUTH2 SASL payload used by IMAP and SMTP.
+//! Signing in: Google OAuth for an installed app or an app password, where
+//! the secrets are stored, and the SASL payloads used by IMAP and SMTP.
 
+mod login;
 mod oauth;
 mod secrets;
 
+pub use login::{AppPassword, Credential, Login};
 pub use oauth::{AccessToken, OAuthClient, SCOPE, Tokens, pkce_challenge, pkce_pair};
 pub use secrets::{KeychainStore, MemoryStore, SecretStore};
 
@@ -50,13 +52,15 @@ impl TokenManager {
 
     /// Runs the browser sign-in and stores the refresh token under the
     /// account Google reports, so a token is never filed under the wrong
-    /// address.
+    /// address. Nothing is stored for an address that `accept` refuses.
     pub async fn sign_in(
         client: OAuthClient,
         secrets: Arc<dyn SecretStore>,
         open_browser: impl Fn(&Url),
+        accept: impl FnOnce(&str) -> Result<()>,
     ) -> Result<Self> {
         let tokens = client.authorize(open_browser).await?;
+        accept(&tokens.email)?;
         let tm = TokenManager::new(client, secrets, tokens.email);
         tm.secrets.set(&tm.secret_key(), &tokens.refresh_token)?;
         *tm.cached.lock().await = Some(tokens.access);

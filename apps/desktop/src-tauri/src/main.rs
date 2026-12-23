@@ -116,6 +116,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::account,
             commands::sign_in,
+            commands::sign_in_ways,
+            commands::sign_in_app_password,
             commands::health,
             commands::unread_counts,
             commands::list_threads,

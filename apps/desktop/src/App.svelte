@@ -7,6 +7,7 @@
   import Banner from './lib/Banner.svelte';
   import Sidebar from './lib/Sidebar.svelte';
   import SignIn from './lib/SignIn.svelte';
+  import SignInForm from './lib/SignInForm.svelte';
   import ThreadList from './lib/ThreadList.svelte';
   import ThreadView from './lib/ThreadView.svelte';
   import SearchView from './lib/SearchView.svelte';
@@ -149,14 +150,20 @@
     };
   });
 
-  async function signInAgain() {
-    try {
-      email = await api.signIn();
-      refresh();
-    } catch {
-      // The banner stays; the user can try again.
-    }
+  /** Signing in again happens over the window: what is open stays. */
+  let renewing = $state(false);
+
+  function modal(node: HTMLDialogElement) {
+    node.showModal();
   }
+
+  // While the dialog is open, no view behind it sees a key.
+  $effect(() => {
+    if (!renewing) return;
+    const stop = (e: KeyboardEvent) => e.stopPropagation();
+    window.addEventListener('keydown', stop, true);
+    return () => window.removeEventListener('keydown', stop, true);
+  });
 </script>
 
 {#snippet top()}
@@ -199,7 +206,7 @@
     />
     <main>
       {#if problem?.kind === 'signed_out'}
-        <Banner>{strings.signedOut}<button onclick={signInAgain}>{strings.signInAgain}</button></Banner>
+        <Banner>{strings.signedOut}<button onclick={() => (renewing = true)}>{strings.signInAgain}</button></Banner>
       {:else if problem?.kind === 'keychain'}
         <Banner>{strings.keychainFailed(problem.detail)}</Banner>
       {/if}
@@ -282,11 +289,54 @@
   </div>
 {/if}
 
+{#if renewing && email}
+  <dialog
+    class="renew"
+    aria-labelledby="renew-title"
+    use:modal
+    onclose={() => (renewing = false)}
+  >
+    <h2 id="renew-title">{strings.signInAgain}</h2>
+    <SignInForm
+      {email}
+      onsignedin={(e) => {
+        renewing = false;
+        email = e;
+        refresh();
+      }}
+    />
+    <button class="cancel" onclick={(e) => e.currentTarget.closest('dialog')?.close()}>{strings.cancel}</button>
+  </dialog>
+{/if}
+
 <Toast />
 <ComposeHost />
 <ConfirmDialog />
 
 <style>
+  .renew {
+    margin: auto;
+    padding: 18px 20px;
+    background: var(--bg);
+    color: var(--ink);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+  }
+  .renew::backdrop {
+    background: rgba(0, 0, 0, 0.35);
+  }
+  .renew h2 {
+    margin: 0 0 10px;
+    font-size: 16px;
+  }
+  .cancel {
+    width: 100%;
+    margin-top: 8px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 8px 18px;
+    background: var(--bg);
+  }
   .app {
     height: 100vh;
     display: grid;

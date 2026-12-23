@@ -58,10 +58,23 @@ pub fn addr_key(s: &str) -> String {
     inner.trim().to_lowercase()
 }
 
+/// Equal for two spellings of one mailbox: Gmail ignores dots before the
+/// `@`, and `googlemail.com` is `gmail.com`. Only for comparing: mail goes to
+/// the address as written.
+pub fn mailbox_key(s: &str) -> String {
+    let key = addr_key(s);
+    match key.rsplit_once('@') {
+        Some((name, "gmail.com" | "googlemail.com")) => {
+            format!("{}@gmail.com", name.replace('.', ""))
+        }
+        _ => key,
+    }
+}
+
 /// A reply or reply-all draft to `orig`. `me` is the account address;
 /// `tz_offset_secs` is the local UTC offset used in the quote line.
 pub fn reply(orig: &Original, me: &str, all: bool, tz_offset_secs: i32) -> Draft {
-    let me = addr_key(me);
+    let me = mailbox_key(me);
     // Empty when the mail names no clear address: the user fills in To.
     let target = orig
         .reply_to
@@ -70,10 +83,10 @@ pub fn reply(orig: &Original, me: &str, all: bool, tz_offset_secs: i32) -> Draft
         .unwrap_or_default();
     // Replying to one's own message goes to the people it was sent to, as
     // in Gmail.
-    let own = addr_key(&target) == me;
+    let own = mailbox_key(&target) == me;
     let mut seen = vec![me];
     let mut take = |list: &mut Vec<String>, a: &String| {
-        let k = addr_key(a);
+        let k = mailbox_key(a);
         if !k.is_empty() && !seen.contains(&k) {
             seen.push(k);
             list.push(a.clone());

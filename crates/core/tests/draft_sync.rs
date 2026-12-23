@@ -919,3 +919,19 @@ fn digest_sees_every_kind_of_edit() {
     };
     assert_eq!(digest(&named), base, "only the address counts");
 }
+
+/// Gmail may write the user's address with its own dots.
+#[tokio::test(start_paused = true)]
+async fn a_draft_from_another_spelling_of_my_address_is_mine() {
+    let e = env().await;
+    let read = |from: &str| {
+        let raw = format!("From: {from}\r\nTo: a@b.no\r\nSubject: x\r\n\r\nhi\r\n");
+        import(raw.as_bytes(), &e.blobs, "firstlast@gmail.com")
+            .unwrap()
+            .unwrap()
+    };
+    let (a, b) = (read("firstlast@gmail.com"), read("first.last@gmail.com"));
+    assert_eq!((&a.from, &b.from), (&None, &None));
+    assert_eq!(digest(&a), digest(&b));
+    assert!(read("alias@example.com").from.is_some());
+}

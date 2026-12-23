@@ -2,7 +2,7 @@
 
 use super::Store;
 use crate::compose::mime::parse_address;
-use crate::compose::prefill::addr_key;
+use crate::compose::prefill::{addr_key, mailbox_key};
 use crate::{AccountId, Result};
 use rusqlite::params;
 use std::collections::HashMap;
@@ -17,15 +17,14 @@ impl Store {
              JOIN message_labels ml ON ml.message_id = m.id
              JOIN labels l ON l.id = ml.label_id
              WHERE m.account_id = ?1 AND l.name = '\\Sent'
-               AND instr(lower(m.from_addr), '<' || lower(?2) || '>') > 0
              ORDER BY m.internal_date DESC, m.id DESC",
         )?;
-        let rows = stmt.query_map(params![acct, me], |r| r.get::<_, String>(0))?;
+        let rows = stmt.query_map([acct], |r| r.get::<_, String>(0))?;
         for row in rows {
             if let Some((name, email)) = parse_address(&row?)
-                && email.eq_ignore_ascii_case(me)
+                && mailbox_key(&email) == mailbox_key(me)
                 && !name.is_empty()
-                && !name.eq_ignore_ascii_case(me)
+                && mailbox_key(&name) != mailbox_key(me)
             {
                 return Ok(format!("{name} <{me}>"));
             }
@@ -67,13 +66,13 @@ impl Store {
         let rows = stmt.query_map(params![acct, start, inner], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
         })?;
-        let me = addr_key(me);
+        let me = mailbox_key(me);
         // key -> (uses, latest date, display form of the latest use)
         let mut seen: HashMap<String, (u32, i64, String)> = HashMap::new();
         for row in rows {
             let (addr, date) = row?;
             let key = addr_key(&addr);
-            if key.is_empty() || key == me {
+            if key.is_empty() || mailbox_key(&addr) == me {
                 continue;
             }
             let e = seen.entry(key).or_insert((0, i64::MIN, String::new()));

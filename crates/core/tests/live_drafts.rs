@@ -36,7 +36,7 @@ async fn connect() -> Option<(String, GmailSession)> {
     )
     .unwrap();
     let tm = TokenManager::new(client, Arc::new(KeychainStore::new().unwrap()), &email);
-    let imap = GmailSession::connect(&email, &tm).await.unwrap();
+    let imap = GmailSession::connect(&email, &tm.into()).await.unwrap();
     Some((email, imap))
 }
 
