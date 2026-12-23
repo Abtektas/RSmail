@@ -261,6 +261,82 @@ fn css_escapes_and_mail_urls_never_survive() {
     }
 }
 
+fn html_mail(html: String) -> mime::ParsedMessage {
+    mime::ParsedMessage {
+        html: Some(html),
+        ..Default::default()
+    }
+}
+
+/// What CSS in `html` could still load: everything but `url(data:…)`.
+fn css_loads(html: &str) -> Vec<String> {
+    let lower = html.to_ascii_lowercase();
+    let mut found: Vec<String> = ["@import", "image-set("]
+        .into_iter()
+        .filter(|k| lower.contains(k))
+        .map(str::to_owned)
+        .collect();
+    for (i, _) in lower.match_indices("url(") {
+        let value = lower[i + 4..].trim_ascii_start();
+        let value = value.strip_prefix(['"', '\'']).unwrap_or(value);
+        if !value.starts_with("data:") {
+            found.push(value.chars().take(30).collect());
+        }
+    }
+    found
+}
+
+#[test]
+fn css_cannot_be_put_together_from_pieces() {
+    // Removing a piece must not join its neighbours into something that
+    // loads, and a `url(data:` must not carry along what comes after it.
+    const PIECES: [&str; 8] = [
+        "u",
+        "rl(https://evil.example/a.png)",
+        "@im",
+        "port 'https://evil.example/a.css';",
+        "@import x;",
+        "url(data:",
+        "*/;b:url(?images=1)",
+        "image-set(",
+    ];
+    let mut css = Vec::new();
+    for a in PIECES {
+        for b in PIECES {
+            for c in PIECES {
+                for d in PIECES {
+                    css.push(format!("{a}{b}{c}{d}"));
+                }
+            }
+        }
+    }
+    for css in css {
+        let html = format!("<style>{css}</style><p style=\"{css}\">x</p>");
+        let r = render(&html_mail(html), 1, &BLOCK);
+        assert!(css_loads(&r.html).is_empty(), "{css}: {}", r.html);
+    }
+}
+
+#[test]
+fn a_data_url_does_not_hide_the_next_url() {
+    for css in [
+        "/*url(data:*/background:url(https://evil.example/a.png)",
+        "content:'url(data:';background:url(?images=1)",
+        "background:url(\u{a0}data:?images=1)",
+        "background:url(''data:?images=1)",
+    ] {
+        let r = render(
+            &html_mail(format!("<style>p{{{css}}}</style><p style=\"{css}\">x</p>")),
+            1,
+            &BLOCK,
+        );
+        assert!(css_loads(&r.html).is_empty(), "{css}: {}", r.html);
+    }
+    let kept = "background:url(\"data:image/gif;base64,R0lGOD\") no-repeat";
+    let r = render(&html_mail(format!("<style>p{{{kept}}}</style>")), 1, &BLOCK);
+    assert!(r.html.contains(kept), "{}", r.html);
+}
+
 #[test]
 fn mail_cannot_request_its_own_address() {
     // Relative values resolve to `mail://localhost/msg/<id>.html?images=1`,
