@@ -2,7 +2,9 @@ mod common;
 
 use common::{fixture, meta};
 use rsmail_core::CoreError;
-use rsmail_core::store::{Action, Category, Flags, FolderState, OpKind, Prior, Scope, Store, View};
+use rsmail_core::store::{
+    Action, Category, Flags, FolderState, OpKind, Prior, Scope, Store, Unfinished, View,
+};
 
 fn prior(msgid: u64, folder: i64) -> Prior {
     Prior {
@@ -144,6 +146,43 @@ fn pending_msgids_covers_queued_and_running_not_failed() {
     assert_eq!(f.store.op_counts(f.acct).unwrap(), (2, 1));
     assert_eq!(f.store.op_state(queued).unwrap().as_deref(), Some("queued"));
     assert_eq!(f.store.op_state(failed).unwrap().as_deref(), Some("failed"));
+}
+
+#[test]
+fn unfinished_lists_failed_actions_first_then_the_newest() {
+    let mut f = fixture();
+    let mut add = |kind| f.store.enqueue_op_for_test(f.acct, kind, 1, &[]).unwrap();
+    let failed = add(OpKind::Archive);
+    let retried = add(OpKind::SetSeen(true));
+    let done = add(OpKind::Spam);
+    let running = add(OpKind::Trash);
+    let conn = rusqlite::Connection::open(f.dir.path().join("mail.db")).unwrap();
+    for (id, at) in [(failed, 1000), (retried, 2000), (running, 3000)] {
+        conn.execute("UPDATE ops SET created_at = ?2 WHERE id = ?1", [id, at])
+            .unwrap();
+    }
+    f.store.retry_op(failed, "timeout", 0).unwrap();
+    f.store.fail_op_row(failed, "NO <b>refused</b>").unwrap();
+    f.store.retry_op(retried, "timeout", 0).unwrap();
+    f.store.finish_op(done).unwrap();
+    f.store.start_op(running).unwrap();
+    let row = |kind: &str, failed, created_at, attempts, error: Option<&str>| Unfinished {
+        kind: kind.into(),
+        failed,
+        created_at,
+        attempts,
+        error: error.map(Into::into),
+    };
+    assert_eq!(
+        f.store.unfinished(f.acct).unwrap(),
+        [
+            row("archive", true, 1000, 2, Some("NO <b>refused</b>")),
+            row("trash", false, 3000, 0, None),
+            row("seen", false, 2000, 1, Some("timeout")),
+        ]
+    );
+    let other = f.store.ensure_account("other@example.com").unwrap();
+    assert!(f.store.unfinished(other).unwrap().is_empty());
 }
 
 #[test]

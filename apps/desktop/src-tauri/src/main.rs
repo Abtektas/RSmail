@@ -93,7 +93,9 @@ fn main() {
             tracing::info!(version = rsmail_core::VERSION, "RSmail started");
             platform::macos::prevent_app_nap();
             let handle = app.handle().clone();
-            platform::macos::on_wake(move || handle.state::<AppState>().wake());
+            platform::macos::on_wake(move || {
+                handle.state::<AppState>().wake();
+            });
             tray::hide_after_fullscreen(app.handle());
             tray::setup(app.handle())?;
             // Signed in before: open the mailbox and sync. Otherwise the
@@ -138,6 +140,10 @@ fn main() {
             commands::address_suggestions,
             commands::thread_open,
             commands::take_target,
+            commands::diagnostics,
+            commands::sync_now,
+            commands::show_log_file,
+            commands::open_notification_settings,
         ])
         .build(context)
         .expect("error while running RSmail");

@@ -21,11 +21,13 @@ const SIGNED_OUT: &str = "signed-out";
 
 const PRIMARY: View = View::Inbox(Category::Primary);
 
-/// What the window shows after a click.
+/// What the window shows after a click outside it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     Thread(u64),
     Primary,
+    /// Asked for in the tray menu, not by a notification.
+    Diagnostics,
 }
 
 /// The id of a mail notification is its `gm_thrid`; the others have a name.

@@ -6,6 +6,7 @@
 //! drained by the op runner.
 
 use super::{Flags, Store, delete_message_row, labels_of, set_labels, threads, write_tx};
+use crate::events::short_error;
 use crate::{AccountId, CoreError, FolderId, Result};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -73,6 +74,22 @@ impl OpKind {
             other => return Err(CoreError::Parse(format!("unknown op kind {other:?}"))),
         })
     }
+}
+
+/// An action or a send that has not reached Gmail, for the Diagnostics
+/// screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unfinished {
+    /// As stored: `archive`, `trash`, … or `send`.
+    pub kind: String,
+    /// Failed for good; otherwise it waits or runs.
+    pub failed: bool,
+    /// Unix seconds.
+    pub created_at: i64,
+    /// Tries that failed.
+    pub attempts: u32,
+    /// The text of the last error, cut if it is long. It can hold an address: not for a log.
+    pub error: Option<String>,
 }
 
 /// State of one message before the action: what the op acts on, and what
@@ -329,6 +346,39 @@ impl Store {
             [acct],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?)
+    }
+
+    /// Actions and sends that wait, run or have failed: failed ones first,
+    /// then the newest first. A failed send counts until its draft is sent
+    /// again or gone. Only reads.
+    pub fn unfinished(&self, acct: AccountId) -> Result<Vec<Unfinished>> {
+        // Failing for good does not raise `attempts`, so it is added here.
+        let mut stmt = self.conn.prepare(
+            "SELECT kind, state = 'failed' AS failed, created_at,
+                    attempts + (state = 'failed'), last_error, id
+             FROM ops WHERE account_id = ?1
+             UNION ALL
+             SELECT 'send', state = 'failed', created_at,
+                    attempts + (state = 'failed'), last_error, id
+             FROM outbox o WHERE account_id = ?1
+               AND (state IN ('scheduled', 'sending')
+                    OR state = 'failed'
+                       AND EXISTS (SELECT 1 FROM drafts d WHERE d.id = o.draft_id)
+                       AND NOT EXISTS (SELECT 1 FROM outbox n
+                                       WHERE n.draft_id = o.draft_id AND n.id > o.id
+                                         AND n.state <> 'cancelled'))
+             ORDER BY failed DESC, created_at DESC, id DESC",
+        )?;
+        let rows = stmt.query_map([acct], |r| {
+            Ok(Unfinished {
+                kind: r.get(0)?,
+                failed: r.get(1)?,
+                created_at: r.get(2)?,
+                attempts: r.get(3)?,
+                error: r.get::<_, Option<String>>(4)?.map(|e| short_error(&e)),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Deletes failed ops created before `older_than` (Unix seconds).

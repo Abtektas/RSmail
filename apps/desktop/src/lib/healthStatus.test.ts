@@ -23,7 +23,7 @@ test('health_status_lines', () => {
 test('failed_first_sync_is_not_shown_as_a_download', () => {
   const never = { ...base, connected: false, lastSuccessAt: null };
   expect(healthStatus(never, now)).toBe(strings.initialSync);
-  expect(healthStatus({ ...never, problem: { kind: 'failed' } }, now)).toBe(strings.initialSyncFailed);
+  expect(healthStatus({ ...never, problem: { kind: 'failed', detail: 'no route' } }, now)).toBe(strings.initialSyncFailed);
   expect(healthStatus({ ...never, problem: { kind: 'keychain', detail: 'locked' } }, now)).toBe(strings.keychainStatus);
   expect(healthStatus({ ...never, problem: { kind: 'signed_out' } }, now)).toBe(strings.notSignedIn);
 });

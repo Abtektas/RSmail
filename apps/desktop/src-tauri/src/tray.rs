@@ -4,7 +4,7 @@
 //! work while the window is hidden.
 
 use crate::autostart;
-use crate::notify;
+use crate::notify::{self, Target};
 use crate::platform::macos::on_fullscreen_exit;
 use crate::settings::{self, SettingsFile};
 use crate::state::AppState;
@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Listener, Manager, Window};
+use tauri::{AppHandle, Emitter, Listener, Manager, Window};
 
 const TRAY: &str = "main";
 
@@ -199,6 +199,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         autostart::is_on(app),
         None::<&str>,
     )?;
+    let diagnostics = MenuItem::with_id(app, "diagnostics", "Diagnostics", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit RSmail", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
@@ -209,6 +210,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
             &sender,
             &login,
             &PredefinedMenuItem::separator(app)?,
+            &diagnostics,
             &quit,
         ],
     )?;
@@ -219,6 +221,12 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(move |app, event| {
             let saved = match event.id().as_ref() {
                 "open" => return show_window(app),
+                "diagnostics" => {
+                    app.state::<AppState>().set_target(Target::Diagnostics);
+                    show_window(app);
+                    let _ = app.emit("open-target", ());
+                    return;
+                }
                 "quit" => return app.exit(0),
                 "login" => return autostart::clicked(app, &login),
                 "notifications" => notifications.is_checked().map(|on| {

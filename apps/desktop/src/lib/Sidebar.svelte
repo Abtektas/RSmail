@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Counts, Health, View } from './api';
+  import type { Counts, Health, Page, View } from './api';
   import { strings } from './strings';
   import { healthStatus } from './healthStatus';
 
@@ -9,24 +9,26 @@
     counts,
     health,
     onselect,
-    drafts = false,
+    page = 'list',
     draftCount = 0,
     oncompose = () => {},
     ondrafts = () => {},
+    ondiagnostics = () => {},
   }: {
     email: string;
     view: View;
     counts: Counts | null;
     health: Health | null;
     onselect: (v: View) => void;
-    /** The Drafts list is showing (instead of `view`). */
-    drafts?: boolean;
+    /** What is showing; `view` counts only for `list`. */
+    page?: Page;
     draftCount?: number;
     oncompose?: () => void;
     ondrafts?: () => void;
+    ondiagnostics?: () => void;
   } = $props();
 
-  const inInbox = $derived(!drafts && (view === 'primary' || view === 'promotions'));
+  const inInbox = $derived(page === 'list' && (view === 'primary' || view === 'promotions'));
 
   const status = $derived(health ? healthStatus(health, Date.now() / 1000) : '');
 </script>
@@ -38,19 +40,25 @@
     {strings.views.inbox}
     {#if counts?.primary}<small class="tabular">{counts.primary}</small>{/if}
   </button>
-  <button class:cur={drafts} onclick={ondrafts}>
+  <button class:cur={page === 'drafts'} onclick={ondrafts}>
     {strings.drafts}
     {#if draftCount}<small class="tabular">{draftCount}</small>{/if}
   </button>
-  <button class:cur={!drafts && view === 'sent'} onclick={() => onselect('sent')}>{strings.views.sent}</button>
-  <button class:cur={!drafts && view === 'all'} onclick={() => onselect('all')}>{strings.views.all}</button>
+  <button class:cur={page === 'list' && view === 'sent'} onclick={() => onselect('sent')}>{strings.views.sent}</button>
+  <button class:cur={page === 'list' && view === 'all'} onclick={() => onselect('all')}>{strings.views.all}</button>
   <hr />
-  <button class:cur={!drafts && view === 'spam'} onclick={() => onselect('spam')}>
+  <button class:cur={page === 'list' && view === 'spam'} onclick={() => onselect('spam')}>
     {strings.views.spam}
     {#if counts?.spam}<small class="tabular">{counts.spam}</small>{/if}
   </button>
-  <button class:cur={!drafts && view === 'trash'} onclick={() => onselect('trash')}>{strings.views.trash}</button>
-  <div class="health" class:warn={!!health?.warning}>{status}</div>
+  <button class:cur={page === 'list' && view === 'trash'} onclick={() => onselect('trash')}>{strings.views.trash}</button>
+  <button
+    class="health"
+    class:cur={page === 'diagnostics'}
+    class:warn={!!health?.warning}
+    title={strings.diagnostics}
+    onclick={ondiagnostics}>{status || strings.diagnostics}</button
+  >
 </nav>
 
 <style>
@@ -110,8 +118,8 @@
     width: calc(100% - 12px);
   }
   .health {
-    margin-top: auto;
-    padding: 8px 12px 0;
+    margin: auto 0 0;
+    padding: 6px 12px;
     font-size: 12px;
     color: var(--mute);
   }

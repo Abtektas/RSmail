@@ -2,7 +2,7 @@ import type { Health } from './api';
 import { strings } from './strings';
 
 /** "12 min" or "10 h" since `unix`, by the wall clock. */
-function span(unix: number, nowSec: number): string | null {
+export function span(unix: number, nowSec: number): string | null {
   const s = Math.max(0, Math.round(nowSec - unix));
   if (s < 60) return null;
   if (s < 3600) return `${Math.floor(s / 60)} min`;
