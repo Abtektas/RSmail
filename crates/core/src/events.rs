@@ -32,7 +32,9 @@ pub enum SyncProblem {
 impl SyncProblem {
     pub fn of(e: &CoreError) -> Self {
         match e {
-            CoreError::Auth(AuthError::InvalidGrant | AuthError::Denied(_)) => Self::SignedOut,
+            CoreError::Auth(
+                AuthError::InvalidGrant | AuthError::Denied(_) | AuthError::PasswordRejected,
+            ) => Self::SignedOut,
             CoreError::Auth(AuthError::Keychain(reason)) => Self::Keychain(reason.clone()),
             _ => Self::Failed(short_error(&e.to_string())),
         }

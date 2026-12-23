@@ -1,6 +1,6 @@
 //! A draft read back from its raw message, as Gmail stores it.
 
-use super::prefill::{QUOTE_MARK, addr_key, clean_with, escape};
+use super::prefill::{QUOTE_MARK, addr_key, clean_with, escape, mailbox_key};
 use super::{AttachmentRef, Draft, DraftKind, html_to_text};
 use crate::blobs::BlobStore;
 use crate::gmail::format_mailbox;
@@ -19,7 +19,7 @@ pub fn import(raw: &[u8], blobs: &BlobStore, me: &str) -> Result<Option<Draft>> 
     let Some(mut draft) = headers.filter(|_| parsed.warnings.is_empty()) else {
         return Ok(None);
     };
-    draft.from = draft.from.filter(|f| addr_key(f) != addr_key(me));
+    draft.from = draft.from.filter(|f| mailbox_key(f) != mailbox_key(me));
     let mut cids = Vec::new();
     draft.html = match (&parsed.html, &parsed.text) {
         (Some(html), _) => {

@@ -4,10 +4,30 @@ export const strings = {
   signInTitle: 'Read your Gmail without the noise',
   signInButton: 'Sign in with Google',
   signingIn: 'Waiting for Google in your browser…',
-  missingClientSecret:
-    'No Google client secret found at ~/.config/mailclient/client_secret.json. See docs/setup-gcp.md to create one.',
+  signInErrors: {
+    'missing-client-secret':
+      'No Google client secret found at ~/.config/mailclient/client_secret.json. See docs/setup-gcp.md to create one.',
+    'not-an-address': 'Enter your full address, such as name@gmail.com.',
+    'not-an-app-password':
+      'This is not an app password, so it was not sent. An app password has 16 small letters; your Google password does not work here.',
+    'password-rejected': 'Gmail did not accept this address and app password. Check both, or create a new app password.',
+    offline: 'Google could not be reached. Check your internet connection.',
+  },
+  appPassword: {
+    use: 'Use an app password',
+    useGoogle: 'Use Google sign-in',
+    email: 'Gmail address',
+    emailExample: 'name@gmail.com',
+    password: 'App password',
+    help: 'Not your Google password: a 16-letter one that Google makes for one app. It needs 2-Step Verification.',
+    create: 'Create one at Google',
+    url: 'https://myaccount.google.com/apppasswords',
+    submit: 'Sign in',
+    checking: 'Checking with Gmail…',
+  },
+  otherAccount: (email: string) => `This Mac already holds the mail of ${email}. Sign in with that address.`,
   signedInAs: (email: string) => `Signed in as ${email}`,
-  signedOut: 'You were signed out of Google.',
+  signedOut: 'Google needs you to sign in again.',
   signInAgain: 'Sign in again',
   syncBusy: 'Another RSmail process is syncing this mailbox.',
   initialSync: 'Downloading your mailbox…',

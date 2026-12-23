@@ -1,6 +1,6 @@
 //! Sending mail over SMTP.
 
-use crate::auth::TokenManager;
+use crate::auth::{Credential, Login};
 use lettre::address::{Address, Envelope};
 use lettre::transport::smtp::AsyncSmtpTransport;
 use lettre::transport::smtp::authentication::{Credentials, Mechanism};
@@ -66,17 +66,16 @@ impl SmtpSender for NoSmtp {
     }
 }
 
-/// Gmail's submission server, `smtp.gmail.com:465` with implicit TLS and
-/// XOAUTH2.
+/// Gmail's submission server, `smtp.gmail.com:465` with implicit TLS.
 pub struct GmailSmtp {
-    tm: Arc<TokenManager>,
+    login: Arc<Login>,
     email: String,
 }
 
 impl GmailSmtp {
-    pub fn new(tm: Arc<TokenManager>, email: impl Into<String>) -> Self {
+    pub fn new(login: Arc<Login>, email: impl Into<String>) -> Self {
         Self {
-            tm,
+            login,
             email: email.into(),
         }
     }
@@ -110,15 +109,19 @@ impl GmailSmtp {
             .collect::<Result<Vec<_>, _>>()?;
         let envelope = Envelope::new(Some(addr(envelope_from)?), to)
             .map_err(|e| SmtpError::Permanent(e.to_string()))?;
-        let token = self
-            .tm
-            .access_token()
+        let credential = self
+            .login
+            .credential()
             .await
             .map_err(|e| SmtpError::Transient(format!("sign-in: {e}")))?;
+        let (mechanism, secret) = match credential {
+            Credential::AccessToken(t) => (Mechanism::Xoauth2, t),
+            Credential::Password(p) => (Mechanism::Plain, p),
+        };
         let transport = AsyncSmtpTransport::<Tokio1Executor>::relay(SMTP_HOST)
             .map_err(|e| SmtpError::Transient(e.to_string()))?
-            .credentials(Credentials::new(self.email.clone(), token))
-            .authentication(vec![Mechanism::Xoauth2])
+            .credentials(Credentials::new(self.email.clone(), secret))
+            .authentication(vec![mechanism])
             .timeout(Some(SMTP_TIMEOUT))
             .build();
         transport

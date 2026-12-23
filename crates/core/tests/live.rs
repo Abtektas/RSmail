@@ -7,7 +7,7 @@
 //! with the subject `RSmail F2 live test` and no other message; each leaves
 //! it back in the Inbox, and prints what it observed.
 
-use rsmail_core::auth::{KeychainStore, OAuthClient, TokenManager};
+use rsmail_core::auth::{KeychainStore, Login, OAuthClient, TokenManager};
 use rsmail_core::gmail::{GmailSession, ImapOps, SpecialUse};
 use rsmail_core::store::{Flags, Store, View};
 use std::sync::Arc;
@@ -20,7 +20,7 @@ fn live_env() -> Option<String> {
     Some(std::env::var("MAILCLIENT_EMAIL").expect("set MAILCLIENT_EMAIL"))
 }
 
-async fn tokens(email: &str) -> TokenManager {
+async fn tokens(email: &str) -> Login {
     let home = std::env::var("HOME").unwrap();
     let client = || {
         OAuthClient::from_file(
@@ -31,18 +31,23 @@ async fn tokens(email: &str) -> TokenManager {
     let secrets = Arc::new(KeychainStore::new().unwrap());
     let tm = TokenManager::new(client(), secrets.clone(), email);
     if tm.access_token().await.is_ok() {
-        return tm;
+        return tm.into();
     }
-    let tm = TokenManager::sign_in(client(), secrets, |url| {
-        std::process::Command::new("open")
-            .arg(url.as_str())
-            .status()
-            .unwrap();
-    })
+    let tm = TokenManager::sign_in(
+        client(),
+        secrets,
+        |url| {
+            std::process::Command::new("open")
+                .arg(url.as_str())
+                .status()
+                .unwrap();
+        },
+        |_| Ok(()),
+    )
     .await
     .unwrap();
     assert_eq!(tm.email(), email, "signed in as another account");
-    tm
+    tm.into()
 }
 
 #[tokio::test]

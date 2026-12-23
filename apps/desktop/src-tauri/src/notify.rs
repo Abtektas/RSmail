@@ -8,6 +8,7 @@ use crate::platform::notifications::{self, Note};
 use crate::settings::SettingsFile;
 use crate::state::{AppState, Service};
 use crate::tray;
+use rsmail_core::compose::prefill::mailbox_key;
 use rsmail_core::events::SyncProblem;
 use rsmail_core::store::{Category, InboxMessage, Sender, View};
 use std::sync::mpsc;
@@ -50,7 +51,7 @@ fn sender_text(from: &Sender) -> String {
 fn mail_notes(new: &[InboxMessage], me: &str, open: Option<u64>, show: bool) -> Vec<Note> {
     let own = |m: &InboxMessage| {
         let from = m.from.address.as_deref();
-        from.is_some_and(|a| a.eq_ignore_ascii_case(me))
+        from.is_some_and(|a| mailbox_key(a) == mailbox_key(me))
     };
     let wanted: Vec<_> = new
         .iter()

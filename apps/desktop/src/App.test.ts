@@ -34,6 +34,14 @@ let send: Record<string, (p: unknown) => void>;
 
 beforeEach(() => {
   send = {};
+  // jsdom has no showModal.
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+    this.dispatchEvent(new Event('close'));
+  };
   // jsdom has no scrollTo on elements.
   Element.prototype.scrollTo = () => {};
   onEvent.mockImplementation((name: string, cb: (p: unknown) => void) => {
@@ -57,9 +65,46 @@ test('signed_out_before_the_window_listened_shows_the_banner', async () => {
   expect(screen.getByText(strings.signedOut)).toBeTruthy();
   expect(screen.queryByText(strings.initialSync)).toBeNull();
 
-  state.mockResolvedValue(health(null));
   await fireEvent.click(screen.getByText(strings.signInAgain));
   await flush();
+  await fireEvent.click(screen.getByText(strings.cancel));
+  await flush();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  await fireEvent.click(screen.getByText(strings.signInAgain));
+  await flush();
+  state.mockResolvedValue(health(null));
+  await fireEvent.click(screen.getByText(strings.signInButton));
+  await flush();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.queryByText(strings.signedOut)).toBeNull();
+});
+
+test('a_refused_app_password_is_asked_for_again_over_the_window', async () => {
+  const state = vi.spyOn(api, 'health').mockResolvedValue(health({ kind: 'signed_out' }));
+  vi.spyOn(api, 'signInWays').mockResolvedValue({ google: true, appPassword: true });
+  const google = vi.spyOn(api, 'signIn').mockResolvedValue('u@example.com');
+  const signIn = vi.spyOn(api, 'signInAppPassword').mockResolvedValue('u@example.com');
+  render(App);
+  await flush();
+  await fireEvent.click(screen.getByText(strings.signInAgain));
+  await flush();
+  expect(google).not.toHaveBeenCalled();
+  expect(screen.queryByLabelText(strings.appPassword.email)).toBeNull();
+  const field = screen.getByLabelText(strings.appPassword.password);
+  const behind = vi.fn();
+  window.addEventListener('keydown', behind);
+  await fireEvent.keyDown(field, { key: 'e' });
+  // The focus can be on nothing, for example after a click beside the fields.
+  await fireEvent.keyDown(document.body, { key: 'j' });
+  window.removeEventListener('keydown', behind);
+  expect(behind).not.toHaveBeenCalled();
+
+  state.mockResolvedValue(health(null));
+  await fireEvent.input(field, { target: { value: 'abcdefghijklmnop' } });
+  await fireEvent.click(screen.getByText(strings.appPassword.submit));
+  await flush();
+  expect(signIn).toHaveBeenCalledWith('u@example.com', 'abcdefghijklmnop');
+  expect(screen.queryByRole('dialog')).toBeNull();
   expect(screen.queryByText(strings.signedOut)).toBeNull();
 });
 

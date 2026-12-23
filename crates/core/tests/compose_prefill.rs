@@ -159,3 +159,16 @@ fn reply_to_note_to_self_goes_to_me() {
         ["Burak <burak@x.com>"]
     );
 }
+
+#[test]
+fn another_spelling_of_my_gmail_address_is_still_me() {
+    let mut o = orig();
+    o.to = vec!["Me <first.last@gmail.com>".into(), "can@x.com".into()];
+    o.cc = vec!["firstlast@googlemail.com".into(), "f.irst@x.com".into()];
+    let d = reply(&o, "firstlast@gmail.com", true, 0);
+    assert_eq!(d.to, ["Ali Veli <ali@x.com>", "can@x.com"]);
+    // Only Gmail ignores dots.
+    assert_eq!(d.cc, ["f.irst@x.com"]);
+    o.sender = Some("Me <first.last@gmail.com>".into());
+    assert_eq!(reply(&o, "firstlast@gmail.com", false, 0).to, ["can@x.com"]);
+}

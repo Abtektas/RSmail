@@ -192,6 +192,15 @@ impl Store {
             })?)
     }
 
+    /// Corrects the spelling of an account's address.
+    pub fn rename_account(&mut self, acct: AccountId, email: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE accounts SET email = ?2 WHERE id = ?1",
+            params![acct, email],
+        )?;
+        Ok(())
+    }
+
     /// The folder with the given special-use attribute (`\All`, `\Junk`,
     /// `\Trash`). Folders are keyed by special use, never by their
     /// (localised) name, so the attribute is also stored as the path.

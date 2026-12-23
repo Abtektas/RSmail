@@ -35,8 +35,10 @@ async fn main() -> ExitCode {
             eprintln!("{USAGE}");
             ExitCode::from(2)
         }
-        Err(Failure::Core(CoreError::Auth(AuthError::InvalidGrant))) => {
-            eprintln!("Not signed in (or the sign-in expired). Run: mailctl login --client <json>");
+        Err(Failure::Core(CoreError::Auth(
+            AuthError::InvalidGrant | AuthError::PasswordRejected,
+        ))) => {
+            eprintln!("Not signed in (or the sign-in expired). {SIGN_IN}");
             ExitCode::FAILURE
         }
         Err(Failure::Core(CoreError::SyncBusy)) => {
@@ -49,6 +51,8 @@ async fn main() -> ExitCode {
         }
     }
 }
+
+const SIGN_IN: &str = "Sign in in the RSmail app, or run: mailctl login --client <json>";
 
 enum Failure {
     Usage,
@@ -245,7 +249,7 @@ async fn sync(svc: &MailService<rsmail_core::gmail::GmailSession>, once: bool) -
                         println!("warning: {w}");
                     }
                 }
-                Ok(CoreEvent::AuthRequired) => println!("Sign-in expired. Run: mailctl login ..."),
+                Ok(CoreEvent::AuthRequired) => println!("Sign-in expired. {SIGN_IN}"),
                 Ok(CoreEvent::OpFailed { kind, subject, .. }) => {
                     println!("Action failed ({kind}): {}", term_line(&subject))
                 }

@@ -1,4 +1,4 @@
-//! Where the refresh token is kept.
+//! Where the refresh token or the app password is kept.
 
 use crate::{AuthError, Result};
 use apple_native_keyring_store::keychain::Store;

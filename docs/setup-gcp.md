@@ -1,5 +1,7 @@
 # Google Cloud OAuth setup
 
+You need this only for "Sign in with Google" and for `mailctl login`. With an app password it is not needed; see [Signing in](../README.md#signing-in).
+
 The project ID differs for every installation. Use your own project.
 
 1. Create a project named "mailclient" at https://console.cloud.google.com/projectcreate.

@@ -26,8 +26,10 @@ Report security vulnerabilities privately, as described in
 
 ## Set up a Google OAuth client
 
-Building and the default tests need no Google account. Signing in does, and
-RSmail ships no shared client, so create your own by following
+Building and the default tests need no Google account. The app can sign in with
+an app password (see [Signing in](README.md#signing-in)). `mailctl login` and
+"Sign in with Google" need an OAuth client; RSmail ships none, so create your
+own by following
 [docs/setup-gcp.md](docs/setup-gcp.md). The desktop app reads it from
 `~/.config/mailclient/client_secret.json`. Keep that file out of the repository.
 

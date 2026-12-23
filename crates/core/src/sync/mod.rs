@@ -11,7 +11,7 @@ use crate::{AuthError, CoreError, Result};
 
 /// Runs `op`; if it fails in a way a new connection can fix (dropped
 /// connection, expired access token), calls `reconnect` once and runs `op`
-/// again. A revoked sign-in (`InvalidGrant`) is not retried.
+/// again. A revoked sign-in (`InvalidGrant`, `PasswordRejected`) is not retried.
 pub async fn with_reconnect<I, T>(
     imap: &mut I,
     mut reconnect: impl AsyncFnMut(&mut I) -> Result<()>,

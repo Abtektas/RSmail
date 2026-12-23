@@ -31,6 +31,12 @@ export type View = 'primary' | 'promotions' | 'sent' | 'all' | 'spam' | 'trash';
 /** What the main area shows: the threads of a view, or a page of its own. */
 export type Page = 'list' | 'drafts' | 'diagnostics' | 'settings';
 
+/** `google`: a Google client file is there. `appPassword`: the open account uses one. */
+export interface SignInWays {
+  google: boolean;
+  appPassword: boolean;
+}
+
 /** How the window looks; kept in `settings.json`. */
 export interface Appearance {
   theme: 'system' | 'light' | 'dark';
@@ -229,6 +235,9 @@ const tzOffset = () => -new Date().getTimezoneOffset() * 60;
 export const api = {
   account: () => invoke<string | null>('account'),
   signIn: () => invoke<string>('sign_in'),
+  signInWays: () => invoke<SignInWays>('sign_in_ways'),
+  signInAppPassword: (email: string, password: string) =>
+    invoke<string>('sign_in_app_password', { email, password }),
   health: () => invoke<Health>('health'),
   unreadCounts: () => invoke<Counts>('unread_counts'),
   listThreads: (view: View, cursor: Cursor | null, limit: number) =>

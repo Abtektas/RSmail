@@ -10,8 +10,8 @@ so reading, searching and moving between messages never waits on the network.
 
 ## Features
 
-- Sign in with Google (OAuth); background sync over IMAP with IDLE, plus a
-  sync health indicator.
+- Sign in with an app password or with Google (OAuth); background sync over
+  IMAP with IDLE, plus a sync health indicator.
 - Inbox (Primary and Promotions), Sent, All Mail, Spam and Trash views.
 - Thread view with sanitised HTML or plain text; remote images blocked until
   allowed, per message or per sender.
@@ -32,11 +32,34 @@ so reading, searching and moving between messages never waits on the network.
 - SQLite (WAL) with FTS5 full-text search, including Turkish-aware
   normalisation.
 - Raw messages stored zstd-compressed in a content-addressed blob store.
-- OAuth 2.0 installed-app flow with PKCE; the refresh token lives in the
-  macOS Keychain, never on disk in plain text.
+- App password, or OAuth 2.0 installed-app flow with PKCE; the password or the
+  refresh token lives in the macOS Keychain, never on disk in plain text.
 
 Details: [design document](docs/2026-12-10-gmail-client-design.md),
 [roadmap](docs/roadmap.md), [spike results](docs/spike-results.md).
+
+## Signing in
+
+**With an app password.** This is the short way and needs no Google Cloud
+project.
+
+1. Turn on 2-Step Verification for your Google account, if it is off.
+2. Create an app password at <https://myaccount.google.com/apppasswords>.
+3. Enter your Gmail address and the 16 letters in RSmail.
+
+Google does not offer app passwords for every account; a work or school
+account may not have them. An app password opens the whole mailbox, so treat it
+like a password. RSmail checks it with Gmail and then keeps it in the macOS
+Keychain. You can revoke it on the same page at any time; changing your Google
+password revokes it too. RSmail then asks for a new one. Your normal Google
+password does not work; RSmail does not even send what is not 16 lowercase
+letters.
+
+**With Google.** This needs your own Google Cloud OAuth client; see
+[docs/setup-gcp.md](docs/setup-gcp.md). The button appears when
+`~/.config/mailclient/client_secret.json` exists.
+
+RSmail holds the mail of one account at a time.
 
 ## Building
 
@@ -88,7 +111,8 @@ cargo run -p mailctl -- search istanbul
 cargo run -p mailctl -- health
 ```
 
-The refresh token is kept in the macOS Keychain (service `mailclient`).
+The refresh token or app password is kept in the macOS Keychain (service
+`mailclient`). `mailctl` also uses the sign-in made in the app.
 Mail data lives in `~/Library/Application Support/mailclient/`. Neither is
 ever part of this repository.
 
