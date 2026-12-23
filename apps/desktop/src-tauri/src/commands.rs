@@ -6,6 +6,7 @@ use crate::logging;
 use crate::notify::Target;
 use crate::platform::macos::{sanitize_filename, set_quarantine};
 use crate::platform::notifications;
+use crate::settings::{Appearance, SettingsFile};
 use crate::state::{AppState, Service};
 use rsmail_core::mime::{Disposition, PartInfo};
 use rsmail_core::service::{MailService, UndoToken, default_data_dir};
@@ -571,6 +572,22 @@ pub fn diagnostics(state: State<'_, AppState>) -> CmdResult<dto::Diagnostics> {
         notifications: notifications::permission().into(),
         version: rsmail_core::VERSION,
     })
+}
+
+#[tauri::command]
+pub fn appearance(settings: State<'_, SettingsFile>) -> Appearance {
+    settings.get().appearance
+}
+
+/// Applies the choice at once, also when it cannot be saved.
+#[tauri::command]
+pub fn set_appearance(
+    app: AppHandle,
+    settings: State<'_, SettingsFile>,
+    appearance: Appearance,
+) -> CmdResult<()> {
+    appearance.apply(&app);
+    settings.update(|s| s.appearance = appearance).map_err(err)
 }
 
 #[tauri::command]

@@ -151,7 +151,7 @@ test('diagnostics_opens_from_the_tray_and_from_the_sync_line', async () => {
   await flush();
   expect(shown()).toBeNull();
 
-  await fireEvent.click(screen.getByTitle(strings.diagnostics));
+  await fireEvent.click(screen.getByTitle(new RegExp(`^${strings.diagnostics}`)));
   await flush();
   expect(shown()).toBeTruthy();
 });

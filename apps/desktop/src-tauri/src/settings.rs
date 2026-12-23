@@ -1,9 +1,11 @@
-//! `settings.json` in the data directory: the switches of the tray menu.
+//! `settings.json` in the data directory: the switches of the tray menu and
+//! how the window looks.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use tauri::Manager;
 
 pub const FILE: &str = "settings.json";
 
@@ -12,6 +14,71 @@ pub const FILE: &str = "settings.json";
 pub struct Settings {
     pub notifications: bool,
     pub show_sender_and_subject: bool,
+    #[serde(deserialize_with = "known_appearance")]
+    pub appearance: Appearance,
+}
+
+/// A value from a newer version resets the look, not the switches beside it.
+fn known_appearance<'de, D: Deserializer<'de>>(d: D) -> Result<Appearance, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Appearance {
+    pub theme: Theme,
+    pub density: Density,
+    pub text_size: TextSize,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Theme {
+    /// Follows macOS.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Density {
+    #[default]
+    Comfortable,
+    Compact,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum TextSize {
+    Small,
+    #[default]
+    Normal,
+    Large,
+}
+
+impl Appearance {
+    /// Shows the theme and the text size. The theme is the app's own, not a
+    /// style of the page: the mail frames then follow it too.
+    pub fn apply(self, app: &tauri::AppHandle) {
+        app.set_theme(match self.theme {
+            Theme::System => None,
+            Theme::Light => Some(tauri::Theme::Light),
+            Theme::Dark => Some(tauri::Theme::Dark),
+        });
+        let zoom = match self.text_size {
+            TextSize::Small => 0.9,
+            TextSize::Normal => 1.0,
+            TextSize::Large => 1.15,
+        };
+        if let Some(window) = app.get_webview_window("main")
+            && let Err(e) = window.set_zoom(zoom)
+        {
+            tracing::warn!(error = %e, "text size not applied");
+        }
+    }
 }
 
 impl Default for Settings {
@@ -19,6 +86,7 @@ impl Default for Settings {
         Settings {
             notifications: true,
             show_sender_and_subject: true,
+            appearance: Appearance::default(),
         }
     }
 }
@@ -107,5 +175,43 @@ mod tests {
         let s = SettingsFile::open(Some(path.clone())).get();
         assert!(s.notifications && !s.show_sender_and_subject);
         assert!(!path.with_extension("json.tmp").exists());
+    }
+
+    #[test]
+    fn a_file_from_before_the_appearance_keeps_its_switches() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        std::fs::write(&path, r#"{"notifications":false}"#).unwrap();
+        let s = load(&path);
+        assert!(!s.notifications);
+        assert_eq!(s.appearance, Appearance::default());
+    }
+
+    #[test]
+    fn an_unknown_look_keeps_the_switches() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        std::fs::write(
+            &path,
+            r#"{"notifications":false,"appearance":{"theme":"sepia"}}"#,
+        )
+        .unwrap();
+        let s = load(&path);
+        assert!(!s.notifications);
+        assert_eq!(s.appearance, Appearance::default());
+    }
+
+    /// `api.ts` uses the same words.
+    #[test]
+    fn appearance_has_the_names_the_window_uses() {
+        let a = Appearance {
+            theme: Theme::Dark,
+            density: Density::Compact,
+            text_size: TextSize::Large,
+        };
+        assert_eq!(
+            serde_json::to_value(a).unwrap(),
+            serde_json::json!({"theme": "dark", "density": "compact", "textSize": "large"})
+        );
     }
 }

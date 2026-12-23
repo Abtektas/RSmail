@@ -29,6 +29,9 @@ const flush = async () => {
   }
 };
 
+// jsdom has none.
+Element.prototype.scrollIntoView ??= () => {};
+
 test('body_error_shows_retry', async () => {
   getThread.mockResolvedValue({
     thrid: '7',
@@ -191,7 +194,7 @@ test('draft_in_a_thread_can_be_edited_and_is_not_replied_to', async () => {
   expect(draftOfMessage).toHaveBeenCalledWith('21');
   expect(get(composer)?.draft.id).toBe('5');
   composer.set(null);
-  await fireEvent.click(screen.getByRole('button', { name: strings.reply }));
+  await fireEvent.click(screen.getByRole('button', { name: /^Reply to / }));
   await flush();
   expect(newReply).toHaveBeenCalledWith('20', false);
 });

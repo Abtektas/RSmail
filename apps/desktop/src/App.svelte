@@ -1,6 +1,7 @@
 <script lang="ts">
   import { typingIn } from './lib/keys';
   import { onMount } from 'svelte';
+  import { loadAppearance } from './lib/appearance';
   import { api, onEvent, type Counts, scopeOf, type Health, type Page, type View } from './lib/api';
   import { strings } from './lib/strings';
   import Banner from './lib/Banner.svelte';
@@ -9,7 +10,8 @@
   import ThreadList from './lib/ThreadList.svelte';
   import ThreadView from './lib/ThreadView.svelte';
   import SearchView from './lib/SearchView.svelte';
-  import TitleBar from './lib/TitleBar.svelte';
+  import SearchField from './lib/SearchField.svelte';
+  import Settings from './lib/Settings.svelte';
   import Toast from './lib/Toast.svelte';
   import ConfirmDialog from './lib/ConfirmDialog.svelte';
   import ComposeHost from './lib/ComposeHost.svelte';
@@ -31,7 +33,10 @@
   let open = $state<{ thrid: string } | null>(null);
   /** The submitted search; `null` shows the list. */
   let search = $state<string | null>(null);
-  /** Drafts and Diagnostics replace the thread list. */
+  let width = $state(window.innerWidth);
+  /** Room for a mail beside the list; otherwise it covers the list. */
+  const split = $derived(width >= 860);
+  /** Drafts replace the thread list; Diagnostics and Settings use the reading pane. */
   let page = $state<Page>('list');
   let draftCount = $state(0);
 
@@ -47,10 +52,39 @@
 
   function show(p: Page) {
     page = p;
+    peek = false;
     clearSearch();
   }
 
+  /** Diagnostics or Settings show where a mail would. */
+  const side = $derived(page === 'diagnostics' || page === 'settings');
+  /** Narrow window: the search field was asked for while a mail lies over it. The mail stays, out of sight. */
+  let peek = $state(false);
+  const covered = $derived(!split && (open !== null || side) && !peek);
+  let replying = $state(false);
+  /** The arrow keys must not take the user away from a page or a reply they are at. */
+  const listKeys = $derived(peek || (!side && !replying));
+
+  $effect(() => {
+    open;
+    page;
+    split;
+    peek = false;
+  });
+
+  function openThread(t: { thrid: string }) {
+    if (side) page = 'list';
+    peek = false;
+    if (t.thrid !== open?.thrid) open = t;
+    // It may have been marked unread since.
+    else api.markRead(t.thrid).catch(() => {});
+  }
+
   function onkeydown(e: KeyboardEvent) {
+    if (e.metaKey && e.key === ',') {
+      e.preventDefault();
+      return show('settings');
+    }
     if (e.key !== 'Escape' || e.defaultPrevented || open || search === null) return;
     if (typingIn(e.target)) return;
     clearSearch();
@@ -79,6 +113,7 @@
   });
 
   onMount(() => {
+    void loadAppearance();
     const offs = [
       onEvent<{ busy: boolean }>('sync-busy', (p) => (syncBusy = p.busy)),
       onEvent<Health>('sync-status', (h) => (health = h)),
@@ -124,7 +159,17 @@
   }
 </script>
 
-<svelte:window {onkeydown} />
+{#snippet top()}
+  <div class="top" data-tauri-drag-region>
+    {#if !split}
+      <button onclick={() => (page = 'list')} title={strings.back} aria-label={strings.back}>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6" /></svg>
+      </button>
+    {/if}
+  </div>
+{/snippet}
+
+<svelte:window {onkeydown} bind:innerWidth={width} />
 
 {#if email === null}
   <SignIn
@@ -137,17 +182,7 @@
   />
 {:else if email}
   <div class="app">
-    <TitleBar
-      bind:value={query}
-      onsubmit={(q) => {
-        page = 'list';
-        search = q;
-        open = null;
-      }}
-      onescape={() => search !== null && clearSearch()}
-    />
     <Sidebar
-      {email}
       {view}
       {counts}
       {health}
@@ -156,12 +191,13 @@
       oncompose={() => openComposer(emptyDraft())}
       ondrafts={() => show('drafts')}
       ondiagnostics={() => show('diagnostics')}
+      onsettings={() => show('settings')}
       onselect={(v) => {
         view = v;
         show('list');
       }}
     />
-    <section>
+    <main>
       {#if problem?.kind === 'signed_out'}
         <Banner>{strings.signedOut}<button onclick={signInAgain}>{strings.signInAgain}</button></Banner>
       {:else if problem?.kind === 'keychain'}
@@ -171,29 +207,78 @@
         <Banner>{strings.syncBusy}</Banner>
       {/if}
       <Banner failures />
-      <div class="stage">
-        {#if page === 'diagnostics'}
-          <Diagnostics />
-        {:else if page === 'drafts'}
-          <DraftsView />
-        {:else}
-        <ThreadList
-          {view}
-          {counts}
-          {changed}
-          active={!open && search === null}
-          onview={(v) => (view = v)}
-          onopen={(t) => (open = t)}
-        />
-        {/if}
-        {#if search !== null}
-          <SearchView query={search} active={!open} onopen={(h) => (open = h)} />
-        {/if}
-        {#if open}
-          <ThreadView thrid={open.thrid} {changed} scope={search === null ? scopeOf(view) : undefined} onclose={() => (open = null)} />
+      <div class="panes" class:split>
+        <section class="column" class:covered>
+          <SearchField
+            bind:value={query}
+            onsubmit={(q) => {
+              page = 'list';
+              search = q;
+              open = null;
+            }}
+            onescape={() => {
+              if (peek) peek = false;
+              else if (search !== null) clearSearch();
+            }}
+            onsummon={() => (peek = covered || peek)}
+          />
+          <div class="stage">
+            {#if page === 'drafts'}
+              <DraftsView />
+            {:else}
+              <ThreadList
+                {view}
+                {counts}
+                {changed}
+                active={search === null && !covered}
+                keys={listKeys}
+                follow={split}
+                openId={open?.thrid ?? null}
+                onview={(v) => {
+                  view = v;
+                  if (split) open = null;
+                }}
+                onopen={openThread}
+                onclosed={() => (open = null)}
+              />
+            {/if}
+            {#if search !== null}
+              <SearchView
+                query={search}
+                active={!covered}
+                keys={listKeys}
+                follow={split}
+                openId={open?.thrid ?? null}
+                onopen={openThread}
+              />
+            {/if}
+          </div>
+        </section>
+        {#if split || open || side}
+          <section class="reading" class:covered={!split && peek}>
+            {#if page === 'diagnostics'}
+              {@render top()}
+              <div class="sheet"><Diagnostics /></div>
+            {:else if page === 'settings'}
+              {@render top()}
+              <div class="sheet"><Settings {email} /></div>
+            {:else if open}
+              <ThreadView
+                thrid={open.thrid}
+                {changed}
+                back={!split}
+                scope={search === null ? scopeOf(view) : undefined}
+                onreply={(on) => (replying = on)}
+                onclose={() => (peek ? (peek = false) : (open = null))}
+              />
+            {:else}
+              {@render top()}
+              <p class="nothing">{strings.nothingOpen}</p>
+            {/if}
+          </section>
         {/if}
       </div>
-    </section>
+    </main>
   </div>
 {/if}
 
@@ -205,11 +290,34 @@
   .app {
     height: 100vh;
     display: grid;
-    grid-template-columns: 200px minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
-    grid-template-areas:
-      'top top'
-      'side main';
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  main {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .panes {
+    position: relative;
+    flex: 1;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-height: 0;
+  }
+  .panes.split {
+    grid-template-columns: clamp(300px, 27vw, 380px) minmax(0, 1fr);
+  }
+  .column {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--list);
+  }
+  .split .column {
+    border-right: 1px solid var(--line);
+  }
+  .covered {
+    visibility: hidden;
   }
   .stage {
     position: relative;
@@ -218,10 +326,48 @@
     flex-direction: column;
     min-height: 0;
   }
-  section {
-    grid-area: main;
+  .reading {
     display: flex;
     flex-direction: column;
     min-height: 0;
+    background: var(--bg);
+  }
+  .panes:not(.split) .reading {
+    position: absolute;
+    inset: 0;
+  }
+  .reading > :global(article) {
+    flex: 1;
+    min-height: 0;
+  }
+  .top {
+    flex: none;
+    min-height: 28px;
+  }
+  .top button {
+    width: 38px;
+    height: 34px;
+    margin: 9px 0 0 16px;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--ink2);
+  }
+  .top button:hover {
+    background: var(--hover);
+  }
+  .sheet {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+  }
+  .nothing {
+    flex: 1;
+    display: grid;
+    place-items: center;
+    margin: 0 0 60px;
+    color: var(--mute);
   }
 </style>

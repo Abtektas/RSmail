@@ -1,0 +1,108 @@
+<script lang="ts">
+  import { api, type Appearance } from './api';
+  import { appearance } from './appearance';
+  import { strings } from './strings';
+
+  let { email }: { email: string } = $props();
+
+  const text = strings.look;
+  let error = $state<string | null>(null);
+
+  async function choose(change: Partial<Appearance>) {
+    const next = { ...$appearance, ...change };
+    appearance.set(next);
+    try {
+      await api.setAppearance(next);
+      error = null;
+    } catch (e) {
+      error = String(e);
+    }
+  }
+</script>
+
+{#snippet choice(key: keyof Appearance, label: string, note: string, options: Record<string, string>)}
+  <div class="set">
+    <div class="about">
+      <div class="name" id="set-{key}">{label}</div>
+      <div class="note">{note}</div>
+    </div>
+    <div class="options" role="group" aria-labelledby="set-{key}">
+      {#each Object.entries(options) as [value, name] (value)}
+        <button aria-pressed={$appearance[key] === value} onclick={() => choose({ [key]: value })}>{name}</button>
+      {/each}
+    </div>
+  </div>
+{/snippet}
+
+<div class="settings">
+  <h1>{strings.settings}</h1>
+  <p class="note">{strings.signedInAs(email)}</p>
+  {#if error}<p class="warn" role="alert">{error}</p>{/if}
+  <h2>{text.title}</h2>
+  {@render choice('theme', text.theme, text.themeNote, text.themes)}
+  {@render choice('density', text.density, text.densityNote, text.densities)}
+  {@render choice('textSize', text.textSize, text.textSizeNote, text.textSizes)}
+</div>
+
+<style>
+  .settings {
+    width: 100%;
+    max-width: 680px;
+    margin: 0 auto;
+    padding: 20px 24px 40px;
+  }
+  h1 {
+    margin: 0;
+    font-size: 24px;
+    letter-spacing: -0.015em;
+  }
+  h2 {
+    margin: 30px 0 4px;
+    font-size: 16px;
+  }
+  p {
+    margin: 0;
+  }
+  .set {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 24px;
+    padding: 14px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .about {
+    flex: 1 1 200px;
+  }
+  .name {
+    font-weight: 600;
+  }
+  .note {
+    color: var(--mute);
+    font-size: 13px;
+  }
+  .warn {
+    color: var(--warn);
+  }
+  .options {
+    display: flex;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 10px;
+    background: var(--field);
+    font-size: 13px;
+  }
+  .options button {
+    height: 30px;
+    padding: 0 13px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--ink2);
+  }
+  .options button[aria-pressed='true'] {
+    background: var(--bg);
+    color: var(--ink);
+    font-weight: 600;
+  }
+</style>

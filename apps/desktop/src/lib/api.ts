@@ -29,7 +29,14 @@ export type SyncProblem = { kind: 'signed_out' } | { kind: 'keychain'; detail: s
 export type View = 'primary' | 'promotions' | 'sent' | 'all' | 'spam' | 'trash';
 
 /** What the main area shows: the threads of a view, or a page of its own. */
-export type Page = 'list' | 'drafts' | 'diagnostics';
+export type Page = 'list' | 'drafts' | 'diagnostics' | 'settings';
+
+/** How the window looks; kept in `settings.json`. */
+export interface Appearance {
+  theme: 'system' | 'light' | 'dark';
+  density: 'comfortable' | 'compact';
+  textSize: 'small' | 'normal' | 'large';
+}
 
 /** The folder an action works in. */
 export type Scope = 'mail' | 'trash' | 'spam';
@@ -267,6 +274,9 @@ export const api = {
   /** Rejects when no sync runs in this process. */
   syncNow: () => invoke<void>('sync_now'),
   showLogFile: () => invoke<void>('show_log_file'),
+  appearance: () => invoke<Appearance>('appearance'),
+  /** Applies at once; rejects when the choice could not be saved. */
+  setAppearance: (appearance: Appearance) => invoke<void>('set_appearance', { appearance }),
   openNotificationSettings: () => invoke<void>('open_notification_settings'),
   /** Files dropped on the window, as paths (the bytes stay on disk). */
   onFileDrop: async (cb: (paths: string[]) => void): Promise<UnlistenFn> => {
