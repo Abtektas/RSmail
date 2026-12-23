@@ -1,4 +1,4 @@
-//! The log file: `~/Library/Logs/RSmail/rsmail.<date>.log`, one a day (UTC).
+//! The log file: `~/Library/Logs/Roligmail/roligmail.<date>.log`, one a day (UTC).
 //!
 //! The user may share it, so a line holds only counts, ids, durations and
 //! error classes. Never a subject, address, body, snippet, search text, file
@@ -19,7 +19,7 @@ const FILES: usize = 8;
 
 /// Where the log files are.
 fn log_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Logs/RSmail"))
+    std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Logs/Roligmail"))
 }
 
 /// The newest log file, if there is one.
@@ -35,7 +35,7 @@ fn newest_in(dir: &Path) -> Option<PathBuf> {
         .filter(|f| {
             let name = f.file_name();
             let name = name.to_string_lossy();
-            name.starts_with("rsmail.") && name.ends_with(".log")
+            name.starts_with("roligmail.") && name.ends_with(".log")
         })
         .map(|f| f.path())
         .max()
@@ -49,7 +49,7 @@ pub fn start() {
         Some(file) => BoxMakeWriter::new(file),
         None => BoxMakeWriter::new(std::io::stderr),
     };
-    let level = level(std::env::var("RSMAIL_LOG").ok().as_deref());
+    let level = level(std::env::var("ROLIGMAIL_LOG").ok().as_deref());
     // Not `init()`: that can also take in the records of the `log` crate.
     let _ = tracing::subscriber::set_global_default(subscriber(writer, level));
     if !has_file {
@@ -60,28 +60,28 @@ pub fn start() {
 fn log_file(dir: &Path) -> Result<RollingFileAppender, InitError> {
     RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
-        .filename_prefix("rsmail")
+        .filename_prefix("roligmail")
         .filename_suffix("log")
         .max_log_files(FILES)
         .build(dir)
 }
 
-/// `RSMAIL_LOG`: `off`, `error`, `warn`, `info`, `debug` or `trace`.
+/// `ROLIGMAIL_LOG`: `off`, `error`, `warn`, `info`, `debug` or `trace`.
 fn level(var: Option<&str>) -> LevelFilter {
     var.filter(|v| !v.is_empty())
         .and_then(|v| v.parse().ok())
         .unwrap_or(LevelFilter::INFO)
 }
 
-/// Takes only RSmail's own lines, at every level: at `debug`, a library for
+/// Takes only Roligmail's own lines, at every level: at `debug`, a library for
 /// HTTP or IMAP may log what it sends and receives.
 fn subscriber<W>(writer: W, level: LevelFilter) -> impl Subscriber + Send + Sync
 where
     W: for<'a> MakeWriter<'a> + Send + Sync + 'static,
 {
     let ours = Targets::new()
-        .with_target("rsmail_core", level)
-        .with_target("rsmail_desktop", level);
+        .with_target("roligmail_core", level)
+        .with_target("roligmail_desktop", level);
     let lines = tracing_subscriber::fmt::layer()
         .with_ansi(false)
         .with_writer(writer);
@@ -106,19 +106,19 @@ mod tests {
     fn only_our_lines_reach_the_file() {
         let dir = tempfile::tempdir().unwrap();
         // Made on the first start.
-        let logs = dir.path().join("Logs/RSmail");
+        let logs = dir.path().join("Logs/Roligmail");
         let log = subscriber(log_file(&logs).unwrap(), LevelFilter::INFO);
         tracing::subscriber::with_default(log, || {
             tracing::info!(count = 3, "ours");
-            tracing::info!(target: "rsmail_core::outbox", "core");
+            tracing::info!(target: "roligmail_core::outbox", "core");
             tracing::debug!("too detailed");
             tracing::error!(target: "hyper::client", "a library");
         });
         let (text, files) = read(&logs);
         assert_eq!(files, 1);
         assert_eq!(text.lines().count(), 2, "{text}");
-        assert!(text.contains("INFO rsmail_desktop::logging::tests: ours count=3"));
-        assert!(text.contains("rsmail_core::outbox: core"));
+        assert!(text.contains("INFO roligmail_desktop::logging::tests: ours count=3"));
+        assert!(text.contains("roligmail_core::outbox: core"));
     }
 
     #[test]
@@ -137,7 +137,7 @@ mod tests {
     fn old_files_are_removed_and_other_files_stay() {
         let dir = tempfile::tempdir().unwrap();
         for day in 1..=9 {
-            let name = format!("rsmail.2020-01-0{day}.log");
+            let name = format!("roligmail.2020-01-0{day}.log");
             std::fs::write(dir.path().join(name), "").unwrap();
         }
         std::fs::write(dir.path().join("notes.txt"), "").unwrap();
@@ -152,14 +152,14 @@ mod tests {
         assert_eq!(newest_in(dir.path()), None);
         assert_eq!(newest_in(&dir.path().join("missing")), None);
         for name in [
-            "rsmail.2026-12-22.log",
-            "rsmail.2027-01-01.log",
+            "roligmail.2026-12-22.log",
+            "roligmail.2027-01-01.log",
             "zzz.log",
-            "rsmail.txt",
+            "roligmail.txt",
         ] {
             std::fs::write(dir.path().join(name), "").unwrap();
         }
-        let newest = dir.path().join("rsmail.2027-01-01.log");
+        let newest = dir.path().join("roligmail.2027-01-01.log");
         assert_eq!(newest_in(dir.path()), Some(newest));
     }
 
@@ -168,14 +168,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("file");
         std::fs::write(&file, "").unwrap();
-        assert!(log_file(&file.join("RSmail")).is_err());
+        assert!(log_file(&file.join("Roligmail")).is_err());
     }
 
     #[test]
     fn the_variable_sets_the_level() {
         assert_eq!(level(None), LevelFilter::INFO);
         assert_eq!(level(Some("")), LevelFilter::INFO);
-        assert_eq!(level(Some("rsmail_core=trace")), LevelFilter::INFO);
+        assert_eq!(level(Some("roligmail_core=trace")), LevelFilter::INFO);
         assert_eq!(level(Some("DEBUG")), LevelFilter::DEBUG);
         assert_eq!(level(Some("off")), LevelFilter::OFF);
     }

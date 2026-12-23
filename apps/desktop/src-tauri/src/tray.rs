@@ -8,9 +8,9 @@ use crate::notify::{self, Target};
 use crate::platform::macos::on_fullscreen_exit;
 use crate::settings::{self, SettingsFile};
 use crate::state::AppState;
-use rsmail_core::error::io_class;
-use rsmail_core::service::default_data_dir;
-use rsmail_core::store::{Category, View};
+use roligmail_core::error::io_class;
+use roligmail_core::service::default_data_dir;
+use roligmail_core::store::{Category, View};
 use serde_json::Value;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -172,7 +172,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let now = file.get();
     app.manage(file);
 
-    let open = MenuItem::with_id(app, "open", "Open RSmail", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "Open Roligmail", true, None::<&str>)?;
     let notifications = CheckMenuItem::with_id(
         app,
         "notifications",
@@ -200,7 +200,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         None::<&str>,
     )?;
     let diagnostics = MenuItem::with_id(app, "diagnostics", "Diagnostics", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit RSmail", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Roligmail", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
         &[
@@ -216,7 +216,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     )?;
     TrayIconBuilder::with_id(TRAY)
         .icon_templated(icon(false))
-        .tooltip("RSmail")
+        .tooltip("Roligmail")
         .menu(&menu)
         .on_menu_event(move |app, event| {
             let saved = match event.id().as_ref() {

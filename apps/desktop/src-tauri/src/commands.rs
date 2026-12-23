@@ -8,10 +8,10 @@ use crate::platform::macos::{sanitize_filename, set_quarantine};
 use crate::platform::notifications;
 use crate::settings::{Appearance, SettingsFile};
 use crate::state::{AppState, Service};
-use rsmail_core::mime::{Disposition, PartInfo};
-use rsmail_core::service::{MailService, UndoToken, default_data_dir};
-use rsmail_core::store::OutboxId;
-use rsmail_core::{AuthError, CoreError};
+use roligmail_core::mime::{Disposition, PartInfo};
+use roligmail_core::service::{MailService, UndoToken, default_data_dir};
+use roligmail_core::store::OutboxId;
+use roligmail_core::{AuthError, CoreError};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, State};
@@ -614,7 +614,7 @@ pub fn diagnostics(state: State<'_, AppState>) -> CmdResult<dto::Diagnostics> {
             .map(Into::into)
             .collect(),
         notifications: notifications::permission().into(),
-        version: rsmail_core::VERSION,
+        version: roligmail_core::VERSION,
     })
 }
 
@@ -649,9 +649,8 @@ pub fn show_log_file(app: AppHandle) -> CmdResult<()> {
     app.opener().reveal_item_in_dir(file).map_err(err)
 }
 
-/// RSmail's page in System Settings > Notifications.
-const NOTIFICATION_SETTINGS: &str =
-    "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=dev.rsmail.desktop";
+/// Roligmail's page in System Settings > Notifications.
+const NOTIFICATION_SETTINGS: &str = "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=io.github.abtektas.roligmail";
 
 #[tauri::command]
 pub fn open_notification_settings(app: AppHandle) -> CmdResult<()> {

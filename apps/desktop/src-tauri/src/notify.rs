@@ -8,15 +8,15 @@ use crate::platform::notifications::{self, Note};
 use crate::settings::SettingsFile;
 use crate::state::{AppState, Service};
 use crate::tray;
-use rsmail_core::compose::prefill::mailbox_key;
-use rsmail_core::events::SyncProblem;
-use rsmail_core::store::{Category, InboxMessage, Sender, View};
+use roligmail_core::compose::prefill::mailbox_key;
+use roligmail_core::events::SyncProblem;
+use roligmail_core::store::{Category, InboxMessage, Sender, View};
 use std::sync::mpsc;
 use tauri::{AppHandle, Emitter, Manager};
 
 /// More threads than this at once become one notification.
 const MOST_AT_ONCE: usize = 3;
-const APP: &str = "RSmail";
+const APP: &str = "Roligmail";
 const SUMMARY: &str = "new-mail";
 const SIGNED_OUT: &str = "signed-out";
 
@@ -269,7 +269,7 @@ mod tests {
         m.subject = String::new();
         assert_eq!(
             mail_notes(&[m], ME, None, false),
-            [note("7", "RSmail", "New mail")]
+            [note("7", "Roligmail", "New mail")]
         );
     }
 
@@ -320,7 +320,7 @@ mod tests {
         let more: Vec<_> = [1, 2, 3, 4, 4].map(mail).into();
         assert_eq!(
             mail_notes(&more, ME, None, true),
-            [note("new-mail", "RSmail", "5 new messages")]
+            [note("new-mail", "Roligmail", "5 new messages")]
         );
     }
 

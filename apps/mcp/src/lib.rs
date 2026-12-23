@@ -1,4 +1,4 @@
-//! Read-only MCP server over the mailbox that RSmail has synced.
+//! Read-only MCP server over the mailbox that Roligmail has synced.
 //! See `docs/f5-mcp.md`.
 
 mod clean;

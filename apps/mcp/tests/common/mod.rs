@@ -3,10 +3,10 @@
 // Each test file uses its own part of this.
 #![allow(dead_code)]
 
-use rsmail_core::blobs::BlobStore;
-use rsmail_core::mime;
-use rsmail_core::store::{Flags, MessageMeta, Store};
-use rsmail_core::{AccountId, FolderId};
+use roligmail_core::blobs::BlobStore;
+use roligmail_core::mime;
+use roligmail_core::store::{Flags, MessageMeta, Store};
+use roligmail_core::{AccountId, FolderId};
 
 pub struct Fixture {
     pub dir: tempfile::TempDir,

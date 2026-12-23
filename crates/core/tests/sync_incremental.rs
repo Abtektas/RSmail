@@ -1,13 +1,13 @@
 mod common;
 
 use common::{Fixture, fixture, meta};
-use rsmail_core::events::EventBus;
-use rsmail_core::gmail::SpecialUse;
-use rsmail_core::ops;
-use rsmail_core::store::{Action, BodyState, Category, Flags, Scope, View};
-use rsmail_core::sync::{incremental, initial, with_reconnect};
-use rsmail_core::testing::FakeImap;
-use rsmail_core::{AuthError, CoreError};
+use roligmail_core::events::EventBus;
+use roligmail_core::gmail::SpecialUse;
+use roligmail_core::ops;
+use roligmail_core::store::{Action, BodyState, Category, Flags, Scope, View};
+use roligmail_core::sync::{incremental, initial, with_reconnect};
+use roligmail_core::testing::FakeImap;
+use roligmail_core::{AuthError, CoreError};
 
 fn add(imap: &mut FakeImap, from: u64, to: u64) {
     for i in from..=to {

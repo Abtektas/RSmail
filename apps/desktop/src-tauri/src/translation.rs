@@ -1,4 +1,4 @@
-//! Translating the open mail, on this Mac (`rsmail_core::translate`). The
+//! Translating the open mail, on this Mac (`roligmail_core::translate`). The
 //! window names a mail; the language, the text and the user's choice for that
 //! language are looked up here.
 
@@ -7,8 +7,8 @@ use crate::dto;
 use crate::settings::{Choice, SettingsFile, Translation};
 use crate::state::{AppState, Service};
 use objc2_foundation::NSLocale;
-use rsmail_core::service::Show;
-use rsmail_core::translate::{self, Availability, Cancel, Outcome, Stopped};
+use roligmail_core::service::Show;
+use roligmail_core::translate::{self, Availability, Cancel, Outcome, Stopped};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};

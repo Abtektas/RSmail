@@ -91,7 +91,7 @@ pub async fn run_user_command(
 
 const RUN: &str = "Run";
 
-/// A dialog of macOS on the window of RSmail, so it is clear who asks.
+/// A dialog of macOS on the window of Roligmail, so it is clear who asks.
 /// Return and Escape mean no.
 async fn ask(app: AppHandle, consent: &Consent) -> CmdResult<bool> {
     let c = &consent.command;

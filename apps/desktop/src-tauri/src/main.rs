@@ -16,7 +16,7 @@ mod translation;
 mod tray;
 mod window_state;
 
-use rsmail_core::service::{MailService, default_data_dir};
+use roligmail_core::service::{MailService, default_data_dir};
 use state::AppState;
 use tauri::{DragDropEvent, Manager, RunEvent, WindowEvent};
 
@@ -100,7 +100,7 @@ fn main() {
         })
         .setup(|app| {
             // A second start has already quit.
-            tracing::info!(version = rsmail_core::VERSION, "RSmail started");
+            tracing::info!(version = roligmail_core::VERSION, "Roligmail started");
             platform::macos::prevent_app_nap();
             let handle = app.handle().clone();
             platform::macos::on_wake(move || {
@@ -175,7 +175,7 @@ fn main() {
             custom::window::show_custom_folder,
         ])
         .build(context)
-        .expect("error while running RSmail");
+        .expect("error while running Roligmail");
     // Before the app launches: `setup` runs too late for the first click.
     notify::setup(app.handle());
     app.run(|app, event| match event {

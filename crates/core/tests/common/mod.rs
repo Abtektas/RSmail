@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
-use rsmail_core::store::{Flags, MessageMeta, Store};
-use rsmail_core::{AccountId, FolderId};
+use roligmail_core::store::{Flags, MessageMeta, Store};
+use roligmail_core::{AccountId, FolderId};
 use tempfile::TempDir;
 
 pub struct Fixture {

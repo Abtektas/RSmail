@@ -3,12 +3,12 @@
 
 use crate::platform::notifications::Permission;
 use crate::state::SyncEvent;
-use rsmail_core::blobs::BlobHash;
-use rsmail_core::compose::{AttachmentRef, Draft, DraftId, DraftKind, DraftSync};
-use rsmail_core::events::{SyncHealth, SyncProblem};
-use rsmail_core::search::{SearchHit, Segment};
-use rsmail_core::service::ThreadDetail;
-use rsmail_core::store::{
+use roligmail_core::blobs::BlobHash;
+use roligmail_core::compose::{AttachmentRef, Draft, DraftId, DraftKind, DraftSync};
+use roligmail_core::events::{SyncHealth, SyncProblem};
+use roligmail_core::search::{SearchHit, Segment};
+use roligmail_core::service::ThreadDetail;
+use roligmail_core::store::{
     Action, Category, Flags, MessageSummary, Scope, Sender, ThreadCursor, ThreadSummary,
     Unfinished, View,
 };
@@ -22,7 +22,7 @@ pub struct Show {
     quotes: bool,
 }
 
-impl From<Show> for rsmail_core::service::Show {
+impl From<Show> for roligmail_core::service::Show {
     fn from(s: Show) -> Self {
         Self {
             plain: s.plain,

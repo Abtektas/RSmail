@@ -1,4 +1,4 @@
-// The C interface of RSmail to Apple's on-device language features. The Rust
+// The C interface of Roligmail to Apple's on-device language features. The Rust
 // side is `src/lib.rs`; both must agree on the numbers and signatures here.
 //
 // `@_weakLinked` lets the app start on a macOS without these libraries. The
@@ -103,23 +103,23 @@ private func run(
     return job.wait()
 }
 
-@_cdecl("rsmail_job_new")
+@_cdecl("roligmail_job_new")
 public func jobNew() -> UnsafeMutableRawPointer {
     Unmanaged.passRetained(Job()).toOpaque()
 }
 
-@_cdecl("rsmail_job_cancel")
+@_cdecl("roligmail_job_cancel")
 public func jobCancel(_ job: UnsafeMutableRawPointer) {
     Unmanaged<Job>.fromOpaque(job).takeUnretainedValue().cancel()
 }
 
-@_cdecl("rsmail_job_free")
+@_cdecl("roligmail_job_free")
 public func jobFree(_ job: UnsafeMutableRawPointer) {
     Unmanaged<Job>.fromOpaque(job).release()
 }
 
 /// Blocks. Not for the main thread. `ok` when both languages are on this Mac.
-@_cdecl("rsmail_availability")
+@_cdecl("roligmail_availability")
 public func availability(
     _ source: Bytes?, _ sourceCount: Int, _ target: Bytes?, _ targetCount: Int
 ) -> Int32 {
@@ -131,7 +131,7 @@ public func availability(
 }
 
 /// Blocks. Not for the main thread. On `ok`, calls `to` once per text, in order.
-@_cdecl("rsmail_translate")
+@_cdecl("roligmail_translate")
 public func translate(
     _ job: UnsafeMutableRawPointer,
     _ texts: UnsafePointer<Bytes?>?, _ counts: UnsafePointer<Int>?, _ count: Int,
@@ -232,7 +232,7 @@ private func translated(
 
 /// Calls `to` with the code of the most likely language and returns how
 /// likely it is, or returns 0 when there is no answer.
-@_cdecl("rsmail_language")
+@_cdecl("roligmail_language")
 public func language(
     _ text: Bytes?, _ count: Int, _ context: UnsafeMutableRawPointer?, _ to: Emit
 ) -> Double {

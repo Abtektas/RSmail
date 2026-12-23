@@ -17,7 +17,7 @@ Design: [main design](2026-12-10-gmail-client-design.md) §2, §5.2, §11, §15.
 | 7 | Tray title and Dock badge show unread Primary threads; nothing at 0 | Same number as the sidebar |
 | 8 | "Open at login" is off until the user turns it on; a login start shows no window | An app should not add login items by itself |
 | 9 | Settings are three check items in the tray menu: Notifications, Show sender and subject, Open at login | No settings screen for three switches |
-| 10 | Logs are kept 7 days in `~/Library/Logs/RSmail/` | Long enough for the one-week trial |
+| 10 | Logs are kept 7 days in `~/Library/Logs/Roligmail/` | Long enough for the one-week trial |
 | 11 | Local builds are signed with one stable identity, not notarised | Nothing is distributed yet |
 
 ## Decisions
@@ -63,7 +63,7 @@ A new message has no category when `NewMail` is emitted. `messages.category` is 
 ### Notifications
 
 - Trigger: `NewMail`, filtered to unread, not from the account's own address, category other than `promotions`.
-- Title: sender name (or address). Body: subject, or "(no subject)". With "Show sender and subject" off: title "RSmail", body "New mail".
+- Title: sender name (or address). Body: subject, or "(no subject)". With "Show sender and subject" off: title "Roligmail", body "New mail".
 - Identifier: `gm_thrid`, so a second message in a thread replaces the first. More than 3 threads at once: one summary; its click opens the Primary tab.
 - A thread read or removed elsewhere has its delivered notification withdrawn.
 - No notification for a thread that is open in a focused window. The open thread shows the new message by itself, and marks it read only while the window has the focus.
@@ -73,7 +73,7 @@ A new message has no category when `NewMail` is emitted. `messages.category` is 
 
 ### Tray, window, login
 
-- Tray menu: Open RSmail, the three check items, Diagnostics, Quit RSmail.
+- Tray menu: Open Roligmail, the three check items, Diagnostics, Quit Roligmail.
 - The count updates on `threads-changed`; the tray shows a warning icon while `sync-status` has a problem or a warning.
 - Hidden window: notifications and counts are done in Rust and do not depend on the web view. On becoming visible the frontend refreshes.
 - Cmd+Q while a send is in its undo window: the send stays queued and goes out at the next start (current behaviour, unchanged).
@@ -86,9 +86,9 @@ A new message has no category when `NewMail` is emitted. `messages.category` is 
 
 ### Logging
 
-- `tracing` with `tracing-appender`, one file a day (UTC), level `info`; `RSMAIL_LOG` overrides it with another level (`off` to `trace`).
+- `tracing` with `tracing-appender`, one file a day (UTC), level `info`; `ROLIGMAIL_LOG` overrides it with another level (`off` to `trace`).
 - Kept: today's file and those of the 7 days before.
-- Only RSmail's own lines, at every level: a library may log what it sends and receives.
+- Only Roligmail's own lines, at every level: a library may log what it sends and receives.
 - Without a writable log directory the lines go to stderr.
 - Replaces the `eprintln!` calls in the shell.
 

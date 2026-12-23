@@ -1,7 +1,7 @@
 //! Keeps local drafts and Gmail's Drafts the same.
 //!
 //! Gmail cannot change a message, so each revision of a draft is a message
-//! of its own (spike S9): RSmail appends the new one and moves the old one
+//! of its own (spike S9): Roligmail appends the new one and moves the old one
 //! to Trash, and an edit in Gmail shows up as a new message in the same
 //! thread. Nothing here deletes text for good: a crash or an unclear answer
 //! leaves two copies, never none.
@@ -332,7 +332,7 @@ fn is_draft(m: &MessageMeta) -> bool {
 // ---- Before a send ----
 
 /// Whether the mail of draft `id` may go out: Gmail still has the draft as
-/// RSmail knows it. `false` if it was sent, deleted or changed there; then
+/// Roligmail knows it. `false` if it was sent, deleted or changed there; then
 /// the caller has to stop the send with [`Store::stop_send`].
 pub async fn may_send(
     imap: &mut impl ImapOps,

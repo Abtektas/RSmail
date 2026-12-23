@@ -46,7 +46,7 @@ struct Ivars {
 define_class!(
     // SAFETY: `NSObject` has no subclassing rules, and there is no `Drop`.
     #[unsafe(super(NSObject))]
-    #[name = "RSmailNotificationDelegate"]
+    #[name = "RoligmailNotificationDelegate"]
     #[ivars = Ivars]
     struct Delegate;
 

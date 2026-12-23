@@ -15,7 +15,7 @@ fn initialize_list_and_call_every_tool() {
     // The app is closed: no writer keeps the database open.
     drop(f.store);
 
-    let mut server = Command::new(env!("CARGO_BIN_EXE_rsmail-mcp"))
+    let mut server = Command::new(env!("CARGO_BIN_EXE_roligmail-mcp"))
         .env("MAILCLIENT_DATA_DIR", f.dir.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

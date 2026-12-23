@@ -3,11 +3,11 @@
 use crate::dto;
 use crate::events::{Outgoing, forward};
 use crate::notify::{self, Target};
-use rsmail_core::CoreError;
-use rsmail_core::events::{SyncHealth, SyncProblem};
-use rsmail_core::gmail::{GmailSession, Idle, ImapOps};
-use rsmail_core::service::MailService;
-use rsmail_core::sync::scheduler::SchedulerHandle;
+use roligmail_core::CoreError;
+use roligmail_core::events::{SyncHealth, SyncProblem};
+use roligmail_core::gmail::{GmailSession, Idle, ImapOps};
+use roligmail_core::service::MailService;
+use roligmail_core::sync::scheduler::SchedulerHandle;
 use serde_json::json;
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -178,7 +178,7 @@ impl AppState {
 pub async fn acquire_sync<S>(
     svc: &MailService<S>,
     every: Duration,
-) -> rsmail_core::Result<SchedulerHandle>
+) -> roligmail_core::Result<SchedulerHandle>
 where
     S: ImapOps + Idle + Send + 'static,
 {
@@ -220,8 +220,8 @@ fn emit(app: &AppHandle, o: Outgoing) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsmail_core::AuthError;
-    use rsmail_core::testing::FakeImap;
+    use roligmail_core::AuthError;
+    use roligmail_core::testing::FakeImap;
     use std::time::Duration;
 
     fn service(dir: &std::path::Path) -> MailService<FakeImap> {

@@ -888,7 +888,7 @@ where
             name: format!("image.{kind}"),
             mime: format!("image/{kind}"),
             size: bytes.len() as u64,
-            content_id: Some(format!("{}@rsmail", random_hex())),
+            content_id: Some(format!("{}@roligmail", random_hex())),
         })
     }
 

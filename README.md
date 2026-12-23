@@ -1,4 +1,4 @@
-# RSmail
+# Roligmail
 
 A fast, quiet Gmail desktop client for macOS, written in Rust.
 
@@ -25,7 +25,7 @@ so reading, searching and moving between messages never waits on the network.
 - A list of commands (⇧⌘P), your own programs and Apple Shortcuts as commands,
   and your own colours: [docs/customising.md](docs/customising.md).
 - `mailctl`, a command-line interface to the core.
-- `rsmail-mcp`, a read-only MCP server, so Claude can search and read the
+- `roligmail-mcp`, a read-only MCP server, so Claude can search and read the
   synced mail.
 
 ## Design
@@ -49,28 +49,28 @@ project.
 
 1. Turn on 2-Step Verification for your Google account, if it is off.
 2. Create an app password at <https://myaccount.google.com/apppasswords>.
-3. Enter your Gmail address and the 16 letters in RSmail.
+3. Enter your Gmail address and the 16 letters in Roligmail.
 
 Google does not offer app passwords for every account; a work or school
 account may not have them. An app password opens the whole mailbox, so treat it
-like a password. RSmail checks it with Gmail and then keeps it in the macOS
+like a password. Roligmail checks it with Gmail and then keeps it in the macOS
 Keychain. You can revoke it on the same page at any time; changing your Google
-password revokes it too. RSmail then asks for a new one. Your normal Google
-password does not work; RSmail does not even send what is not 16 lowercase
+password revokes it too. Roligmail then asks for a new one. Your normal Google
+password does not work; Roligmail does not even send what is not 16 lowercase
 letters.
 
 **With Google.** This needs your own Google Cloud OAuth client; see
 [docs/setup-gcp.md](docs/setup-gcp.md). The button appears when
 `~/.config/mailclient/client_secret.json` exists.
 
-RSmail holds the mail of one account at a time.
+Roligmail holds the mail of one account at a time.
 
 ## Building
 
 ```sh
 cargo test --workspace
 (cd apps/desktop && npm ci && npm test)
-sh scripts/build-app.sh   # signed RSmail.app; needs a code-signing identity
+sh scripts/build-app.sh   # signed Roligmail.app; needs a code-signing identity
 ```
 
 ### Signing
@@ -84,17 +84,17 @@ macOS may treat a rebuild as another app and ask again for notification and
 Keychain access. In the [spike](docs/spike-results.md), an ad-hoc build also
 got a wrong answer to its permission request.
 
-The script uses `$RSMAIL_SIGNING_IDENTITY` if it is set, else the first valid
+The script uses `$ROLIGMAIL_SIGNING_IDENTITY` if it is set, else the first valid
 "Apple Development" certificate in your keychain. A free one, created in Xcode,
 is enough.
 
 ## Notifications
 
-RSmail notifies about new unread mail in Primary.
+Roligmail notifies about new unread mail in Primary.
 
 - They work only in the built app bundle. Under `tauri dev` they are off.
 - macOS asks for permission once and remembers the answer. To change it later,
-  use System Settings → Notifications → RSmail.
+  use System Settings → Notifications → Roligmail.
 - With the macOS setting "Show previews: Never", a banner shows only the app
   name. What a locked screen shows is also decided in System Settings.
 - To keep sender and subject out of notifications whatever macOS does, turn off
@@ -122,7 +122,7 @@ ever part of this repository.
 
 ## MCP server
 
-`rsmail-mcp` gives an MCP client three read-only tools: `search_mail`,
+`roligmail-mcp` gives an MCP client three read-only tools: `search_mail`,
 `read_thread` and `list_attachments`. It opens the database the app has synced,
 read-only, and never writes, sends or uses the network. Tools, limits and the
 threat model are in [docs/f5-mcp.md](docs/f5-mcp.md).
@@ -134,24 +134,24 @@ to steer the model. Keep any tool that can send data out behind confirmation.
 2. Build the server:
 
    ```sh
-   cargo build --release -p rsmail-mcp
+   cargo build --release -p roligmail-mcp
    ```
 
 3. Register it with your client. For Claude Code, from the repository root:
 
    ```sh
-   claude mcp add rsmail -- "$PWD/target/release/rsmail-mcp"
+   claude mcp add roligmail -- "$PWD/target/release/roligmail-mcp"
    ```
 
    For Claude Desktop, add this to `claude_desktop_config.json` with the full
    path to the binary, then restart the app:
 
    ```json
-   { "mcpServers": { "rsmail": { "command": "/path/to/target/release/rsmail-mcp" } } }
+   { "mcpServers": { "roligmail": { "command": "/path/to/target/release/roligmail-mcp" } } }
    ```
 
 Set `MAILCLIENT_DATA_DIR` if the data is not in
-`~/Library/Application Support/mailclient`. After updating RSmail, rebuild the
+`~/Library/Application Support/mailclient`. After updating Roligmail, rebuild the
 server: it refuses a database with another schema version.
 
 ## License

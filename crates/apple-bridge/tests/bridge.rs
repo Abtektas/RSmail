@@ -2,7 +2,7 @@
 //! the main queue, and the one of the standard test harness does not.
 
 use libtest_mimic::{Arguments, Trial};
-use rsmail_apple_bridge::{
+use roligmail_apple_bridge::{
     Availability, Cancel, Failed, Outcome, Stopped, availability, language, translate,
 };
 use std::time::{Duration, Instant};

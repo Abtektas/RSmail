@@ -1,14 +1,14 @@
 mod common;
 
 use common::{fixture, meta};
-use rsmail_core::blobs::BlobStore;
-use rsmail_core::events::{CoreEvent, EventBus, SyncProblem};
-use rsmail_core::gmail::SpecialUse;
-use rsmail_core::store::{Action, Category, Flags, Scope, Store, View};
-use rsmail_core::sync::scheduler::Outbound;
-use rsmail_core::sync::scheduler::{Scheduler, SchedulerConfig, SchedulerHandle};
-use rsmail_core::testing::{FakeImap, FakeSmtp};
-use rsmail_core::{AuthError, CoreError};
+use roligmail_core::blobs::BlobStore;
+use roligmail_core::events::{CoreEvent, EventBus, SyncProblem};
+use roligmail_core::gmail::SpecialUse;
+use roligmail_core::store::{Action, Category, Flags, Scope, Store, View};
+use roligmail_core::sync::scheduler::Outbound;
+use roligmail_core::sync::scheduler::{Scheduler, SchedulerConfig, SchedulerHandle};
+use roligmail_core::testing::{FakeImap, FakeSmtp};
+use roligmail_core::{AuthError, CoreError};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -494,8 +494,8 @@ async fn changes_of_a_failed_pass_are_announced() {
 /// Real time: the outbox runs on wall-clock seconds.
 #[tokio::test]
 async fn scheduler_wakes_for_due_send() {
-    use rsmail_core::compose::Draft;
-    use rsmail_core::compose::mime::build;
+    use roligmail_core::compose::Draft;
+    use roligmail_core::compose::mime::build;
 
     let r = start(mailbox(1), None);
     let mut store = Store::open(&r.db).unwrap();
@@ -534,8 +534,8 @@ async fn scheduler_wakes_for_due_send() {
 /// not due yet; when the window ends, the long step must stop again.
 #[tokio::test]
 async fn due_send_stops_body_slice() {
-    use rsmail_core::compose::Draft;
-    use rsmail_core::compose::mime::build;
+    use roligmail_core::compose::Draft;
+    use roligmail_core::compose::mime::build;
 
     let mut fake = mailbox(100);
     for uid in 1..=100 {
@@ -583,8 +583,8 @@ async fn due_send_stops_body_slice() {
 /// a due mail must not sit there unseen.
 #[tokio::test]
 async fn due_send_while_offline_tells_the_user() {
-    use rsmail_core::compose::Draft;
-    use rsmail_core::compose::mime::build;
+    use roligmail_core::compose::Draft;
+    use roligmail_core::compose::mime::build;
 
     let mut r = start(
         mailbox(1),
@@ -674,8 +674,8 @@ async fn downloaded_body_refreshes_the_row() {
 /// seconds.
 #[tokio::test]
 async fn late_inbox_label_is_seen_soon_after_a_send() {
-    use rsmail_core::compose::Draft;
-    use rsmail_core::compose::mime::build;
+    use roligmail_core::compose::Draft;
+    use roligmail_core::compose::mime::build;
 
     let mut fake = mailbox(1);
     fake.set_idle_blind(true);
@@ -716,7 +716,7 @@ async fn late_inbox_label_is_seen_soon_after_a_send() {
 /// Real time: uploads run on wall-clock seconds.
 #[tokio::test]
 async fn closed_draft_is_uploaded_without_waiting_for_the_next_sync() {
-    use rsmail_core::compose::Draft;
+    use roligmail_core::compose::Draft;
 
     let mut r = start(mailbox(1), None);
     let mut store = Store::open(&r.db).unwrap();

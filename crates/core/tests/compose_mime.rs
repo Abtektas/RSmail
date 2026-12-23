@@ -1,9 +1,9 @@
 use mail_parser::MessageParser;
-use rsmail_core::CoreError;
-use rsmail_core::blobs::BlobStore;
-use rsmail_core::compose::mime::{ComposeError, MAX_SEND_BYTES, build};
-use rsmail_core::compose::{AttachmentRef, Draft, DraftKind};
-use rsmail_core::mime::{Disposition, parse};
+use roligmail_core::CoreError;
+use roligmail_core::blobs::BlobStore;
+use roligmail_core::compose::mime::{ComposeError, MAX_SEND_BYTES, build};
+use roligmail_core::compose::{AttachmentRef, Draft, DraftKind};
+use roligmail_core::mime::{Disposition, parse};
 
 fn draft() -> Draft {
     Draft {

@@ -1,8 +1,8 @@
-use rsmail_core::auth::{
+use roligmail_core::auth::{
     AppPassword, Login, MemoryStore, OAuthClient, SecretStore, TokenManager, pkce_challenge,
     pkce_pair, xoauth2_payload,
 };
-use rsmail_core::{AuthError, CoreError};
+use roligmail_core::{AuthError, CoreError};
 use std::io::{Read, Write};
 use std::sync::Arc;
 use wiremock::matchers::{body_string_contains, method, path};
@@ -251,11 +251,11 @@ async fn sign_in_needs_verified_email() {
 #[test]
 #[ignore = "touches the real macOS Keychain; run by hand"]
 fn keychain_roundtrip() {
-    let k = rsmail_core::auth::KeychainStore::new().unwrap();
-    k.set("rsmail-test-key", "v").unwrap();
-    assert_eq!(k.get("rsmail-test-key").unwrap().as_deref(), Some("v"));
-    k.delete("rsmail-test-key").unwrap();
-    assert_eq!(k.get("rsmail-test-key").unwrap(), None);
+    let k = roligmail_core::auth::KeychainStore::new().unwrap();
+    k.set("roligmail-test-key", "v").unwrap();
+    assert_eq!(k.get("roligmail-test-key").unwrap().as_deref(), Some("v"));
+    k.delete("roligmail-test-key").unwrap();
+    assert_eq!(k.get("roligmail-test-key").unwrap(), None);
 }
 
 #[test]

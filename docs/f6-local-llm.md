@@ -1,10 +1,10 @@
 # F6: local mail summaries (feature note)
 
-Status: requested on 2026-12-22, not started. **Decided:** on the Mac, Apple's own model (option A). On Linux and Windows, a small model inside RSmail (option B), optional and chosen at installation; which model is decided by measurement. Options and a proposed order; the full plan follows when F6 starts. Background and the first model evaluation: [design §13](2026-12-10-gmail-client-design.md).
+Status: requested on 2026-12-22, not started. **Decided:** on the Mac, Apple's own model (option A). On Linux and Windows, a small model inside Roligmail (option B), optional and chosen at installation; which model is decided by measurement. Options and a proposed order; the full plan follows when F6 starts. Background and the first model evaluation: [design §13](2026-12-10-gmail-client-design.md).
 
 ## Request
 
-Summarise mail with a model that runs on the Mac: Apple's own model, or a very small one that ships with RSmail and only summarises. The user should not have to install or run anything else.
+Summarise mail with a model that runs on the Mac: Apple's own model, or a very small one that ships with Roligmail and only summarises. The user should not have to install or run anything else.
 
 A summary is **one or two sentences**: a quick overview of who wants what, so the user can decide whether to open the mail. It does not have to hold every detail.
 
@@ -21,7 +21,7 @@ This changes the earlier plan, in which Ollama is the provider.
 
 | | A. Apple on-device | B. Gemma 4 E2B in the app | C. Fine-tuned 270M model | D. Ollama (earlier plan) |
 |---|---|---|---|---|
-| Download by RSmail | none | about 3.4 GB (Q4) | about 0.3 GB, estimate | none, but the user installs Ollama and a 6.6 GB model |
+| Download by Roligmail | none | about 3.4 GB (Q4) | about 0.3 GB, estimate | none, but the user installs Ollama and a 6.6 GB model |
 | Memory | managed by macOS | about 2.3 GB while running | small, not measured | about 3.9 GB while running (e4b) |
 | Turkish, Norwegian, English | supported | measured | needs training for each | measured |
 | Quality in our evaluation | **not measured** | coverage 0.83, 3 errors in 45 | not measured, likely the weakest | coverage 0.94, 1 error in 45 (e4b) |
@@ -56,9 +56,9 @@ D stays possible as an advanced setting, since the provider is only a URL. It is
 
 ## Linux and Windows
 
-RSmail runs on macOS only today. Before any summary there, these need a version for each system: the credential store (`auth/secrets.rs` uses the macOS Keychain), the data folder (`service.rs`), and notifications and wake (`platform/`).
+Roligmail runs on macOS only today. Before any summary there, these need a version for each system: the credential store (`auth/secrets.rs` uses the macOS Keychain), the data folder (`service.rs`), and notifications and wake (`platform/`).
 
-**Option B for both.** One engine inside RSmail (llama.cpp, for example through the `llama-cpp-2` crate), one model and one set of prompts for two systems.
+**Option B for both.** One engine inside Roligmail (llama.cpp, for example through the `llama-cpp-2` crate), one model and one set of prompts for two systems.
 
 Gemma 4 E2B is large for a feature that only summarises, so smaller models are measured first. All of these are downloads of a Q4 file; sizes, licences and languages are from Hugging Face on 2026-12-22:
 
@@ -76,8 +76,8 @@ Gemma 4 E2B is large for a feature that only summarises, so smaller models are m
 
 **Optional at installation.** The model is never part of the installer file.
 
-- Windows: a checkbox in the installer, "Mail summaries (downloads about N GB)", off by default. It only records the choice; RSmail downloads the file at its first start, with progress, resume and a checksum.
-- Linux packages have no such page, so RSmail asks the same question at its first start.
+- Windows: a checkbox in the installer, "Mail summaries (downloads about N GB)", off by default. It only records the choice; Roligmail downloads the file at its first start, with progress, resume and a checksum.
+- Linux packages have no such page, so Roligmail asks the same question at its first start.
 - The settings can turn it on later, or off, which also deletes the file.
 - With too little memory: no summary, or a server of the user's own (option D).
 
@@ -87,7 +87,7 @@ Looked at and not proposed as the base:
 - **Foundry Local** (Microsoft; Windows, Linux and macOS, with a Rust SDK): would save us the engine and the download code. Gemma was not confirmed in its catalogue. Compare it with llama.cpp before writing engine code.
 - **Linux** has no model of its own that an app can rely on.
 
-`core::ai` therefore gets a provider interface when the second provider is written, not before. Order: the Mac version first, then the port of RSmail itself, then this.
+`core::ai` therefore gets a provider interface when the second provider is written, not before. Order: the Mac version first, then the port of Roligmail itself, then this.
 
 ## Open questions
 

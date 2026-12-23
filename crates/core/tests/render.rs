@@ -1,6 +1,6 @@
 use base64::Engine;
-use rsmail_core::mime;
-use rsmail_core::render::{FRAME_SCRIPT, RemotePolicy, RenderOpts, render};
+use roligmail_core::mime;
+use roligmail_core::render::{FRAME_SCRIPT, RemotePolicy, RenderOpts, render};
 use sha2::{Digest, Sha256};
 
 fn corpus(name: &str) -> mime::ParsedMessage {
@@ -199,7 +199,7 @@ fn allowed_remote_uses_proxy_urls() {
         );
     }
     assert!(r.remote_urls.iter().all(|u| u.starts_with("http")));
-    assert_eq!(rsmail_core::render::remote_urls(&parsed), r.remote_urls);
+    assert_eq!(roligmail_core::render::remote_urls(&parsed), r.remote_urls);
 }
 
 #[test]

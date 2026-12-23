@@ -66,10 +66,10 @@ mod tests {
 
     #[test]
     fn only_the_hidden_argument_starts_hidden() {
-        assert!(starts_hidden(["rsmail", "--hidden"]));
-        assert!(starts_hidden(["rsmail", "-psn_0_1", "--hidden"]));
-        assert!(!starts_hidden(["rsmail"]));
-        assert!(!starts_hidden(["rsmail", "--hidden-files"]));
+        assert!(starts_hidden(["roligmail", "--hidden"]));
+        assert!(starts_hidden(["roligmail", "-psn_0_1", "--hidden"]));
+        assert!(!starts_hidden(["roligmail"]));
+        assert!(!starts_hidden(["roligmail", "--hidden-files"]));
         // The first one is the program, not an argument.
         assert!(!starts_hidden(["--hidden"]));
     }
@@ -78,12 +78,14 @@ mod tests {
     fn only_an_executable_of_an_app_bundle_is_in_a_bundle() {
         let yes = |p: &str| in_bundle(Path::new(p));
         assert!(yes(
-            "/Applications/RSmail.app/Contents/MacOS/rsmail-desktop"
+            "/Applications/Roligmail.app/Contents/MacOS/roligmail-desktop"
         ));
-        assert!(yes("/Users/a b/My Mail.app/Contents/MacOS/rsmail-desktop"));
-        assert!(!yes("/src/rsmail/target/debug/rsmail-desktop"));
-        assert!(!yes("/Applications/RSmail.app/rsmail-desktop"));
-        assert!(!yes("/x/Contents/MacOS/rsmail-desktop"));
-        assert!(!yes("/x.app/MacOS/rsmail-desktop"));
+        assert!(yes(
+            "/Users/a b/My Mail.app/Contents/MacOS/roligmail-desktop"
+        ));
+        assert!(!yes("/src/roligmail/target/debug/roligmail-desktop"));
+        assert!(!yes("/Applications/Roligmail.app/roligmail-desktop"));
+        assert!(!yes("/x/Contents/MacOS/roligmail-desktop"));
+        assert!(!yes("/x.app/MacOS/roligmail-desktop"));
     }
 }

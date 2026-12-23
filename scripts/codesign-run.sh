@@ -5,8 +5,8 @@
 bin="$1"
 shift
 case "$(basename "$bin")" in
-  mailctl) ident=dev.rsmail.mailctl ;;
-  rsmail-desktop) ident=dev.rsmail.desktop ;;
+  mailctl) ident=io.github.abtektas.mailctl ;;
+  roligmail-desktop) ident=io.github.abtektas.roligmail ;;
   *) exec "$bin" "$@" ;;
 esac
 id="$(sh "$(dirname "$0")/signing-identity.sh")"

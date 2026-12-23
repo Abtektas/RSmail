@@ -1,4 +1,4 @@
-//! Headless core of RSmail: Gmail sync, local storage and search.
+//! Headless core of Roligmail: Gmail sync, local storage and search.
 //! It has no UI or Tauri dependency.
 
 pub mod auth;

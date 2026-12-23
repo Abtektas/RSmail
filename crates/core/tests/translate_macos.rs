@@ -3,9 +3,9 @@
 //! while the main thread runs the main queue.
 
 use libtest_mimic::{Arguments, Trial};
-use rsmail_core::mime::{self, ParsedMessage};
-use rsmail_core::render::{RemotePolicy, RenderOpts, Texts, render, render_translated};
-use rsmail_core::translate::{Cancel, Outcome, Stopped, language, with_macos};
+use roligmail_core::mime::{self, ParsedMessage};
+use roligmail_core::render::{RemotePolicy, RenderOpts, Texts, render, render_translated};
+use roligmail_core::translate::{Cancel, Outcome, Stopped, language, with_macos};
 use std::time::Instant;
 
 unsafe extern "C" {

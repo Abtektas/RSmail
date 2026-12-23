@@ -1,6 +1,6 @@
 [package]
-name = "rsmail-mcp"
-description = "Read-only MCP server over the local RSmail mailbox"
+name = "roligmail-mcp"
+description = "Read-only MCP server over the local Roligmail mailbox"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,12 +8,12 @@ repository.workspace = true
 
 [dependencies]
 rmcp = { version = "3.16", default-features = false, features = ["server", "macros", "transport-io"] }
-rsmail-core = { path = "../../crates/core" }
+roligmail-core = { path = "../../crates/core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "macros", "io-std"] }
 
 [dev-dependencies]
-rsmail-core = { path = "../../crates/core", features = ["testing"] }
+roligmail-core = { path = "../../crates/core", features = ["testing"] }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 tempfile = "3"

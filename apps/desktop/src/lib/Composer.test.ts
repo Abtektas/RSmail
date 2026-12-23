@@ -326,7 +326,7 @@ const png = () => {
 };
 
 test('pasted_image_is_saved_then_shown_inline', async () => {
-  const image = { blob: 'b', name: 'image.png', mime: 'image/png', size: 2, contentId: 'ab@rsmail' };
+  const image = { blob: 'b', name: 'image.png', mime: 'image/png', size: 2, contentId: 'ab@roligmail' };
   const add = vi.spyOn(api, 'addInlineImage').mockResolvedValue(image);
   const { container } = render(Composer, { draft: saved(), onClose: vi.fn() });
   await flush();
@@ -336,12 +336,12 @@ test('pasted_image_is_saved_then_shown_inline', async () => {
   // Saved with the file before the text shows it: the window loads it from the draft.
   expect(vi.mocked(api.saveDraft).mock.calls[0][0].attachments).toEqual([image]);
   expect(container.querySelector(PICTURE)!.getAttribute('src')).toBe(
-    'mail://localhost/draft-cid/9/ab%40rsmail',
+    'mail://localhost/draft-cid/9/ab%40roligmail',
   );
   expect(screen.queryByText('image.png')).toBeNull(); // not listed as a file
   await escape(container.querySelector('.editor-body')!);
   await flush();
-  expect(vi.mocked(api.saveDraft).mock.lastCall![0].html).toContain('src="cid:ab@rsmail"');
+  expect(vi.mocked(api.saveDraft).mock.lastCall![0].html).toContain('src="cid:ab@roligmail"');
 });
 
 test('pasted_text_with_a_picture_of_it_stays_text', async () => {
@@ -369,7 +369,7 @@ test('notice_until_the_text_is_edited', async () => {
 });
 
 test('send_waits_for_a_pasted_image', async () => {
-  const image = { blob: 'b', name: 'image.png', mime: 'image/png', size: 2, contentId: 'ab@rsmail' };
+  const image = { blob: 'b', name: 'image.png', mime: 'image/png', size: 2, contentId: 'ab@roligmail' };
   let stored!: (i: typeof image) => void;
   vi.spyOn(api, 'addInlineImage').mockReturnValue(new Promise((r) => (stored = r)));
   const send = vi.spyOn(api, 'send').mockResolvedValue('1');
@@ -381,7 +381,7 @@ test('send_waits_for_a_pasted_image', async () => {
   expect(send).not.toHaveBeenCalled();
   stored(image);
   await vi.waitFor(() => expect(send).toHaveBeenCalled());
-  expect(vi.mocked(api.saveDraft).mock.lastCall![0].html).toContain('cid:ab@rsmail');
+  expect(vi.mocked(api.saveDraft).mock.lastCall![0].html).toContain('cid:ab@roligmail');
 });
 
 test('failed_image_stops_the_send', async () => {

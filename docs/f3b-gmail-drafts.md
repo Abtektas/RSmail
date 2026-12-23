@@ -2,8 +2,8 @@
 
 Date: 2026-12-22. Status: implemented except for purging, which waits for T6. Checked against Gmail except for the phone, sending from the phone and purging (section 9). Section 12 lists where the code differs from the first design; the text below describes the code. Builds on F3a (compose, local drafts, outbox).
 
-Goal: RSmail drafts and Gmail Drafts show the same mail, and an image can be pasted into the text.
-Exit criterion: a draft started on the phone can be edited in RSmail.
+Goal: Roligmail drafts and Gmail Drafts show the same mail, and an image can be pasted into the text.
+Exit criterion: a draft started on the phone can be edited in Roligmail.
 
 `[T]` marks an assumption about Gmail that has not been confirmed yet. What was confirmed is in `spike-results.md`, S9.
 
@@ -13,10 +13,10 @@ Chosen by the user on 2026-12-22:
 
 | # | Question | Decision |
 |---|---|---|
-| D1 | The draft changed in Gmail and in RSmail | Keep both, as two drafts. No text is lost; the user deletes one. |
+| D1 | The draft changed in Gmail and in Roligmail | Keep both, as two drafts. No text is lost; the user deletes one. |
 | D2 | When to upload | 10 s after the last edit, and when the panel closes. A draft over 5 MB uploads only when the panel closes. |
-| D3 | The draft was sent, deleted or changed on the phone after Send was pressed in RSmail | Stop the send, tell the user and give the draft back. |
-| D4 | A draft is discarded in RSmail | Its Gmail copy moves to Trash, where Gmail keeps it for 30 days. |
+| D3 | The draft was sent, deleted or changed on the phone after Send was pressed in Roligmail | Stop the send, tell the user and give the draft back. |
+| D4 | A draft is discarded in Roligmail | Its Gmail copy moves to Trash, where Gmail keeps it for 30 days. |
 | D5 | Gmail HTML the editor cannot represent | Show a notice. Opening changes nothing; the first body edit simplifies the formatting. The quoted original is kept as it is. |
 | D6 | Large pasted images | Sent as pasted, without resizing. |
 | D7 | An image file dropped on the window | Stays an attachment. Only a pasted image goes into the text. This replaces "pasted or dragged" in section 8 of the main design. |
@@ -24,8 +24,8 @@ Chosen by the user on 2026-12-22:
 Technical decisions that follow:
 
 - **Gmail's copy is replaced, never edited.** IMAP cannot change a message. The new revision is appended first and the old one removed second, so a crash leaves two copies, never none.
-- **A new revision is not always a new content.** Gmail web saves a draft again when it is only opened: new `X-GM-MSGID`, new Message-ID, rewritten HTML, same text. RSmail therefore compares a content digest (4.3). Without it, looking at a draft in Gmail web would create a conflict copy (D1) or stop a send (D3).
-- **Old revisions go to Trash and stay there**, so every upload that replaces one leaves a copy there for 30 days. Purging RSmail's own revisions is not built. It needs T6 to confirm first that it removes only the one message. A revision written by Gmail must never be purged: the formatting D5 simplifies can then be recovered.
+- **A new revision is not always a new content.** Gmail web saves a draft again when it is only opened: new `X-GM-MSGID`, new Message-ID, rewritten HTML, same text. Roligmail therefore compares a content digest (4.3). Without it, looking at a draft in Gmail web would create a conflict copy (D1) or stop a send (D3).
+- **Old revisions go to Trash and stay there**, so every upload that replaces one leaves a copy there for 30 days. Purging Roligmail's own revisions is not built. It needs T6 to confirm first that it removes only the one message. A revision written by Gmail must never be purged: the formatting D5 simplifies can then be recovered.
 - **A draft revision never shares a Message-ID with a sent mail.** `outbox::in_gmail` searches All Mail by Message-ID, and All Mail contains drafts. A shared ID would make a retry take the draft for the sent mail: the mail would be marked sent and lost. Every upload and every send therefore generates its own ID.
 - **Existing local drafts upload too**, on the first run after the upgrade.
 - **Draft sync does not use the `ops` table.** That queue acts on messages that already have a `gm_msgid`, and reverts them on failure. A draft needs only its latest content sent, so the draft row holds its own sync state.
@@ -104,7 +104,7 @@ Order inside `pass`:
 6. Empty `draft_trash` (4.5).
 7. Deep reconcile and bodies, as today.
 
-Pull comes before push, so a change made on the phone is seen before RSmail overwrites it. The worker's wait also ends at the earliest `sync_after`.
+Pull comes before push, so a change made on the phone is seen before Roligmail overwrites it. The worker's wait also ends at the earliest `sync_after`.
 
 ### 4.1 Local save
 
@@ -133,7 +133,7 @@ If the draft row disappeared during the upload, the appended message goes to `dr
 
 Input: the messages in the All Mail folder that have the `\Draft` **label** (in All Mail the `\Draft` flag is not set), minus those named in `draft_trash` or matching an `upload_mid`.
 
-A linked revision that is still there needs nothing. For one that is gone, look for its successor: an unlinked draft in the same `gm_thrid`. Gmail web keeps the thread ID when it saves a draft; for the phone this is [T]. An upload by RSmail starts a new thread unless the draft is a reply, which does no harm, because RSmail records the new ID itself. The successor counts only if exactly one linked draft vanished and exactly one unlinked draft appeared in that thread. Anything else is treated as "no successor".
+A linked revision that is still there needs nothing. For one that is gone, look for its successor: an unlinked draft in the same `gm_thrid`. Gmail web keeps the thread ID when it saves a draft; for the phone this is [T]. An upload by Roligmail starts a new thread unless the draft is a reply, which does no harm, because Roligmail records the new ID itself. The successor counts only if exactly one linked draft vanished and exactly one unlinked draft appeared in that thread. Anything else is treated as "no successor".
 
 | Gmail | Local clean | Local dirty |
 |---|---|---|
@@ -142,7 +142,7 @@ A linked revision that is still there needs nothing. For one that is gone, look 
 | Replaced by a successor with other content | Replace the content, keep the row ID, raise `rev` and `synced_rev` | Import the successor as a new row; unlink the local row, which then uploads as its own draft (D1) |
 | Gone, no successor | Delete the row | Unlink, keep it and set `removed`; it uploads as a new draft |
 
-- **Digest:** a hash of the bare From (if it is not the account), To, Cc and Bcc addresses, the subject, the text of the sanitised HTML with whitespace collapsed, and the attachments (blob hash and Content-ID). It is always computed from the raw message through the importer, for RSmail's uploads too, so both sides go through the same code. A change of formatting alone does not count as other content. For a dirty draft the local version then wins; Gmail's version stays in Trash.
+- **Digest:** a hash of the bare From (if it is not the account), To, Cc and Bcc addresses, the subject, the text of the sanitised HTML with whitespace collapsed, and the attachments (blob hash and Content-ID). It is always computed from the raw message through the importer, for Roligmail's uploads too, so both sides go through the same code. A change of formatting alone does not count as other content. For a dirty draft the local version then wins; Gmail's version stays in Trash.
 - The local message list only suggests that a draft is gone. Before anything is removed or unlinked, Gmail is asked for that `gm_msgid`.
 - At most 20 drafts are downloaded per pass, so new mail does not wait for a long list.
 - A draft waiting in the outbox is never changed by a pull, also if Send was pressed while the pull was running. The check in 4.4 handles it.
@@ -153,7 +153,7 @@ A linked revision that is still there needs nothing. For one that is gone, look 
 **Import** turns the raw message into a `Draft`:
 
 - To, Cc, Bcc, Subject, In-Reply-To and References come from the headers. `kind` is `reply` if In-Reply-To is set, otherwise `new`. A replaced row keeps its `kind` and `forward_of`.
-- The quote is split off at the RSmail mark, or at the first `gmail_quote` element. Gmail web removes the comment on every save, so the second case is the normal one. The import keeps `class` and `style`, so the original looks the same when it goes out again. If there is text below the quote, or between its parts, nothing is split off: it may be the user's answer, and it must stay editable.
+- The quote is split off at the Roligmail mark, or at the first `gmail_quote` element. Gmail web removes the comment on every save, so the second case is the normal one. The import keeps `class` and `style`, so the original looks the same when it goes out again. If there is text below the quote, or between its parts, nothing is split off: it may be the user's answer, and it must stay editable.
 - For that split to be right, `prefill` puts the whole quoted part, including the "On ... wrote:" line, in one `<div class="gmail_quote">`, for replies and forwards. That Gmail web keeps this `div` is [T]; it kept the class on the `blockquote`.
 - The HTML is sanitised with the `clean_with_cids` rules plus the presentation attributes the reader allows. A plain-text draft becomes escaped paragraphs.
 - Parts go to the blob store. A part whose Content-ID the HTML shows is an inline image; every other part is an attachment, as in `new_forward`. The disposition must not decide: Gmail web changed our inline image to `attachment`.
@@ -228,9 +228,9 @@ Nothing is expunged. Discarding a draft puts its linked copy here (D4), and any 
 | Edit during an upload | `synced_rev` becomes `upload_rev`, which is below `rev`: the draft stays dirty and uploads again. |
 | Send pressed during an upload | The upload finishes and is linked. The send check sees the new revision. |
 | Discard during an upload | The appended copy is removed through `draft_trash`. |
-| Sent on the phone while RSmail has unsynced edits | The local draft stays as a new draft. It is never sent by itself. |
+| Sent on the phone while Roligmail has unsynced edits | The local draft stays as a new draft. It is never sent by itself. |
 | Draft only opened in Gmail web | New revision with the same digest: linked, no copy, no stopped send. |
-| Phone uploads its edit late, after RSmail replaced the draft [T] | Whatever Gmail makes of it is a new or changed draft for the pull. RSmail text is kept; a duplicate is possible. |
+| Phone uploads its edit late, after Roligmail replaced the draft [T] | Whatever Gmail makes of it is a new or changed draft for the pull. Roligmail text is kept; a duplicate is possible. |
 | Thread ID not stable, or two drafts in a thread change at once | No successor is matched. The result may be a duplicate or a new row ID, never lost text. |
 | Address in the draft that does not parse | Left out of the Gmail copy, kept locally. The upload does not fail. |
 | Imported raw message cannot be parsed | Not imported. The message stays visible in All Mail. |
@@ -266,12 +266,12 @@ After the implementation, `probe_6_engine` ran the real upload, replace and disc
 
 **UI tests.** Paste an image; reopen a draft with an image; opening a draft does not save it; the notice appears for a table and not for plain Gmail markup; a clean panel reloads; a changed ID shows the toast.
 
-**Acceptance, by the user:** start a draft on the phone, edit it in RSmail, see the edit on the phone, send it from RSmail. The mail arrives once and the draft is gone from both.
+**Acceptance, by the user:** start a draft on the phone, edit it in Roligmail, see the edit on the phone, send it from Roligmail. The mail arrives once and the draft is gone from both.
 
 ## 10. What is left
 
 1. The phone part of T2 and T4, then T5 and T6, each with the user's go-ahead.
-2. Purging RSmail's own old revisions, only after T6 passed. It needs a column that marks revisions RSmail appended.
+2. Purging Roligmail's own old revisions, only after T6 passed. It needs a column that marks revisions Roligmail appended.
 3. The acceptance run in section 9.
 
 ## 11. Out of scope

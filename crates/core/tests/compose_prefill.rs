@@ -1,5 +1,5 @@
-use rsmail_core::compose::DraftKind;
-use rsmail_core::compose::prefill::{Original, QUOTE_MARK, forward, on_line, prefixed, reply};
+use roligmail_core::compose::DraftKind;
+use roligmail_core::compose::prefill::{Original, QUOTE_MARK, forward, on_line, prefixed, reply};
 
 fn orig() -> Original {
     Original {

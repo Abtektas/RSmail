@@ -1,11 +1,11 @@
 mod common;
 
 use common::{fixture, meta};
-use rsmail_core::blobs::BlobStore;
-use rsmail_core::store::{BodyState, Flags};
-use rsmail_core::sync::bodies::{self, ByteBudget};
-use rsmail_core::sync::initial;
-use rsmail_core::testing::FakeImap;
+use roligmail_core::blobs::BlobStore;
+use roligmail_core::store::{BodyState, Flags};
+use roligmail_core::sync::bodies::{self, ByteBudget};
+use roligmail_core::sync::initial;
+use roligmail_core::testing::FakeImap;
 
 fn eml(subject: &str, body: &str) -> Vec<u8> {
     format!(

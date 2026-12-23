@@ -1,15 +1,15 @@
 mod common;
 
 use common::{Fixture, fixture};
-use rsmail_core::CoreError;
-use rsmail_core::blobs::BlobStore;
-use rsmail_core::compose::mime::{ComposeError, build};
-use rsmail_core::compose::{Draft, DraftId, DraftKind};
-use rsmail_core::events::{CoreEvent, EventBus};
-use rsmail_core::outbox::send_due;
-use rsmail_core::smtp::SmtpError;
-use rsmail_core::store::OutboxId;
-use rsmail_core::testing::{FakeImap, FakeSmtp};
+use roligmail_core::CoreError;
+use roligmail_core::blobs::BlobStore;
+use roligmail_core::compose::mime::{ComposeError, build};
+use roligmail_core::compose::{Draft, DraftId, DraftKind};
+use roligmail_core::events::{CoreEvent, EventBus};
+use roligmail_core::outbox::send_due;
+use roligmail_core::smtp::SmtpError;
+use roligmail_core::store::OutboxId;
+use roligmail_core::testing::{FakeImap, FakeSmtp};
 use tokio::sync::broadcast::Receiver;
 
 const FROM: &str = "burak@x.com";
@@ -263,7 +263,7 @@ async fn one_live_row_per_draft() {
     let blob = e.blobs.put(&built.raw).unwrap();
     let acct = e.f.acct;
     let again =
-        |s: &mut rsmail_core::store::Store| s.enqueue_send(acct, draft, 1, &built, &blob, 110);
+        |s: &mut roligmail_core::store::Store| s.enqueue_send(acct, draft, 1, &built, &blob, 110);
     let queued = |r| matches!(r, Err(CoreError::Compose(ComposeError::AlreadyQueued)));
     assert!(queued(again(&mut e.f.store)), "scheduled");
     assert!(e.f.store.start_send(id).unwrap());
