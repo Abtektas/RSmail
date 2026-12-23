@@ -261,6 +261,82 @@ fn css_escapes_and_mail_urls_never_survive() {
     }
 }
 
+fn html_mail(html: String) -> mime::ParsedMessage {
+    mime::ParsedMessage {
+        html: Some(html),
+        ..Default::default()
+    }
+}
+
+/// What CSS in `html` could still load: everything but `url(data:…)`.
+fn css_loads(html: &str) -> Vec<String> {
+    let lower = html.to_ascii_lowercase();
+    let mut found: Vec<String> = ["@import", "image-set("]
+        .into_iter()
+        .filter(|k| lower.contains(k))
+        .map(str::to_owned)
+        .collect();
+    for (i, _) in lower.match_indices("url(") {
+        let value = lower[i + 4..].trim_ascii_start();
+        let value = value.strip_prefix(['"', '\'']).unwrap_or(value);
+        if !value.starts_with("data:") {
+            found.push(value.chars().take(30).collect());
+        }
+    }
+    found
+}
+
+#[test]
+fn css_cannot_be_put_together_from_pieces() {
+    // Removing a piece must not join its neighbours into something that
+    // loads, and a `url(data:` must not carry along what comes after it.
+    const PIECES: [&str; 8] = [
+        "u",
+        "rl(https://evil.example/a.png)",
+        "@im",
+        "port 'https://evil.example/a.css';",
+        "@import x;",
+        "url(data:",
+        "*/;b:url(?images=1)",
+        "image-set(",
+    ];
+    let mut css = Vec::new();
+    for a in PIECES {
+        for b in PIECES {
+            for c in PIECES {
+                for d in PIECES {
+                    css.push(format!("{a}{b}{c}{d}"));
+                }
+            }
+        }
+    }
+    for css in css {
+        let html = format!("<style>{css}</style><p style=\"{css}\">x</p>");
+        let r = render(&html_mail(html), 1, &BLOCK);
+        assert!(css_loads(&r.html).is_empty(), "{css}: {}", r.html);
+    }
+}
+
+#[test]
+fn a_data_url_does_not_hide_the_next_url() {
+    for css in [
+        "/*url(data:*/background:url(https://evil.example/a.png)",
+        "content:'url(data:';background:url(?images=1)",
+        "background:url(\u{a0}data:?images=1)",
+        "background:url(''data:?images=1)",
+    ] {
+        let r = render(
+            &html_mail(format!("<style>p{{{css}}}</style><p style=\"{css}\">x</p>")),
+            1,
+            &BLOCK,
+        );
+        assert!(css_loads(&r.html).is_empty(), "{css}: {}", r.html);
+    }
+    let kept = "background:url(\"data:image/gif;base64,R0lGOD\") no-repeat";
+    let r = render(&html_mail(format!("<style>p{{{kept}}}</style>")), 1, &BLOCK);
+    assert!(r.html.contains(kept), "{}", r.html);
+}
+
 #[test]
 fn mail_cannot_request_its_own_address() {
     // Relative values resolve to `mail://localhost/msg/<id>.html?images=1`,
@@ -283,4 +359,58 @@ fn mail_cannot_request_its_own_address() {
         r.html
     );
     assert!(r.html.contains("url(data:image/gif;base64,R0lGOD)"));
+}
+
+#[test]
+fn a_removed_import_does_not_join_what_is_around_it() {
+    let css = [
+        "u@import x;rl(https://e.example/a.png)",
+        "u@import x;rl(?images=1)",
+        "ur@IMPORT x;l(mail://localhost/remote/1/0)",
+        "u@import x;@import y;rl(https://e.example/a.png)",
+        "image-@import x;set('https://e.example/a.png' 1x)",
+        "@im@import x;port 'https://e.example/a.css';",
+    ];
+    for css in css {
+        let html =
+            format!("<style>.a{{background:{css}}}</style><p style=\"background:{css}\">x</p>");
+        let raw = format!("Content-Type: text/html\r\n\r\n{html}");
+        let out = render(
+            &mime::parse(raw.as_bytes()),
+            1,
+            &RenderOpts {
+                plain: false,
+                remote: RemotePolicy::Block,
+            },
+        );
+        let lower = out.html.to_ascii_lowercase();
+        for bad in ["url(", "image-set(", "@import"] {
+            assert!(!lower.contains(bad), "{css}: {bad} in {}", out.html);
+        }
+        assert!(out.remote_count > 0, "{css}");
+    }
+}
+
+#[test]
+fn a_disguised_image_address_is_still_remote() {
+    for src in [
+        "\u{1}https://e.example/a.png",
+        " \u{1f} https://e.example/a.png",
+        "ht\ntps://e.example/a.png",
+        "h\tttp\r\n://e.example/a.png",
+    ] {
+        let raw = format!("Content-Type: text/html\r\n\r\n<img src=\"{src}\">");
+        let parsed = mime::parse(raw.as_bytes());
+        let show = |remote| {
+            let plain = false;
+            render(&parsed, 1, &RenderOpts { plain, remote })
+        };
+        let blocked = show(RemotePolicy::Block);
+        assert_eq!(blocked.remote_count, 1, "{src:?}");
+        assert!(!blocked.html.contains("e.example"), "{}", blocked.html);
+        let allowed = show(RemotePolicy::Allow);
+        assert_eq!(allowed.remote_urls.len(), 1, "{src:?}");
+        assert!(allowed.html.contains("mail://localhost/remote/1/0"));
+        assert!(!allowed.html.contains("e.example"), "{}", allowed.html);
+    }
 }

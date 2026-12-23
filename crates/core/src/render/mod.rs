@@ -121,13 +121,22 @@ pub(crate) const GENERIC_ATTRS: [&str; 16] = [
     "background",
 ];
 
+/// Reads the start of `url` as a browser does: it skips control characters
+/// and spaces in front, and tabs and line breaks anywhere.
 fn is_remote(url: &str) -> bool {
-    let u = url.trim_start().to_ascii_lowercase();
+    let u: String = url
+        .trim_start_matches(|c: char| c.is_control() || c.is_whitespace())
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .take("https:".len())
+        .collect::<String>()
+        .to_ascii_lowercase();
     u.starts_with("http:") || u.starts_with("https:") || u.starts_with("//")
 }
 
 fn is_data(url: &str) -> bool {
-    url.trim_start()
+    // Only ASCII spaces: with another one in front the value is relative.
+    url.trim_ascii_start()
         .get(..5)
         .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
 }
@@ -227,9 +236,19 @@ fn drop_css_escapes(css: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// Whether what follows `url(` is a `data:` address.
+fn is_data_value(css: &str) -> bool {
+    let value = css.trim_ascii_start();
+    is_data(value.strip_prefix(['"', '\'']).unwrap_or(value))
+}
+
 /// Removes `@import` rules and every `url(…)` value but `data:` from CSS, and
 /// disables `image-set(…)`, which also loads plain strings. Returns the CSS
 /// and how many remote references it removed.
+///
+/// It does not parse the CSS, so two things must hold: a removed piece leaves
+/// something behind, or its neighbours could join to a new `url(`; and no
+/// text is copied without a look, as it may be in a comment or a string.
 fn strip_remote_css(css: &str) -> (String, u32) {
     let css = drop_css_escapes(css);
     let css = css.as_ref();
@@ -252,6 +271,10 @@ fn strip_remote_css(css: &str) -> (String, u32) {
                 out.push_str("blocked(");
                 rest = &rest[s + "image-set(".len()..];
             }
+            u if next_url == Some(u) && is_data_value(&rest[u + 4..]) => {
+                out.push_str(&rest[..u + 4]);
+                rest = &rest[u + 4..];
+            }
             u if next_url == Some(u) => {
                 let end = rest[u..].find(')').map_or(rest.len(), |e| u + e + 1);
                 let inner = rest[u + 4..end.saturating_sub(1).max(u + 4)]
@@ -260,19 +283,16 @@ fn strip_remote_css(css: &str) -> (String, u32) {
                 out.push_str(&rest[..u]);
                 // `mail:` and relative URLs too: CSS must never reach the
                 // remote-image route or reload the mail with images on.
-                if is_data(inner) {
-                    out.push_str(&rest[u..end]);
-                } else {
-                    out.push_str("none");
-                    n += u32::from(
-                        is_remote(inner) || inner.to_ascii_lowercase().starts_with("mail:"),
-                    );
-                }
+                out.push_str("none");
+                n += u32::from(is_remote(inner) || inner.to_ascii_lowercase().starts_with("mail:"));
                 rest = &rest[end..];
             }
             i => {
                 let end = rest[i..].find(';').map_or(rest.len(), |e| i + e + 1);
                 out.push_str(&rest[..i]);
+                // Keeps the two sides apart: joined, they could form a `url(`
+                // that this scan has already passed.
+                out.push(' ');
                 n += 1;
                 rest = &rest[end..];
             }
