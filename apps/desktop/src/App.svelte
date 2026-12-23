@@ -2,6 +2,9 @@
   import { typingIn } from './lib/keys';
   import { onMount } from 'svelte';
   import { loadAppearance } from './lib/appearance';
+  import { custom, keySigns, loadCustom } from './lib/custom';
+  import CommandHost, { runCommand } from './lib/CommandHost.svelte';
+  import Palette, { type PaletteItem } from './lib/Palette.svelte';
   import { api, onEvent, type Counts, scopeOf, type Health, type Page, type View } from './lib/api';
   import { strings } from './lib/strings';
   import Banner from './lib/Banner.svelte';
@@ -81,6 +84,48 @@
     else api.markRead(t.thrid).catch(() => {});
   }
 
+  let reader = $state<ReturnType<typeof ThreadView>>();
+  /** The list of commands, as it was when it opened. */
+  let palette = $state<PaletteItem[] | null>(null);
+
+  function openPalette() {
+    const commands = strings.commands;
+    const go = (id: string, title: string, run: () => void) => ({ id: `go-${id}`, title, hint: commands.goTo, run });
+    const folder = (v: View) =>
+      go(v, strings.views[v], () => {
+        view = v;
+        show('list');
+      });
+    const msgid = reader?.current();
+    const own = msgid ? $custom.commands : [];
+    palette = [
+      ...(reader?.commands() ?? []),
+      ...own.map((c) => ({
+        id: `own-${c.id}`,
+        title: c.title,
+        hint: c.key ? `${commands.own} ${keySigns(c.key)}` : commands.own,
+        run: () => void runCommand(c, msgid!),
+      })),
+      { id: 'new', title: strings.newMail, run: () => openComposer(emptyDraft()) },
+      { id: 'sync', title: strings.diag.syncNow, run: () => void api.syncNow().catch(() => show('diagnostics')) },
+      ...(['primary', 'promotions'] as const).map(folder),
+      go('drafts', strings.drafts, () => show('drafts')),
+      ...(['sent', 'all', 'spam', 'trash'] as const).map(folder),
+      go('settings', strings.settings, () => show('settings')),
+      go('diagnostics', strings.diagnostics, () => show('diagnostics')),
+    ];
+  }
+
+  /** The menu bar asks: for the list, or for one of the user's own commands. */
+  function menuCommand(id: string | null) {
+    if (!email || document.querySelector('dialog[open], [aria-modal="true"]')) return;
+    if (id === null) return openPalette();
+    const own = $custom.commands.find((c) => c.id === id);
+    const msgid = reader?.current();
+    if (own && msgid) void runCommand(own, msgid);
+    else if (own) showToast(strings.commands.noMail, null);
+  }
+
   function onkeydown(e: KeyboardEvent) {
     if (e.metaKey && e.key === ',') {
       e.preventDefault();
@@ -103,6 +148,8 @@
     if (!email) return;
     const target = await api.takeTarget().catch(() => null);
     if (!target) return;
+    // Its entries are for the mail that was open.
+    palette = null;
     if (target.kind === 'diagnostics') return show('diagnostics');
     show('list');
     view = 'primary';
@@ -115,6 +162,7 @@
 
   onMount(() => {
     void loadAppearance();
+    void loadCustom();
     const offs = [
       onEvent<{ busy: boolean }>('sync-busy', (p) => (syncBusy = p.busy)),
       onEvent<Health>('sync-status', (h) => (health = h)),
@@ -124,6 +172,7 @@
       }),
       onEvent('new-mail', refresh),
       onEvent('open-target', followTarget),
+      onEvent('menu-command', menuCommand),
       onEvent('outbox-changed', countDrafts),
       onEvent('drafts-changed', countDrafts),
       onEvent('send-failed', countDrafts),
@@ -176,7 +225,8 @@
   </div>
 {/snippet}
 
-<svelte:window {onkeydown} bind:innerWidth={width} />
+<!-- The user may come back from editing the files. -->
+<svelte:window {onkeydown} onfocus={loadCustom} bind:innerWidth={width} />
 
 {#if email === null}
   <SignIn
@@ -271,6 +321,8 @@
               <div class="sheet"><Settings {email} /></div>
             {:else if open}
               <ThreadView
+                bind:this={reader}
+                oncommands={openPalette}
                 thrid={open.thrid}
                 {changed}
                 back={!split}
@@ -309,6 +361,11 @@
   </dialog>
 {/if}
 
+{#if palette}
+  <Palette items={palette} onclose={() => (palette = null)} />
+{/if}
+
+<CommandHost />
 <Toast />
 <ComposeHost />
 <ConfirmDialog />
@@ -355,7 +412,7 @@
     min-height: 0;
   }
   .panes.split {
-    grid-template-columns: clamp(300px, 27vw, 380px) minmax(0, 1fr);
+    grid-template-columns: clamp(300px, 27vw, var(--list-width)) minmax(0, 1fr);
   }
   .column {
     display: flex;

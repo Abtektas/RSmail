@@ -20,6 +20,10 @@ so reading, searching and moving between messages never waits on the network.
 - Search on this Mac with highlighting, and Gmail server search.
 - Archive, delete, spam, restore, delete forever and read/unread, with undo.
 - Keyboard navigation in lists (`j`/`k`, arrows, Enter).
+- Translation of a mail on the Mac itself, with the translator of macOS 26 or
+  later; the text is never sent anywhere.
+- A list of commands (⇧⌘P), your own programs and Apple Shortcuts as commands,
+  and your own colours: [docs/customising.md](docs/customising.md).
 - `mailctl`, a command-line interface to the core.
 - `rsmail-mcp`, a read-only MCP server, so Claude can search and read the
   synced mail.

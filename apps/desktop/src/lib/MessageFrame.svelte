@@ -5,17 +5,35 @@
     msgid,
     plain,
     images,
+    quotes = false,
+    lang = null,
     onlink,
-  }: { msgid: string; plain: boolean; images: boolean; onlink: (url: string) => void } = $props();
+    onquotes = () => {},
+  }: {
+    msgid: string;
+    plain: boolean;
+    images: boolean;
+    /** With `lang` only: the quoted history is translated and open. */
+    quotes?: boolean;
+    /** The language of a translation that is ready. */
+    lang?: string | null;
+    onlink: (url: string) => void;
+    /** The reader opened the quoted history. */
+    onquotes?: () => void;
+  } = $props();
 
   let frame = $state<HTMLIFrameElement | null>(null);
   let height = $state(120);
-  const src = $derived(`mail://localhost/msg/${msgid}.html?plain=${plain ? 1 : 0}&images=${images ? 1 : 0}`);
+  const translated = $derived(lang ? `&quotes=${quotes ? 1 : 0}&lang=${lang}` : '');
+  const src = $derived(
+    `mail://localhost/msg/${msgid}.html?plain=${plain ? 1 : 0}&images=${images ? 1 : 0}${translated}`,
+  );
 
   function onmessage(ev: MessageEvent) {
     const m = acceptFrameMessage(ev, frame?.contentWindow);
     if (!m) return;
     if ('h' in m) height = Math.ceil(m.h);
+    else if ('quotes' in m) onquotes();
     else onlink(m.open);
   }
 </script>

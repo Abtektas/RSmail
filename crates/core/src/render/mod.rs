@@ -6,7 +6,13 @@
 //! (or, once allowed, pointed at the `mail://` proxy); the document CSP only
 //! lets `mail:` and `data:` images and the one pinned [`FRAME_SCRIPT`] run.
 
+mod translate;
+
+pub use translate::{Texts, Translate};
+
+use crate::Result;
 use crate::mime::ParsedMessage;
+use crate::translate::Outcome;
 use base64::Engine;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
@@ -16,7 +22,7 @@ use std::sync::{Arc, Mutex};
 /// The only script a mail document may run: it reports the document
 /// height to the parent and turns link clicks into `{open, text}` messages,
 /// so links never navigate the frame.
-pub const FRAME_SCRIPT: &str = "(function(){function h(){parent.postMessage({h:document.documentElement.scrollHeight},'*')}addEventListener('load',h);document.addEventListener('load',function(e){if(e.target.tagName==='IMG')h()},true);document.addEventListener('toggle',h,true);document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a[href]');if(a){e.preventDefault();parent.postMessage({open:a.href,text:a.textContent},'*')}},true);h()})()";
+pub const FRAME_SCRIPT: &str = "(function(){function h(){parent.postMessage({h:document.documentElement.scrollHeight},'*')}addEventListener('load',h);document.addEventListener('load',function(e){if(e.target.tagName==='IMG')h()},true);document.addEventListener('toggle',function(e){h();if(e.target.open&&e.target.className==='q')parent.postMessage({quotes:1},'*')},true);document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a[href]');if(a){e.preventDefault();parent.postMessage({open:a.href,text:a.textContent},'*')}},true);h()})()";
 
 /// What to do with images and styles that live on other servers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,35 +59,92 @@ pub fn csp() -> String {
 }
 
 pub fn render(parsed: &ParsedMessage, gm_msgid: u64, opts: &RenderOpts) -> Rendered {
-    let (body, styles, themed, remote_count, remote_urls) = match (&parsed.html, opts.plain) {
+    document(body(parsed, gm_msgid, opts))
+}
+
+/// [`render`] with the text translated: the same document, so the same
+/// links, images and [`csp`]. Texts in `known` are not translated again; new
+/// ones are added to it, for a later render of the same mail. Folded history
+/// is translated, and opened, only with `quotes`.
+pub fn render_translated(
+    parsed: &ParsedMessage,
+    gm_msgid: u64,
+    opts: &RenderOpts,
+    quotes: bool,
+    known: &mut Texts,
+    translate: &mut Translate,
+) -> Result<Outcome<Rendered>> {
+    let mut body = body(parsed, gm_msgid, opts);
+    match translate::translated_body(&body.html, &body.styles, quotes, known, translate)? {
+        Outcome::Done(html) => body.html = html,
+        Outcome::Stopped(why) => return Ok(Outcome::Stopped(why)),
+    }
+    Ok(Outcome::Done(document(body)))
+}
+
+/// A subject, translated by the rules of [`render_translated`].
+pub fn translated_line(
+    line: &str,
+    known: &mut Texts,
+    translate: &mut Translate,
+) -> Result<Outcome<String>> {
+    translate::translated_line(line, known, translate)
+}
+
+/// The text of a mail for finding its language: without addresses and, if
+/// there is enough else, without quoted history.
+pub(crate) fn reading_text(parsed: &ParsedMessage) -> String {
+    let opts = RenderOpts {
+        plain: false,
+        remote: RemotePolicy::Block,
+    };
+    translate::reading_text(&body(parsed, 0, &opts).html)
+}
+
+/// The sanitised content of a mail, before [`document`] wraps it.
+struct Body {
+    html: String,
+    styles: String,
+    /// Follows the theme of the app; see [`has_own_colours`].
+    themed: bool,
+    remote_count: u32,
+    remote_urls: Vec<String>,
+}
+
+fn body(parsed: &ParsedMessage, gm_msgid: u64, opts: &RenderOpts) -> Body {
+    match (&parsed.html, opts.plain) {
         (Some(html), false) => {
             let s = sanitize(html, gm_msgid, opts.remote);
             let (styles, css_removed) = style_blocks(html);
-            (
-                s.html,
+            Body {
+                html: s.html,
                 styles,
-                !has_own_colours(html),
-                s.removed + css_removed,
-                s.proxied,
-            )
+                themed: !has_own_colours(html),
+                remote_count: s.removed + css_removed,
+                remote_urls: s.proxied,
+            }
         }
-        _ => (
-            plain_html(parsed.text.as_deref().unwrap_or("")),
-            String::new(),
-            true,
-            0,
-            Vec::new(),
-        ),
-    };
-    let scheme = if themed { "light dark" } else { "light" };
+        _ => Body {
+            html: plain_html(parsed.text.as_deref().unwrap_or("")),
+            styles: String::new(),
+            themed: true,
+            remote_count: 0,
+            remote_urls: Vec::new(),
+        },
+    }
+}
+
+fn document(body: Body) -> Rendered {
+    let scheme = if body.themed { "light dark" } else { "light" };
+    let (styles, content) = (body.styles, body.html);
     let html = format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>{BASE_CSS}:root{{color-scheme: {scheme};}}</style><style>{styles}</style></head><body>{body}<script>{FRAME_SCRIPT}</script></body></html>"
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>{BASE_CSS}:root{{color-scheme: {scheme};}}</style><style>{styles}</style></head><body>{content}<script>{FRAME_SCRIPT}</script></body></html>"
     );
     Rendered {
         html,
         csp: csp(),
-        remote_count,
-        remote_urls,
+        remote_count: body.remote_count,
+        remote_urls: body.remote_urls,
     }
 }
 
@@ -121,8 +184,16 @@ pub(crate) const GENERIC_ATTRS: [&str; 16] = [
     "background",
 ];
 
+/// Reads the start of `url` as a browser does: it skips control characters
+/// and spaces in front, and tabs and line breaks anywhere.
 fn is_remote(url: &str) -> bool {
-    let u = url.trim_start().to_ascii_lowercase();
+    let u: String = url
+        .trim_start_matches(|c: char| c.is_control() || c.is_whitespace())
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .take("https:".len())
+        .collect::<String>()
+        .to_ascii_lowercase();
     u.starts_with("http:") || u.starts_with("https:") || u.starts_with("//")
 }
 
@@ -273,6 +344,9 @@ fn strip_remote_css(css: &str) -> (String, u32) {
             i => {
                 let end = rest[i..].find(';').map_or(rest.len(), |e| i + e + 1);
                 out.push_str(&rest[..i]);
+                // Keeps the two sides apart: joined, they could form a `url(`
+                // that this scan has already passed.
+                out.push(' ');
                 n += 1;
                 rest = &rest[end..];
             }

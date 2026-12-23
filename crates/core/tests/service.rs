@@ -4,9 +4,10 @@ use common::meta;
 use rsmail_core::CoreError;
 use rsmail_core::compose::{Draft, DraftKind};
 use rsmail_core::events::CoreEvent;
-use rsmail_core::service::MailService;
+use rsmail_core::service::{MailService, Show};
 use rsmail_core::store::{Action, Category, Flags, Scope, Store, View};
 use rsmail_core::testing::{FakeImap, FakeSmtp};
+use rsmail_core::translate::Outcome;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -360,10 +361,15 @@ mod reader {
             Err(CoreError::Refused(_))
         ));
         svc.render_message(20, false, true).unwrap();
-        assert_eq!(
-            svc.remote_image(20, 0).await.unwrap(),
-            ("image/gif".to_owned(), b"GIF89a".to_vec())
-        );
+        let image = ("image/gif".to_owned(), b"GIF89a".to_vec());
+        assert_eq!(svc.remote_image(20, 0).await.unwrap(), image);
+        // A translation that is only prepared changes nothing for the page
+        // that is shown.
+        svc.translate_message(20, Show::default(), ("nb", "en"), &mut |texts| {
+            Ok(Outcome::Done(texts.to_vec()))
+        })
+        .unwrap();
+        assert_eq!(svc.remote_image(20, 0).await.unwrap(), image);
     }
 
     #[tokio::test(start_paused = true)]
