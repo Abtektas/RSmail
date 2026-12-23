@@ -33,7 +33,7 @@
 </script>
 
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { api, type Id } from './api';
   import Composer from './Composer.svelte';
   import { showSendToast } from './composeStore';
@@ -60,19 +60,25 @@
   let active = $state<Mode>(mode);
   let panel = $state<ReturnType<typeof Composer>>();
   let error = $state<string | null>(null);
+  let box: HTMLDivElement;
 
   function prefill(m: Mode): Promise<DraftDto> {
     return m === 'forward' ? api.newForward(msgid) : api.newReply(msgid, m === 'reply_all');
   }
 
-  onMount(async () => {
+  async function start() {
+    error = null;
     try {
       const pre = await prefill(active);
       current = { draft: pre, quote: splitQuote(pre.html).quote, prefill: pre.attachments, n: 0, unsaved: false };
     } catch (e) {
       error = String(e);
     }
-  });
+    // It opens below the mail, out of sight; only a composer with a recipient takes the focus and scrolls.
+    await tick();
+    box?.scrollIntoView({ block: 'start' });
+  }
+  onMount(start);
 
   function reload(draft: DraftDto, caret: number | null) {
     if (!current) return;
@@ -80,7 +86,13 @@
   }
 
   async function switchTo(m: Mode) {
-    if (m === active || !current) return;
+    if (!current) {
+      // The first try failed, perhaps offline: any of the buttons tries again.
+      if (!error) return;
+      active = m;
+      return start();
+    }
+    if (m === active) return;
     try {
       const pre = await prefill(m);
       // The old panel saves first: the new one goes on from that revision.
@@ -94,7 +106,7 @@
   }
 </script>
 
-<div class="replybox">
+<div class="replybox" bind:this={box}>
   <div class="modes" role="group">
     <button aria-pressed={active === 'reply'} onclick={() => switchTo('reply')}>{strings.reply}</button>
     <button aria-pressed={active === 'reply_all'} onclick={() => switchTo('reply_all')}>{strings.replyAll}</button>

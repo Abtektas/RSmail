@@ -140,7 +140,7 @@
 
     <h2>{text.actions}</h2>
     {#if data.actions.length}
-      <table>
+      <div class="wide"><table>
         <thead>
           <tr>
             <th>{text.action}</th>
@@ -161,7 +161,7 @@
             </tr>
           {/each}
         </tbody>
-      </table>
+      </table></div>
     {:else}
       <p class="quiet">{text.noActions}</p>
     {/if}
@@ -183,14 +183,15 @@
 
 <style>
   .diagnostics {
-    flex: 1;
-    overflow: auto;
-    padding: 18px 24px 40px;
-    font-size: 14px;
+    width: 100%;
+    max-width: 760px;
+    margin: 0 auto;
+    padding: 20px 24px 40px;
   }
   h1 {
-    margin: 0 0 12px;
-    font-size: 20px;
+    margin: 0 0 14px;
+    font-size: 24px;
+    letter-spacing: -0.015em;
   }
   h2 {
     margin: 26px 0 6px;
@@ -244,6 +245,9 @@
   .quiet {
     margin: 0;
     color: var(--mute);
+  }
+  .wide {
+    overflow-x: auto;
   }
   table {
     width: 100%;

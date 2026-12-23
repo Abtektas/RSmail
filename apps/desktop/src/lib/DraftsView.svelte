@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { ACTION_ICONS } from './actionIcons';
   import { actionError } from './actions';
   import { api, onEvent, type DraftSummary } from './api';
   import { composer, openSaved, panelOf } from './composeStore';
@@ -56,6 +57,7 @@
 </script>
 
 <div class="drafts">
+  <h1 data-tauri-drag-region>{strings.drafts}</h1>
   {#if error}
     <p class="empty">{error}</p>
   {:else if drafts && drafts.length === 0}
@@ -64,22 +66,22 @@
     <ul>
       {#each drafts as d (d.id)}
         <li>
-          <button class="row" onclick={() => reopen(d)}>
-            <span class="to">{d.to.join(', ') || strings.newMessage}</span>
-            <span class="text">
-              <span class="subject" data-testid="draft-subject">{d.subject || strings.noSubject}</span>
-              <span class="preview">{d.preview}</span>
+          <button class="open" onclick={() => reopen(d)}>
+            <span class="line">
+              <span class="to">{d.to.join(', ') || strings.newMessage}</span>
+              <span class="when tabular">{formatListDate(d.updatedAt, now)}</span>
             </span>
+            <span class="subject" data-testid="draft-subject">{d.subject || strings.noSubject}</span>
+            <span class="preview">{d.preview}</span>
             {#if d.syncError}
               <span class="state warn">{strings.gmailRefused(d.syncError)}</span>
             {:else if !d.synced}
               <span class="state">{strings.notInGmail}</span>
             {/if}
-            <span class="when tabular">{formatListDate(d.updatedAt, now)}</span>
           </button>
-          <button class="icon" aria-label={strings.discardDraft} title={strings.discardDraft} onclick={() => discard(d)}
-            >🗑</button
-          >
+          <button class="discard" aria-label={strings.discardDraft} title={strings.discardDraft} onclick={() => discard(d)}>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">{#each ACTION_ICONS.trash as d}<path {d} />{/each}</svg>
+          </button>
         </li>
       {/each}
     </ul>
@@ -90,6 +92,14 @@
   .drafts {
     flex: 1;
     overflow: auto;
+    padding: 0 8px 24px;
+  }
+  h1 {
+    margin: 0;
+    padding: 8px 12px 10px;
+    font-size: 21px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
   }
   ul {
     margin: 0;
@@ -99,61 +109,72 @@
   li {
     display: flex;
     align-items: center;
-    border-bottom: 1px solid var(--line);
+    border-radius: 10px;
   }
   li:hover {
     background: var(--hover);
   }
-  .row {
+  .open {
     flex: 1;
-    min-width: 0;
     display: flex;
-    gap: 12px;
-    padding: 9px 12px;
+    flex-direction: column;
+    gap: 1px;
+    padding: 9px 4px 9px 12px;
     border: 0;
+    border-radius: 10px;
     background: none;
-    color: var(--ink);
-    font: inherit;
-    font-size: 14px;
     text-align: left;
   }
+  .line {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
   .to {
-    flex: 0 0 180px;
-  }
-  .text {
     flex: 1;
+    font-weight: 600;
   }
-  .state {
-    color: var(--mute);
-    font-size: 12px;
-    max-width: 40%;
-  }
-  .state.warn {
-    color: var(--warn);
-  }
-  .state,
   .to,
-  .text {
+  .subject,
+  .preview,
+  .state {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .subject {
+    font-size: 13.5px;
+  }
   .preview {
+    font-size: 13px;
     color: var(--mute);
-    margin-left: 6px;
   }
+  .state,
   .when {
-    color: var(--mute);
     font-size: 12px;
-  }
-  .icon {
-    border: 0;
-    background: none;
-    padding: 4px 10px;
     color: var(--mute);
+  }
+  .state.warn {
+    color: var(--warn);
+  }
+  .discard {
+    flex: none;
+    width: 36px;
+    height: 36px;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: 8px;
+    background: none;
+    color: var(--mute);
+  }
+  .discard:hover {
+    background: var(--field);
+    color: var(--ink);
   }
   .empty {
-    padding: 24px;
+    margin: 0;
+    padding: 16px 12px;
     color: var(--mute);
   }
 </style>

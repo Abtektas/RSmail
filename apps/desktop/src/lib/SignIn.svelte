@@ -46,12 +46,15 @@
     margin: 0 0 14px;
     color: var(--mute);
   }
+  button:focus-visible {
+    outline-offset: 2px;
+  }
   button {
     border: 0;
     border-radius: 8px;
     padding: 9px 18px;
     background: var(--acc);
-    color: #fff;
+    color: var(--onacc);
     font-weight: 600;
   }
   button:disabled {

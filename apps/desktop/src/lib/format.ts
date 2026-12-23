@@ -17,6 +17,13 @@ export function formatListDate(unix: number, now: Date): string {
   return d.getFullYear() === now.getFullYear() ? short : `${short} ${d.getFullYear()}`;
 }
 
+/** The date in a list row: its heading already says today or yesterday, so those show the time. */
+export function formatRowDate(unix: number, now: Date): string {
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
+  const d = new Date(unix * 1000);
+  return d.getTime() >= yesterday ? formatListDate(unix, d) : formatListDate(unix, now);
+}
+
 /** Full date for the thread view header. */
 export function formatFullDate(unix: number): string {
   const d = new Date(unix * 1000);

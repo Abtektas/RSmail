@@ -102,6 +102,8 @@ fn main() {
             tray::hide_after_fullscreen(app.handle());
             window_state::watch_fullscreen(app.handle());
             tray::setup(app.handle())?;
+            let settings = app.state::<settings::SettingsFile>().get();
+            settings.appearance.apply(app.handle());
             // Signed in before: open the mailbox and sync. Otherwise the
             // window shows the sign-in screen.
             match default_data_dir().and_then(|d| MailService::open(&d)) {
@@ -145,6 +147,8 @@ fn main() {
             commands::thread_open,
             commands::take_target,
             commands::diagnostics,
+            commands::appearance,
+            commands::set_appearance,
             commands::sync_now,
             commands::show_log_file,
             commands::open_notification_settings,

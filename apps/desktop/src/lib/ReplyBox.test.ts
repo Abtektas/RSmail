@@ -13,6 +13,9 @@ const flush = async () => {
   }
 };
 
+// jsdom has none.
+Element.prototype.scrollIntoView ??= () => {};
+
 const QUOTE = '<!--rsmail-quote--><p>On Mon, 14 Dec 2026 at 12:15, Ali wrote:</p><blockquote>orig text</blockquote>';
 const pre = (over: Partial<DraftDto>): DraftDto => ({
   ...emptyDraft(),
@@ -128,4 +131,16 @@ test('switch_after_the_draft_was_sent_in_gmail_still_asks', async () => {
   void fireEvent.click(screen.getByRole('button', { name: strings.send }));
   await flush();
   expect(send).not.toHaveBeenCalled();
+});
+
+test('a_failed_reply_can_be_tried_again', async () => {
+  const newReply = vi.spyOn(api, 'newReply').mockRejectedValueOnce('offline').mockResolvedValue(pre({}));
+  render(ReplyBox, { msgid: '42', mode: 'reply', onclose: vi.fn() });
+  await flush();
+  expect(screen.getByText('offline')).toBeTruthy();
+  await fireEvent.click(screen.getByRole('button', { name: strings.reply }));
+  await flush();
+  expect(newReply).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText('offline')).toBeNull();
+  expect(screen.getByText('Ali <ali@x.com>')).toBeTruthy();
 });

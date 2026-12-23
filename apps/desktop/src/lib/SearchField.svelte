@@ -1,18 +1,28 @@
 <script lang="ts">
+  import { tick } from 'svelte';
+  import { typingIn } from './keys';
   import { strings } from './strings';
 
   let {
     value = $bindable(''),
     onsubmit,
     onescape,
-  }: { value?: string; onsubmit?: (q: string) => void; onescape?: () => void } = $props();
+    onsummon,
+  }: {
+    value?: string;
+    onsubmit?: (q: string) => void;
+    onescape?: () => void;
+    /** The shortcut was pressed: uncover the field if something is over it. */
+    onsummon?: () => void;
+  } = $props();
   let input: HTMLInputElement;
   let focused = $state(false);
 
-  function onkeydown(e: KeyboardEvent) {
-    const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
-    if ((e.metaKey && e.key === 'k') || (e.key === '/' && !typing && !e.metaKey && !e.ctrlKey)) {
+  async function onkeydown(e: KeyboardEvent) {
+    if ((e.metaKey && e.key === 'k') || (e.key === '/' && !typingIn(e.target) && !e.metaKey && !e.ctrlKey)) {
       e.preventDefault();
+      onsummon?.();
+      await tick();
       input.focus();
       input.select();
     }
@@ -35,6 +45,7 @@
       bind:this={input}
       bind:value
       placeholder={strings.searchPlaceholder}
+      aria-label={strings.searchPlaceholder}
       spellcheck="false"
       autocomplete="off"
       onfocus={() => (focused = true)}
@@ -52,24 +63,17 @@
 
 <style>
   header {
-    grid-area: top;
-    display: flex;
-    align-items: center;
-    height: 52px;
-    padding: 0 16px 0 88px; /* room for the traffic lights */
-    border-bottom: 1px solid var(--line);
-    background: var(--bg);
+    flex: none;
+    padding: 10px 14px 6px;
   }
   .search {
-    flex: 1;
-    max-width: 660px;
-    margin: 0 auto;
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 9px;
+    height: 36px;
+    padding: 0 10px 0 12px;
+    border-radius: 9px;
     background: var(--field);
-    border-radius: 10px;
-    padding: 6px 12px;
     color: var(--mute);
   }
   .search.on {
@@ -79,11 +83,12 @@
   }
   svg {
     flex: none;
-    width: 16px;
-    height: 16px;
+    width: 15px;
+    height: 15px;
     stroke: currentColor;
     fill: none;
-    stroke-width: 2;
+    stroke-width: 2.2;
+    stroke-linecap: round;
   }
   input {
     flex: 1;
@@ -96,13 +101,11 @@
   }
   input::placeholder {
     color: var(--mute);
+    opacity: 1;
   }
   .kbd {
-    font-size: 12px;
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    padding: 1px 7px;
-    color: var(--mute);
     flex: none;
+    font-size: 12px;
+    color: var(--mute);
   }
 </style>

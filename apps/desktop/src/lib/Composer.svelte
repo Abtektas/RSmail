@@ -674,7 +674,7 @@
     border-radius: 16px;
     padding: 6px 18px;
     background: var(--acc);
-    color: #fff;
+    color: var(--onacc);
     font: inherit;
     font-weight: 600;
   }

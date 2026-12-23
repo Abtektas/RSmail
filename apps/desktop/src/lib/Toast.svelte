@@ -31,7 +31,7 @@
   button {
     border: 0;
     background: none;
-    color: var(--accink);
+    color: var(--sel);
     font: inherit;
     font-weight: 600;
     padding: 0;

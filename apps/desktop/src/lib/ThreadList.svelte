@@ -1,38 +1,55 @@
 <script lang="ts">
-  import { typingIn } from './keys';
-  import { untrack } from 'svelte';
+  import { focusSelected, inOverlay, onOwnButton, typingIn } from './keys';
+  import { onDestroy, untrack } from 'svelte';
   import { createVirtualizer } from '@tanstack/svelte-virtual';
-  import { api, scopeOf, type ActionName, type Counts, type Thread, type View } from './api';
+  import { api, scopeOf, type ActionName, type Counts, type Id, type Thread, type View } from './api';
   import { menuActions, performReporting, rowActions } from './actions';
   import { ACTION_ICONS } from './actionIcons';
+  import { appearance } from './appearance';
+  import Avatar from './Avatar.svelte';
+  import { groupByDay } from './dayGroups';
+  import { formatRowDate, senderName } from './format';
   import RowMenu from './RowMenu.svelte';
-  import { formatListDate, senderName } from './format';
+  import { soon } from './soon';
   import { isInboxView, isNavKey, nextAfterRemoval, nextIndex, removesRow, reselect } from './listNav';
   import { strings } from './strings';
   import { today } from './today';
 
   const PAGE = 100;
-  const ROW = 44;
+  const HEADING = 34;
+  const ROW = { comfortable: 78, compact: 50 };
 
   let {
     view,
     counts,
     changed,
     active,
+    keys = true,
+    follow = false,
+    openId = null,
     onview,
     onopen,
+    onclosed = () => {},
   }: {
     view: View;
     counts: Counts | null;
     /** Bumped on `threads-changed`. */
     changed: number;
-    /** False while a thread is open over the list. */
+    /** False while something covers the list. */
     active: boolean;
+    /** False while the arrow keys belong to what is beside the list. */
+    keys?: boolean;
+    /** The reading pane is beside the list: moving with the keys opens the mail. */
+    follow?: boolean;
+    /** The thread in the reading pane. */
+    openId?: Id | null;
     onview: (v: View) => void;
     onopen: (t: Thread) => void;
+    /** An action on its row took the open thread out of the list. */
+    onclosed?: () => void;
   } = $props();
 
-  let rows = $state<Thread[]>([]);
+  let rows = $state.raw<Thread[]>([]);
   let done = $state(false);
   let loading = false;
   let selected = $state(-1);
@@ -43,15 +60,72 @@
   const virtualizer = createVirtualizer<HTMLDivElement, HTMLDivElement>({
     count: 0,
     getScrollElement: () => scroller,
-    estimateSize: () => ROW,
+    estimateSize: () => ROW.comfortable,
     overscan: 12,
   });
 
+  const groups = $derived(
+    groupByDay(
+      rows.map((t) => t.lastDate),
+      now,
+    ),
+  );
+  const compact = $derived($appearance.density === 'compact');
+
   $effect(() => {
-    const count = rows.length;
+    const { items } = groups;
+    const row = ROW[$appearance.density];
     const el = scroller;
-    untrack(() => $virtualizer.setOptions({ count, getScrollElement: () => el }));
+    untrack(() => {
+      $virtualizer.setOptions({
+        count: items.length,
+        getScrollElement: () => el,
+        estimateSize: (i) => (items[i]?.kind === 'day' ? HEADING : row),
+      });
+      // Sizes are kept by place, and a heading may now be where a mail was.
+      $virtualizer.measure();
+    });
   });
+
+  // Also a thread opened by a notification gets its row marked: once, or a
+  // page coming in would pull the selection back while the keys move it.
+  let marked: Id | null = null;
+  $effect(() => {
+    if (openId === marked) return;
+    const at = openId ? rows.findIndex((t) => t.thrid === openId) : -1;
+    if (openId && at < 0) return; // not loaded yet
+    marked = openId;
+    if (at >= 0) selected = at;
+  });
+
+  const opening = soon();
+  onDestroy(opening.cancel);
+  // What the reading pane shows now was chosen later than the pending mail.
+  $effect(() => {
+    openId;
+    keys;
+    opening.cancel();
+  });
+
+  function openRow(t: Thread) {
+    opening.cancel();
+    onopen(t);
+  }
+
+  /** A row stays the same element when mail above it comes or goes. */
+  function keyAt(place: number): string {
+    const item = groups.items[place];
+    return (item?.kind === 'mail' && rows[item.index]?.thrid) || `place-${place}`;
+  }
+
+  /** The last mail at or above a place in the list. */
+  function mailAt(place: number): number {
+    for (let i = place; i >= 0; i--) {
+      const item = groups.items[i];
+      if (item?.kind === 'mail') return item.index;
+    }
+    return 0;
+  }
 
   async function loadMore() {
     if (loading || done) return;
@@ -73,6 +147,7 @@
     view;
     untrack(() => {
       generation++;
+      opening.cancel();
       rows = [];
       done = false;
       loading = false;
@@ -91,7 +166,7 @@
 
   function refetchVisible() {
     const items = $virtualizer.getVirtualItems();
-    const lastVisible = items.at(-1)?.index ?? 0;
+    const lastVisible = mailAt(items.at(-1)?.index ?? 0);
     const n = Math.max(PAGE, Math.min(rows.length, lastVisible + 50));
     const keep = rows[selected]?.thrid;
     const gen = ++generation;
@@ -106,20 +181,27 @@
   // Page in when the visible range nears the end.
   $effect(() => {
     const last = $virtualizer.getVirtualItems().at(-1);
-    const n = rows.length;
+    const n = groups.items.length;
     if (last && last.index >= n - 20) untrack(loadMore);
   });
 
   function onkeydown(e: KeyboardEvent) {
-    if (!active || e.metaKey || e.ctrlKey || e.altKey) return;
-    if (typingIn(e.target)) return;
+    if (!active || !keys || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (typingIn(e.target) || inOverlay(e.target)) return;
     if (isNavKey(e.key)) {
       e.preventDefault();
+      const before = selected;
       selected = nextIndex(selected, e.key, rows.length);
-      if (selected >= 0) $virtualizer.scrollToIndex(selected, { align: 'auto' });
-    } else if (e.key === 'Enter' && rows[selected]) {
+      if (selected < 0) return;
+      // The first mail brings its heading along.
+      if (selected === 0) $virtualizer.scrollToOffset(0);
+      else $virtualizer.scrollToIndex(groups.at[selected], { align: 'auto' });
+      void focusSelected(scroller);
+      const t = rows[selected];
+      if (follow && selected !== before) opening.run(() => onopen(t));
+    } else if (e.key === 'Enter' && rows[selected] && !onOwnButton(e.target)) {
       e.preventDefault();
-      onopen(rows[selected]);
+      openRow(rows[selected]);
     }
   }
 
@@ -131,6 +213,7 @@
     menu = null;
     const ok = await performReporting(t.thrid, scope, action, t.subject || strings.noSubject);
     if (!ok) return;
+    if (t.thrid === openId && (action === 'delete_forever' || removesRow(view, action))) onclosed();
     if (action === 'mark_read' || action === 'mark_unread') {
       rows = rows.map((r) => (r.thrid === t.thrid ? { ...r, unread: action === 'mark_unread' } : r));
     } else if (removesRow(view, action)) {
@@ -152,70 +235,74 @@
 <svelte:window {onkeydown} />
 
 <div class="list" class:hidden={!active}>
-  {#if inbox}
-    <div class="tabs" role="tablist">
-      <button role="tab" aria-selected={view === 'primary'} class:cur={view === 'primary'} onclick={() => onview('primary')}>
-        {strings.views.primary}
-      </button>
-      <button
-        role="tab"
-        aria-selected={view === 'promotions'}
-        class:cur={view === 'promotions'}
-        onclick={() => onview('promotions')}
-      >
-        {strings.views.promotions}
-        {#if counts?.promotions}<small class="tabular">{counts.promotions}</small>{/if}
-      </button>
-    </div>
-  {/if}
+  <div class="head" data-tauri-drag-region>
+    <h1>{inbox ? strings.views.inbox : strings.views[view]}</h1>
+    {#if inbox}
+      <div class="tabs" role="tablist">
+        <button role="tab" aria-selected={view === 'primary'} onclick={() => onview('primary')}>
+          {strings.views.primary}
+        </button>
+        <button role="tab" aria-selected={view === 'promotions'} onclick={() => onview('promotions')}>
+          {strings.views.promotions}
+          {#if counts?.promotions}<small class="tabular">{counts.promotions}</small>{/if}
+        </button>
+      </div>
+    {/if}
+  </div>
   <div class="scroll" bind:this={scroller}>
     {#if done && rows.length === 0}
       <p class="empty">{strings.emptyView}</p>
     {/if}
     <div class="inner" style:height="{$virtualizer.getTotalSize()}px">
-      {#each $virtualizer.getVirtualItems() as item (rows[item.index]?.thrid ?? item.key)}
-        {@const t = rows[item.index]}
-        {#if t}
+      {#each $virtualizer.getVirtualItems() as place (keyAt(place.index))}
+        {@const item = groups.items[place.index]}
+        {#if item?.kind === 'day'}
+          <h2 style:transform="translateY({place.start}px)" style:height="{HEADING}px">{item.label}</h2>
+        {:else if item && rows[item.index]}
+          {@const t = rows[item.index]}
+          {@const current = item.index === selected}
           <div
             class="row"
             class:u={t.unread}
-            class:sel={item.index === selected}
-            style:transform="translateY({item.start}px)"
-            role="button"
-            tabindex="-1"
-            onclick={() => {
-              selected = item.index;
-              onopen(t);
-            }}
-            onkeydown={() => {}}
-            oncontextmenu={(e) => oncontextmenu(e, t)}
+            class:sel={current}
+            class:compact
+            style:transform="translateY({place.start}px)"
+            style:height="{place.size}px"
           >
-            {#if t.unread}<span class="dot" aria-label="Unread"></span>{/if}
-            <div class="f">
-              {t.participants.map(senderName).join(', ')}{#if t.messageCount > 1}<span class="n tabular">{t.messageCount}</span>{/if}
-            </div>
-            <div class="s">
-              <b>{t.subject || strings.noSubject}</b>{#if t.snippet}<span class="snip">{' — '}{t.snippet}</span>{/if}
-            </div>
+            <button
+              class="open"
+              tabindex={current || (selected < 0 && item.index === 0) ? 0 : -1}
+              aria-current={current ? 'true' : undefined}
+              onclick={() => {
+                selected = item.index;
+                openRow(t);
+              }}
+              oncontextmenu={(e) => oncontextmenu(e, t)}
+            >
+              {#if !compact}<Avatar sender={t.participants[0]} />{/if}
+              <span class="text">
+                <span class="line">
+                  <span class="f">{t.participants.map(senderName).join(', ')}</span>
+                  {#if t.messageCount > 1}<span class="n tabular">{t.messageCount}</span>{/if}
+                  <span class="gap"></span>
+                  {#if t.hasAttachments}<svg class="clip" viewBox="0 0 24 24" role="img" aria-label={strings.hasAttachment}
+                      ><path d="m21 11-8.6 8.6a5 5 0 0 1-7-7L14 4a3.3 3.3 0 0 1 4.7 4.7L10 17.3a1.7 1.7 0 0 1-2.3-2.3l8-8" /></svg
+                    >{/if}
+                  <span class="d tabular">{formatRowDate(t.lastDate, now)}</span>
+                </span>
+                <span class="line">
+                  <span class="s">{t.subject || strings.noSubject}</span>
+                  {#if t.unread}<span class="dot" role="img" aria-label={strings.unread}></span>{/if}
+                </span>
+                {#if !compact}<span class="snip">{t.snippet ?? ''}</span>{/if}
+              </span>
+            </button>
             <div class="acts">
               {#each rowActions(scope, t.unread) as a (a)}
-                <button
-                  class="ic"
-                  title={strings.actionTips[a]}
-                  aria-label={strings.actionTips[a]}
-                  onclick={(e) => {
-                    e.stopPropagation();
-                    act(t, a);
-                  }}
-                >
-                  <svg viewBox="0 0 24 24" aria-hidden="true">{#each ACTION_ICONS[a] as d}<path {d} />{/each}</svg>
+                <button class="ic" title={strings.actionTips[a]} aria-label={strings.actionTips[a]} onclick={() => act(t, a)}>
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">{#each ACTION_ICONS[a] as d}<path {d} />{/each}</svg>
                 </button>
               {/each}
-            </div>
-            <div class="d tabular">
-              {#if t.hasAttachments}<svg class="clip" viewBox="0 0 24 24" aria-label="Attachment"
-                  ><path d="m21 11-8.6 8.6a5 5 0 0 1-7-7L14 4a3.3 3.3 0 0 1 4.7 4.7L10 17.3a1.7 1.7 0 0 1-2.3-2.3l8-8" /></svg
-                >{/if}{formatListDate(t.lastDate, now)}
             </div>
           </div>
         {/if}
@@ -243,31 +330,50 @@
     min-height: 0;
   }
   .hidden {
-    visibility: hidden; /* keeps the scroll position under an open thread */
+    visibility: hidden; /* keeps the scroll position under what covers it */
+  }
+  .head {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    height: 46px;
+    padding: 0 14px 0 20px;
+  }
+  h1 {
+    margin: 0;
+    font-size: 21px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
   }
   .tabs {
     display: flex;
-    gap: 6px;
-    padding: 4px 16px 0;
-    border-bottom: 1px solid var(--line);
-    flex: none;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 9px;
+    background: var(--field);
+    font-size: 12.5px;
   }
   .tabs button {
+    height: 26px;
+    padding: 0 10px;
     border: 0;
+    border-radius: 7px;
     background: transparent;
-    padding: 10px 14px;
-    color: var(--mute);
-    border-bottom: 2px solid transparent;
-    font-weight: 500;
+    color: var(--ink2);
+    white-space: nowrap;
   }
-  .tabs .cur {
+  .tabs button[aria-selected='true'] {
+    background: var(--bg);
     color: var(--ink);
-    border-color: var(--acc);
+    font-weight: 600;
   }
   .tabs small {
+    margin-left: 3px;
+    font-size: 11.5px;
     color: var(--mute);
-    font-size: 13px;
-    margin-left: 6px;
   }
   .scroll {
     flex: 1;
@@ -279,74 +385,128 @@
     width: 100%;
   }
   .empty {
-    color: var(--mute);
-    padding: 24px 20px;
     margin: 0;
+    padding: 16px 20px;
+    color: var(--mute);
   }
-  .row {
-    /* Width of the hover icons (three 28px buttons, 2px gaps). The date cell
-       they replace is at least this wide, so the subject does not shift. */
-    --acts-w: calc(3 * 28px + 2 * 2px);
+  h2 {
     position: absolute;
     top: 0;
     left: 0;
-    width: 100%;
-    height: 44px;
-    display: grid;
-    grid-template-columns: 190px minmax(0, 1fr) auto;
-    gap: 16px;
-    align-items: center;
-    padding: 0 20px 0 28px;
-    border-bottom: 1px solid var(--line);
+    margin: 0;
+    padding: 12px 20px 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--mute);
   }
-  .row:hover {
+  .row {
+    position: absolute;
+    top: 0;
+    left: 8px;
+    width: calc(100% - 16px);
+  }
+  .open {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    text-align: left;
+  }
+  .row:hover .open {
     background: var(--hover);
   }
-  .row.sel {
+  .row.sel .open {
     background: var(--sel);
   }
-  .row > * {
-    white-space: nowrap;
+  .text {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .f,
+  .s,
+  .snip {
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .f {
-    color: var(--ink2);
+  .gap {
+    flex: 1;
   }
-  .n {
+  .n,
+  .d {
+    flex: none;
+    font-size: 12px;
     color: var(--mute);
-    font-size: 13px;
-    margin-left: 6px;
-    font-weight: 400;
   }
   .s {
-    color: var(--mute);
-  }
-  .s b {
+    flex: 1;
+    font-size: 13.5px;
     color: var(--ink2);
-    font-weight: 500;
   }
-  .d {
-    text-align: right;
-    color: var(--mute);
+  .snip {
+    min-height: 1.45em;
     font-size: 13px;
-    min-width: var(--acts-w);
+    color: var(--mute);
   }
+  .sel .snip,
+  .sel .n,
+  .sel .d {
+    color: var(--ink2);
+  }
+  .u .f,
+  .u .s {
+    color: var(--ink);
+    font-weight: 650;
+  }
+  .dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--acc);
+  }
+  .clip {
+    flex: none;
+    width: 13px;
+    height: 13px;
+    color: var(--mute);
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+  }
+  /* Over the date, for the mouse and for the keyboard. */
   .acts {
+    position: absolute;
+    top: 6px;
+    right: 6px;
     display: none;
-    justify-content: flex-end;
     gap: 2px;
-    overflow: visible;
+    border-radius: 7px;
+    background: var(--hover);
   }
-  .row:hover .acts {
+  .sel .acts {
+    background: var(--sel);
+  }
+  .row:hover .acts,
+  .row:has(:focus-visible) .acts {
     display: flex;
-  }
-  .row:hover .d {
-    display: none;
   }
   .ic {
     width: 28px;
-    height: 28px;
+    height: 26px;
     padding: 0;
     display: grid;
     place-items: center;
@@ -358,43 +518,5 @@
   .ic:hover {
     background: var(--field);
     color: var(--ink);
-  }
-  .ic svg {
-    width: 17px;
-    height: 17px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 2;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-  .u .f,
-  .u .s b {
-    color: var(--ink);
-    font-weight: 650;
-  }
-  .u .d {
-    color: var(--ink);
-    font-weight: 600;
-  }
-  .dot {
-    position: absolute;
-    left: 13px;
-    top: 50%;
-    width: 7px;
-    height: 7px;
-    margin-top: -3.5px;
-    border-radius: 50%;
-    background: var(--acc);
-  }
-  .clip {
-    width: 14px;
-    height: 14px;
-    margin-right: 8px;
-    vertical-align: -2px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 2;
-    stroke-linecap: round;
   }
 </style>

@@ -7,6 +7,7 @@
   import { formatFullDate, formatListDate, senderName, senderNames } from './format';
   import { linkTarget, type LinkTarget } from './linkTarget';
   import Attachments from './Attachments.svelte';
+  import Avatar from './Avatar.svelte';
   import LinkDialog from './LinkDialog.svelte';
   import ReplyBox from './ReplyBox.svelte';
   import MessageFrame from './MessageFrame.svelte';
@@ -19,12 +20,18 @@
     thrid,
     scope,
     changed = 0,
+    back = true,
+    onreply = () => {},
     onclose,
   }: {
     thrid: string;
     scope?: Scope;
     /** Grows each time a thread changed. */
     changed?: number;
+    /** Covers the list, so it needs a way back. */
+    back?: boolean;
+    /** A reply box opened or closed. */
+    onreply?: (open: boolean) => void;
     onclose: () => void;
   } = $props();
 
@@ -36,8 +43,15 @@
   let plain = $state<Record<string, boolean>>({});
   let images = $state<Record<string, boolean>>({});
   let confirmLink = $state<LinkTarget | null>(null);
+  let scroller = $state<HTMLDivElement | null>(null);
   /** The reply box under the last message; `n` reopens it on each button press. */
   let reply = $state<{ mode: 'reply' | 'reply_all' | 'forward'; n: number } | null>(null);
+
+  $effect(() => {
+    if (!reply) return;
+    untrack(() => onreply(true));
+    return () => onreply(false);
+  });
 
   function startReply(mode: 'reply' | 'reply_all' | 'forward') {
     reply = { mode, n: (reply?.n ?? 0) + 1 };
@@ -66,7 +80,10 @@
     reply = null;
     expanded = {};
     bodies = {};
+    plain = {};
+    images = {};
     confirmLink = null;
+    untrack(() => scroller && (scroller.scrollTop = 0));
     api.getThread(id).then((t) => {
       if (id !== thrid) return;
       thread = t;
@@ -115,9 +132,11 @@
 
   async function act(action: ActionName) {
     if (!thread) return;
+    const id = thrid;
     const subject = thread.subject || strings.noSubject;
-    const done = await performReporting(thrid, scope ?? thread.scope, action, subject);
-    if (done && CLOSING.includes(action)) onclose();
+    const done = await performReporting(id, scope ?? thread.scope, action, subject);
+    // Another mail may have been opened meanwhile.
+    if (done && id === thrid && CLOSING.includes(action)) onclose();
   }
 
   // Every link asks first: mail CSS and markup decide what the reader sees,
@@ -147,84 +166,105 @@
 <svelte:window {onkeydown} onfocus={update} />
 
 <article>
-  <div class="bar">
-    <button class="back" onclick={onclose} aria-label={strings.back}>
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6" /></svg>
-    </button>
-    <h1>{thread?.subject || (thread ? strings.noSubject : '')}</h1>
+  <div class="bar" data-tauri-drag-region>
+    {#if back}
+      <button class="tool" onclick={onclose} title={strings.back} aria-label={strings.back}>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6" /></svg>
+      </button>
+    {/if}
+    <div class="gap" data-tauri-drag-region></div>
     {#if thread}
-      <div class="toolbar">
-        {#each toolbarActions(scope ?? thread.scope) as a (a)}
-          <button class="back" title={strings.actionTips[a]} aria-label={strings.actionTips[a]} onclick={() => act(a)}>
-            <svg viewBox="0 0 24 24" aria-hidden="true">{#each ACTION_ICONS[a] as d}<path {d} />{/each}</svg>
-          </button>
-        {/each}
-        {#if answered}
-          <button class="text" onclick={() => startReply('reply')}>{strings.reply}</button>
-          <button class="text" onclick={() => startReply('reply_all')}>{strings.replyAll}</button>
-          <button class="text" onclick={() => startReply('forward')}>{strings.forward}</button>
-        {/if}
-      </div>
+      {#each toolbarActions(scope ?? thread.scope) as a (a)}
+        <button class="tool" title={strings.actionTips[a]} aria-label={strings.actionTips[a]} onclick={() => act(a)}>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">{#each ACTION_ICONS[a] as d}<path {d} />{/each}</svg>
+        </button>
+      {/each}
     {/if}
   </div>
-  {#if thread}
-    {#each thread.messages as m (m.msgid)}
-      {@const body = bodies[m.msgid]}
-      {#if expanded[m.msgid]}
-        <section class="msg">
-          <header>
-            <div class="who">
-              <!-- bdi: a bidi control in the name must not reorder the address. -->
-              {#if m.draft}<span class="draft">{strings.draftLabel}</span>{/if}
-              <b><bdi>{senderName(m.from)}</bdi></b>
-              {#if m.from.address}<span class="addr"><bdi>{m.from.address}</bdi></span>{/if}
-              {#if m.to.length}<div class="to">{strings.to} {senderNames(m.to.join(', '))}</div>{/if}
-            </div>
-            {#if m.draft}<button class="edit" onclick={() => edit(m)}>{strings.editDraft}</button>{/if}
-            <time class="tabular">{formatFullDate(m.date)}</time>
-          </header>
-          {#if !body || body.state === 'loading'}
-            <p class="note">{strings.loadingBody}</p>
-          {:else if body.state === 'failed'}
-            <p class="note fail">
-              {strings.bodyFailed}
-              <button onclick={() => load(m.msgid)}>{strings.retry}</button>
-            </p>
-          {:else}
-            <div class="tools">
-              <button onclick={() => (plain[m.msgid] = !plain[m.msgid])}>
-                {plain[m.msgid] ? strings.formatted : strings.plainText}
-              </button>
-              {#if body.info.remoteCount > 0 && !images[m.msgid] && !plain[m.msgid]}
-                <span class="blocked">{strings.imagesBlocked(body.info.remoteCount)}</span>
-                <!-- Spam never loads remote content (Rust refuses it too). -->
-                {#if !body.info.spam}
-                  <button onclick={() => (images[m.msgid] = true)}>{strings.showImages}</button>
-                  {#if m.from.address}
-                    <button onclick={() => allow(m)}>{strings.alwaysFor(m.from.address)}</button>
+  <div class="scroll" bind:this={scroller}>
+    <div class="page">
+      <h1>{thread?.subject || (thread ? strings.noSubject : '')}</h1>
+      {#if thread}
+        {#each thread.messages as m (m.msgid)}
+          {@const body = bodies[m.msgid]}
+          {#if expanded[m.msgid]}
+            <section class="msg">
+              <header>
+                <Avatar sender={m.from} size={40} />
+                <div class="who">
+                  <!-- bdi: a bidi control in the name must not reorder the address. -->
+                  <div>
+                    {#if m.draft}<span class="draft">{strings.draftLabel}</span>{/if}
+                    <b><bdi>{senderName(m.from)}</bdi></b>
+                  </div>
+                  <div class="addr">
+                    {#if m.from.address}<bdi>{m.from.address}</bdi>{/if}
+                    {#if m.to.length}<span>{strings.to} {senderNames(m.to.join(', '))}</span>{/if}
+                  </div>
+                </div>
+                <div class="side">
+                  <time class="tabular">{formatFullDate(m.date)}</time>
+                  {#if m.draft}
+                    <button class="edit" onclick={() => edit(m)}>{strings.editDraft}</button>
+                  {:else if body?.state === 'ready'}
+                    <button class="quiet" onclick={() => (plain[m.msgid] = !plain[m.msgid])}>
+                      {plain[m.msgid] ? strings.formatted : strings.plainText}
+                    </button>
                   {/if}
+                </div>
+              </header>
+              {#if !body || body.state === 'loading'}
+                <p class="note">{strings.loadingBody}</p>
+              {:else if body.state === 'failed'}
+                <p class="note fail">
+                  {strings.bodyFailed}
+                  <button onclick={() => load(m.msgid)}>{strings.retry}</button>
+                </p>
+              {:else}
+                {#if body.info.remoteCount > 0 && !images[m.msgid] && !plain[m.msgid]}
+                  <div class="notice">
+                    <span class="blocked">{strings.imagesBlocked(body.info.remoteCount)}</span>
+                    <!-- Spam never loads remote content (Rust refuses it too). -->
+                    {#if !body.info.spam}
+                      <button onclick={() => (images[m.msgid] = true)}>{strings.showImages}</button>
+                      {#if m.from.address}
+                        <button onclick={() => allow(m)}>{strings.alwaysFor(m.from.address)}</button>
+                      {/if}
+                    {/if}
+                  </div>
+                {/if}
+                <MessageFrame msgid={m.msgid} plain={!!plain[m.msgid]} images={!!images[m.msgid]} {onlink} />
+                {#if body.info.attachments.length}
+                  <Attachments msgid={m.msgid} items={body.info.attachments} />
                 {/if}
               {/if}
-            </div>
-            <MessageFrame msgid={m.msgid} plain={!!plain[m.msgid]} images={!!images[m.msgid]} {onlink} />
-            {#if body.info.attachments.length}
-              <Attachments msgid={m.msgid} items={body.info.attachments} />
-            {/if}
+            </section>
+          {:else}
+            <button class="collapsed" onclick={() => open(m)}>
+              <Avatar sender={m.from} size={28} />
+              <b>{#if m.draft}<span class="draft">{strings.draftLabel}</span>{/if}<bdi>{senderName(m.from)}</bdi></b>
+              <span class="snip">{m.snippet ?? ''}</span>
+              <time class="tabular">{formatListDate(m.date, now)}</time>
+            </button>
           {/if}
-        </section>
-      {:else}
-        <button class="collapsed" onclick={() => open(m)}>
-          <b>{#if m.draft}<span class="draft">{strings.draftLabel}</span>{/if}<bdi>{senderName(m.from)}</bdi></b>
-          <span class="snip">{m.snippet ?? ''}</span>
-          <time class="tabular">{formatListDate(m.date, now)}</time>
-        </button>
+        {/each}
+        {#if reply && answered}
+          {#key reply.n}
+            <ReplyBox msgid={answered.msgid} mode={reply.mode} onclose={() => (reply = null)} />
+          {/key}
+        {/if}
       {/if}
-    {/each}
-    {#if reply && answered}
-      {#key reply.n}
-        <ReplyBox msgid={answered.msgid} mode={reply.mode} onclose={() => (reply = null)} />
-      {/key}
-    {/if}
+    </div>
+  </div>
+  {#if answered && !reply}
+    <div class="answer">
+      <button class="main" onclick={() => startReply('reply')}>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5" /><path d="M4 9h10a6 6 0 0 1 6 6v4" /></svg>
+        <span><bdi>{strings.replyTo(senderName(answered.from))}</bdi></span>
+      </button>
+      <button onclick={() => startReply('reply_all')}>{strings.replyAll}</button>
+      <button onclick={() => startReply('forward')}>{strings.forward}</button>
+    </div>
   {/if}
 </article>
 
@@ -234,157 +274,226 @@
 
 <style>
   article {
-    position: absolute;
-    inset: 0;
-    overflow-y: auto;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
     background: var(--bg);
-    padding: 0 24px 40px;
-    -webkit-user-select: text;
-    user-select: text;
   }
   .bar {
-    position: sticky;
-    top: 0;
-    z-index: 1;
+    flex: none;
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 14px 0 12px;
-    background: var(--bg);
+    gap: 4px;
+    height: 52px;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--line);
   }
-  .back {
+  .gap {
+    flex: 1;
+    height: 100%;
+  }
+  .tool {
     flex: none;
-    width: 30px;
-    height: 30px;
+    width: 38px;
+    height: 34px;
+    display: grid;
+    place-items: center;
     border: 0;
     border-radius: 8px;
     background: transparent;
     color: var(--ink2);
-    display: grid;
-    place-items: center;
   }
-  .back:hover {
+  .tool:hover {
     background: var(--hover);
+    color: var(--ink);
   }
-  .back svg {
-    width: 18px;
-    height: 18px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 2;
+  .scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    -webkit-user-select: text;
+    user-select: text;
   }
-  .toolbar .text {
-    border: 1px solid var(--line);
-    border-radius: 14px;
-    background: var(--bg);
-    color: var(--ink2);
-    font: inherit;
-    font-size: 13px;
-    padding: 2px 10px;
-    margin-left: 4px;
-  }
-  .toolbar {
-    margin-left: auto;
-    display: flex;
-    gap: 2px;
+  .page {
+    max-width: 760px;
+    margin: 0 auto;
+    padding: 24px 24px 28px;
   }
   h1 {
-    margin: 0;
-    font: 600 21px/1.3 -apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif;
-    letter-spacing: -0.01em;
+    margin: 0 0 18px;
+    font-size: 24px;
+    line-height: 1.25;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    overflow-wrap: anywhere;
+    text-wrap: balance;
   }
   .msg {
+    padding: 2px 0 14px;
+  }
+  .msg + .msg,
+  .collapsed + .msg {
     border-top: 1px solid var(--line);
-    padding: 16px 0 8px;
+    padding-top: 16px;
   }
   header {
     display: flex;
-    justify-content: space-between;
-    gap: 16px;
-    margin-bottom: 10px;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .who {
+    flex: 1;
+  }
+  .who b {
+    font-weight: 600;
   }
   .addr {
-    color: var(--mute);
     font-size: 13px;
-    margin-left: 6px;
+    color: var(--mute);
+    overflow-wrap: anywhere;
   }
-  .to {
-    color: var(--mute);
-    font-size: 13px;
+  .side {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 1px;
   }
   time {
-    color: var(--mute);
     font-size: 13px;
+    color: var(--mute);
     white-space: nowrap;
   }
-  .tools {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 10px;
-    font-size: 13px;
+  .quiet {
+    border: 0;
+    padding: 0;
+    background: none;
+    font-size: 12px;
+    color: var(--acc);
+  }
+  .quiet:hover {
+    text-decoration: underline;
   }
   .draft {
     margin-right: 6px;
-    color: var(--warn);
     font-size: 13px;
     font-weight: 600;
-  }
-  .edit {
-    align-self: flex-start;
-    margin-left: auto;
+    color: var(--warn);
   }
   .edit,
-  .tools button,
   .fail button {
     border: 1px solid var(--line);
-    border-radius: 6px;
+    border-radius: 7px;
     background: var(--bg);
-    padding: 2px 10px;
+    padding: 3px 11px;
     font-size: 13px;
     color: var(--ink2);
   }
-  .tools button:hover {
+  .edit:hover,
+  .fail button:hover {
     background: var(--hover);
   }
+  .notice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 4px;
+    margin-bottom: 16px;
+    padding: 5px 5px 5px 14px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--list);
+    font-size: 13px;
+    color: var(--ink2);
+  }
   .blocked {
-    color: var(--mute);
-    margin-left: 6px;
+    flex: 1 1 150px;
+  }
+  .notice button {
+    max-width: 100%;
+    min-height: 30px;
+    padding: 3px 10px;
+    border: 0;
+    border-radius: 7px;
+    background: none;
+    font-weight: 600;
+    color: var(--acc);
+    overflow-wrap: anywhere;
+    text-align: left;
+  }
+  .notice button:hover {
+    background: var(--hover);
   }
   .note {
     color: var(--mute);
-    font-size: 16px;
   }
   .fail {
-    color: var(--warn);
     display: flex;
-    gap: 12px;
     align-items: center;
+    gap: 12px;
+    color: var(--warn);
   }
   .collapsed {
-    display: grid;
-    grid-template-columns: 180px minmax(0, 1fr) auto;
-    gap: 16px;
     width: 100%;
-    text-align: left;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 9px 6px;
     border: 0;
     border-top: 1px solid var(--line);
     background: transparent;
-    padding: 11px 0;
+    text-align: left;
     color: var(--ink2);
   }
   .collapsed:hover {
     background: var(--hover);
   }
-  .collapsed > * {
-    white-space: nowrap;
+  .collapsed b,
+  .snip {
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .collapsed b {
+    flex: 0 1 auto;
+    max-width: 45%;
     font-weight: 600;
   }
   .snip {
+    flex: 1;
     color: var(--mute);
+  }
+  .answer {
+    flex: none;
+    width: 100%;
+    max-width: 760px;
+    margin: 0 auto;
+    display: flex;
+    gap: 8px;
+    padding: 10px 24px 20px;
+  }
+  .answer button {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    height: 44px;
+    padding: 0 15px;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    background: var(--bg);
+    color: var(--ink2);
+  }
+  .answer button:hover {
+    background: var(--hover);
+  }
+  .answer .main {
+    flex: 1;
+  }
+  .main span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 </style>

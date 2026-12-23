@@ -1,21 +1,24 @@
-/* Design tokens (spec §3, mockup direction-v3). System font, one blue
-   accent, no purple, no gradients. Theme follows macOS. */
+/* Design tokens (docs/ui-translate-plan.md, phase 1). System font, one blue
+   accent, no purple, no gradients. The theme is the window's own: Rust sets
+   it (settings.json), so mail frames follow it too. */
 :root {
   --bg: #ffffff;
-  --side: #f5f5f4;
-  --ink: #1c1c1e;
-  --ink2: #48484a;
-  --mute: #6c6c70;
-  --line: #e8e8e6;
-  --hover: #f7f7f6;
-  --sel: #eef3fc;
-  --acc: #0a63d1;
-  --accbg: #e6efff;
+  --side: #eceff3;
+  --list: #f8f9fb;
+  --ink: #17202b;
+  --ink2: #435060;
+  --mute: #56626f;
+  --line: #dfe4ea;
+  --hover: #e6eaef;
+  --sel: #d9e6fb;
+  --acc: #0b5fcc;
+  --onacc: #ffffff;
+  --accbg: #d9e6fb;
   --accink: #0a4fb0;
   --hit: #ffe9a3;
-  --hitink: #1c1c1e;
-  --card: #f6f6f5;
-  --field: #efefee;
+  --hitink: #17202b;
+  --card: #f3f5f8;
+  --field: #e1e6ec;
   --warn: #b3261e;
   --warnbg: #fdecea;
   color-scheme: light dark;
@@ -23,21 +26,23 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #1e1e20;
-    --side: #18181a;
-    --ink: #ececee;
-    --ink2: #c7c7cc;
-    --mute: #98989f;
-    --line: #2e2e31;
-    --hover: #262629;
-    --sel: #22304a;
-    --acc: #4c9bff;
-    --accbg: #1f3352;
-    --accink: #a9ccff;
+    --bg: #1e242b;
+    --side: #12161b;
+    --list: #181d23;
+    --ink: #edf1f5;
+    --ink2: #c2cad3;
+    --mute: #9ca8b4;
+    --line: #2b323a;
+    --hover: #28303a;
+    --sel: #243a5c;
+    --acc: #5aa2ff;
+    --onacc: #0b1420;
+    --accbg: #243a5c;
+    --accink: #b5d2ff;
     --hit: #6b5412;
     --hitink: #fff4cc;
-    --card: #26262a;
-    --field: #2a2a2d;
+    --card: #262d35;
+    --field: #2a313a;
     --warn: #ff8a80;
     --warnbg: #3a2020;
   }
@@ -55,7 +60,7 @@ body {
   overflow: hidden;
   background: var(--bg);
   color: var(--ink);
-  font: 15px/1.5 -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
+  font: 14px/1.45 -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
   -webkit-user-select: none;
   user-select: none;
@@ -67,6 +72,11 @@ button {
   color: inherit;
 }
 
+button:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: -2px;
+}
+
 mark {
   background: var(--hit);
   color: var(--hitink);
@@ -76,4 +86,16 @@ mark {
 
 .tabular {
   font-variant-numeric: tabular-nums;
+}
+
+/* Line icons, 24x24 view box. */
+svg.icon {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
