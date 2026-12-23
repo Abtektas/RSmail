@@ -5,9 +5,23 @@ use rusqlite::Connection;
 use std::path::Path;
 
 /// Migration `i` takes the schema from version `i` to `i + 1`.
-const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9];
+const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10];
 
 pub const LATEST: i64 = MIGRATIONS.len() as i64;
+
+/// The translation of a mail into one language: the JSON map of
+/// `render::Texts`, not a document. It goes with the message. A row of
+/// another `source` or `version` is out of date and gets replaced.
+const V10: &str = r#"
+CREATE TABLE translations (
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    target     TEXT NOT NULL,
+    source     TEXT NOT NULL,
+    version    INTEGER NOT NULL,
+    texts      TEXT NOT NULL,
+    PRIMARY KEY (message_id, target)
+);
+"#;
 
 /// Set when Gmail's copy of a draft was sent or deleted there while the
 /// draft had edits Gmail did not: sending it could send the mail twice.
@@ -374,6 +388,11 @@ mod tests {
             upgraded(&[V1, V2, V3, V4, V5, V6, V7, V8], 8),
             fresh,
             "main at 8"
+        );
+        assert_eq!(
+            upgraded(&[V1, V2, V3, V4, V5, V6, V7, V8, V9], 9),
+            fresh,
+            "main at 9"
         );
         assert_eq!(upgraded(&[V1, V2, V3, V6], 4), fresh, "early compose");
         assert_eq!(

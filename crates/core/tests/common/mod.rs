@@ -11,8 +11,9 @@ pub struct Fixture {
     pub all_mail: FolderId,
 }
 
-/// Takes back migrations 9 and 8, for tests that build an older database.
-pub const UNDO_V9_V8: &str = "
+/// Takes back migrations 10 to 8, for tests that build an older database.
+pub const UNDO_V10_TO_V8: &str = "
+    DROP TABLE translations;
     ALTER TABLE drafts DROP COLUMN removed;
     DROP TABLE draft_trash;
     DROP INDEX drafts_remote;

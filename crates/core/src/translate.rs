@@ -1,7 +1,8 @@
 //! Translation of a mail on this Mac. No text leaves it.
 //!
 //! [`crate::render::render_translated`] builds the translated document and
-//! [`with_macos`] is the translator it uses in the app.
+//! [`with_macos`] is the translator it uses in the app;
+//! [`crate::store::Store::translation`] keeps the texts.
 
 use crate::mime::ParsedMessage;
 use crate::{CoreError, Result, render};
