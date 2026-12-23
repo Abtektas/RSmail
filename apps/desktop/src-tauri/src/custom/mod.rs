@@ -210,6 +210,27 @@ mod tests {
         consent(user.run("a", &m).await);
     }
 
+    /// The examples of the documentation are what the parsers take.
+    #[test]
+    fn the_documented_examples_work() {
+        let doc = include_str!("../../../../../docs/customising.md");
+        let examples: Vec<_> = doc
+            .split("```toml\n")
+            .skip(1)
+            .map(|rest| rest.split("```").next().unwrap())
+            .collect();
+        let [commands, theme] = examples[..] else {
+            panic!("{} examples", examples.len())
+        };
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(commands::FILE), commands).unwrap();
+        std::fs::write(dir.path().join(theme::FILE), theme).unwrap();
+        let list = UserCommands::new(dir.path().to_owned()).list();
+        assert_eq!((list.commands.len(), list.problems.len()), (2, 0));
+        let theme = theme::load(dir.path()).unwrap();
+        assert_eq!((theme.light.len(), theme.sizes.len()), (2, 2));
+    }
+
     /// The window reads these names.
     #[test]
     fn outcomes_have_a_kind() {
