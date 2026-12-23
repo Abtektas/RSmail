@@ -231,12 +231,15 @@ where
         let lock = SyncLock::acquire(&self.data_dir)?;
         let store = Store::open(&self.db_path())?;
         let connect = self.connect.clone();
-        // Old snippets are repaired beside the sync, so neither waits.
+        // Old snippets and search entries are repaired beside the sync, so
+        // neither waits.
         let mut repair_store = Store::open(&self.db_path())?;
         let (blobs, bus) = (self.blobs.clone(), self.bus.clone());
         std::thread::spawn(move || {
-            // Best effort: after an error the next start tries again.
-            let _ = repair::rebuild_snippets(&mut repair_store, &blobs, &bus);
+            // After an error the next start tries again.
+            if let Err(e) = repair::rebuild_body_text(&mut repair_store, &blobs, &bus) {
+                tracing::warn!(class = e.class(), "body text repair stopped");
+            }
         });
         Ok(Scheduler::spawn(
             self.cfg.clone(),

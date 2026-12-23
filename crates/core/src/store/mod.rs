@@ -482,6 +482,7 @@ impl Store {
             .parts
             .iter()
             .any(|p| p.disposition == Disposition::Attachment);
+        let text = parsed.text.as_deref().map(crate::mime::readable_text);
         tx.execute(
             "UPDATE messages SET raw_blob = ?2, body_state = ?3, snippet = ?4, has_attachments = ?5
              WHERE id = ?1",
@@ -489,11 +490,11 @@ impl Store {
                 id,
                 raw.0,
                 state.as_str(),
-                parsed.text.as_deref().map(snippet),
+                text.as_deref().map(snippet),
                 has_attachments
             ],
         )?;
-        index_fts(&tx, id, parsed.text.as_deref())?;
+        index_fts(&tx, id, text.as_deref())?;
         tx.commit()?;
         Ok(())
     }
@@ -531,18 +532,12 @@ impl Store {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
-    /// Stored snippets that may hold markup or entities, as `(id, raw_blob)`,
-    /// for ids above `after_id`.
-    pub(crate) fn markup_snippet_blobs(
-        &self,
-        after_id: i64,
-        limit: u32,
-    ) -> Result<Vec<(i64, BlobHash)>> {
+    /// Messages with a raw blob, as `(id, raw_blob)`, for ids above
+    /// `after_id`.
+    pub(crate) fn body_blobs(&self, after_id: i64, limit: u32) -> Result<Vec<(i64, BlobHash)>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT id, raw_blob FROM messages
-             WHERE id > ?1 AND raw_blob IS NOT NULL
-               AND (snippet LIKE '%<%' OR snippet LIKE '%&%;%')
-             ORDER BY id LIMIT ?2",
+             WHERE id > ?1 AND raw_blob IS NOT NULL ORDER BY id LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![after_id, limit], |r| {
             Ok((r.get(0)?, BlobHash(r.get(1)?)))
@@ -550,25 +545,32 @@ impl Store {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
-    /// Replaces the snippets given as `(id, raw_blob, snippet)`, unless a
-    /// message got another body meanwhile. Returns the `gm_thrid`s of the
-    /// rows changed.
-    pub(crate) fn replace_snippets(
+    /// Makes the snippet and the search entry again from readable body text
+    /// given as `(id, raw_blob, text)`, unless a message got another body
+    /// meanwhile. Returns the `gm_thrid`s whose snippet changed.
+    pub(crate) fn replace_body_text(
         &mut self,
         rows: &[(i64, BlobHash, String)],
     ) -> Result<Vec<u64>> {
         let tx = write_tx(&mut self.conn)?;
         let mut touched = BTreeSet::new();
-        for (id, raw, new) in rows {
-            let thrid: Option<i64> = tx
+        for (id, raw, text) in rows {
+            let row: Option<(i64, Option<String>)> = tx
                 .prepare_cached(
-                    "UPDATE messages SET snippet = ?3
-                     WHERE id = ?1 AND raw_blob = ?2 AND snippet IS NOT ?3
-                     RETURNING gm_thrid",
+                    "SELECT gm_thrid, snippet FROM messages WHERE id = ?1 AND raw_blob = ?2",
                 )?
-                .query_row(params![id, raw.0, new], |r| r.get(0))
+                .query_row(params![id, raw.0], |r| Ok((r.get(0)?, r.get(1)?)))
                 .optional()?;
-            touched.extend(thrid.map(|t| t as u64));
+            let Some((thrid, old)) = row else {
+                continue;
+            };
+            let new = snippet(text);
+            if old.as_deref() != Some(new.as_str()) {
+                tx.prepare_cached("UPDATE messages SET snippet = ?2 WHERE id = ?1")?
+                    .execute(params![id, new])?;
+                touched.insert(thrid as u64);
+            }
+            index_fts(&tx, *id, Some(text))?;
         }
         tx.commit()?;
         Ok(touched.into_iter().collect())
@@ -1410,7 +1412,7 @@ fn set_labels(tx: &Transaction, acct: AccountId, message_id: i64, labels: &[Stri
 }
 
 /// The first ~200 characters of the readable body, whitespace collapsed.
-pub(crate) fn snippet(text: &str) -> String {
+fn snippet(text: &str) -> String {
     // Mailers pad their preview line with words that show nothing.
     let invisible = |c| {
         matches!(
@@ -1418,8 +1420,7 @@ pub(crate) fn snippet(text: &str) -> String {
             '\u{ad}' | '\u{34f}' | '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}'
         )
     };
-    crate::mime::readable_text(text)
-        .split_whitespace()
+    text.split_whitespace()
         .filter(|word| !word.chars().all(invisible))
         .collect::<Vec<_>>()
         .join(" ")
