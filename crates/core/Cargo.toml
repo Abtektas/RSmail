@@ -42,8 +42,13 @@ unicode-normalization = "0.1"
 webpki-roots = "1.0.12"
 zstd = "0.14.5"
 
+[[test]]
+name = "translate_macos"
+harness = false
+
 [dev-dependencies]
 base64 = "0.23.1"
+libtest-mimic = "0.8"
 rsmail-core = { path = ".", features = ["testing"] }
 sha2 = "0.11.3"
 tempfile = "3.27.0"

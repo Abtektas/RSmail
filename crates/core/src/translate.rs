@@ -3,7 +3,8 @@
 //! [`crate::render::render_translated`] builds the translated document and
 //! [`with_macos`] is the translator it uses in the app.
 
-use crate::{CoreError, Result};
+use crate::mime::ParsedMessage;
+use crate::{CoreError, Result, render};
 use rsmail_apple_bridge as bridge;
 
 pub use bridge::{Availability, Cancel, Outcome, Stopped};
@@ -27,4 +28,23 @@ pub fn with_macos<'a>(
     cancel: &'a Cancel,
 ) -> impl FnMut(&[String]) -> Result<Outcome<Vec<String>>> + 'a {
     move |texts| bridge::translate(texts, source, target, cancel).map_err(|_| CoreError::Translate)
+}
+
+/// Shorter or less certain than this, a guess is wrong too often: "Ses vi i
+/// morgen?" (Norwegian) is Danish with 0.82. No guess is better, because a
+/// translation from the wrong language looks right.
+const MIN_LETTERS: usize = 12;
+const MIN_LIKELY: f64 = 0.85;
+
+/// The language of a mail as a BCP 47 code (`nb`, `tr`, `en`), or `None` when
+/// it is not clear. Any thread may call it.
+pub fn language(parsed: &ParsedMessage) -> Option<String> {
+    // A few paragraphs are enough.
+    let text: String = render::reading_text(parsed).chars().take(4000).collect();
+    if text.chars().filter(|c| c.is_alphabetic()).count() < MIN_LETTERS {
+        return None;
+    }
+    bridge::language(&text)
+        .filter(|(_, likely)| *likely >= MIN_LIKELY)
+        .map(|(code, _)| code)
 }

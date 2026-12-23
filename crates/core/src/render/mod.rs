@@ -80,6 +80,16 @@ pub fn render_translated(
     Ok(Outcome::Done(document(body)))
 }
 
+/// The text of a mail for finding its language: without addresses and, if
+/// there is enough else, without quoted history.
+pub(crate) fn reading_text(parsed: &ParsedMessage) -> String {
+    let opts = RenderOpts {
+        plain: false,
+        remote: RemotePolicy::Block,
+    };
+    translate::reading_text(&body(parsed, 0, &opts).html)
+}
+
 /// The sanitised content of a mail, before [`document`] wraps it.
 struct Body {
     html: String,

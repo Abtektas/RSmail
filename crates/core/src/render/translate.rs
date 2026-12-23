@@ -552,6 +552,36 @@ fn list_links(block: &Tagged, out: &mut [String]) {
     out[block.tokens.end - 1].push_str(&list);
 }
 
+/// The text of a body as the reader sees it, for finding its language:
+/// without addresses, and without quoted history if there is enough else.
+pub(super) fn reading_text(html: &str) -> String {
+    let tokens = tokens(html);
+    let words = |tokens: &[Token], quotes: bool| {
+        let mut out = String::new();
+        for block in blocks(tokens) {
+            let text = text_of(tokens, block.tokens);
+            if !quotes && text.trim_start().starts_with('>') {
+                continue;
+            }
+            for word in text.split_whitespace().filter(|w| !is_address(w)) {
+                out.push_str(word);
+                out.push(' ');
+            }
+        }
+        out
+    };
+    let fold = tokens
+        .iter()
+        .position(|t| t.raw().starts_with("<details class=\"q\""))
+        .unwrap_or(tokens.len());
+    let new = words(&tokens[..fold], false);
+    if new.chars().filter(|c| c.is_alphabetic()).count() >= 20 {
+        new
+    } else {
+        words(&tokens, true)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

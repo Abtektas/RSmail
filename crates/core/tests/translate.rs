@@ -4,7 +4,7 @@ use rsmail_core::mime::{self, ParsedMessage};
 use rsmail_core::render::{
     FRAME_SCRIPT, RemotePolicy, RenderOpts, Rendered, Texts, render, render_translated,
 };
-use rsmail_core::translate::{Outcome, Stopped};
+use rsmail_core::translate::{Outcome, Stopped, language};
 
 fn corpus() -> Vec<(String, ParsedMessage)> {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus");
@@ -193,4 +193,34 @@ fn a_cancel_ends_the_work() {
     });
     assert_eq!(result.unwrap(), Outcome::Stopped(Stopped::Cancelled));
     assert_eq!(calls, 2);
+}
+
+#[test]
+fn finds_the_language_of_the_new_text() {
+    let mail = |text: &str| ParsedMessage {
+        text: Some(text.into()),
+        ..Default::default()
+    };
+    let english = "> We could meet on Thursday to talk about the garden and the new fence.\n";
+    let norwegian = "Hei! Det passer fint for meg på torsdag, så da sees vi i hagen.\n";
+    let reply = format!("{norwegian}\n{}", english.repeat(20));
+    assert_eq!(language(&mail(&reply)).as_deref(), Some("nb"));
+    assert_eq!(language(&mail(&english.repeat(2))).as_deref(), Some("en"));
+    let html = ParsedMessage {
+        html: Some(format!(
+            "<p>Merhaba, perşembe günü bahçede buluşmak bana uyar.</p><div class=\"gmail_quote\">{}</div>",
+            english.replace('>', "").repeat(20)
+        )),
+        ..Default::default()
+    };
+    assert_eq!(language(&html).as_deref(), Some("tr"));
+    for unclear in [
+        "",
+        "Ok",
+        "Ses vi i morgen?",
+        "12 345",
+        "https://example.com/a/long/address/in/english",
+    ] {
+        assert_eq!(language(&mail(unclear)), None, "{unclear}");
+    }
 }
