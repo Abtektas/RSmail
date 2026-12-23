@@ -1,7 +1,7 @@
 mod common;
 
 use common::{fixture, meta};
-use rsmail_core::store::{Category, Flags, Store, ThreadCursor, View};
+use roligmail_core::store::{Category, Flags, Store, ThreadCursor, View};
 use std::collections::HashSet;
 
 fn pragma<T: rusqlite::types::FromSql>(path: &std::path::Path, name: &str) -> T {
@@ -144,8 +144,8 @@ fn folder_state_roundtrip() {
     assert_eq!(f.store.folder_state(f.all_mail).unwrap(), s);
 }
 
-fn body(text: &str) -> rsmail_core::mime::ParsedMessage {
-    rsmail_core::mime::ParsedMessage {
+fn body(text: &str) -> roligmail_core::mime::ParsedMessage {
+    roligmail_core::mime::ParsedMessage {
         text: Some(text.into()),
         html: None,
         parts: vec![],
@@ -155,7 +155,7 @@ fn body(text: &str) -> rsmail_core::mime::ParsedMessage {
 
 #[test]
 fn thread_row_has_newest_snippet() {
-    use rsmail_core::blobs::BlobHash;
+    use roligmail_core::blobs::BlobHash;
     let mut f = fixture();
     let metas = [
         meta(1, 7, 100, Flags::empty(), &["\\Inbox"]),
@@ -243,7 +243,7 @@ fn unread_of_keeps_threads_with_unread_mail_in_the_view() {
 
 #[test]
 fn thread_row_flags_attachments() {
-    use rsmail_core::blobs::BlobHash;
+    use roligmail_core::blobs::BlobHash;
     let mut f = fixture();
     let metas = [
         meta(1, 7, 100, Flags::empty(), &["\\Inbox"]),
@@ -251,13 +251,13 @@ fn thread_row_flags_attachments() {
     ];
     f.store.upsert_messages(f.acct, f.all_mail, &metas).unwrap();
     let mut with_pdf = body("see file");
-    with_pdf.parts.push(rsmail_core::mime::PartInfo {
+    with_pdf.parts.push(roligmail_core::mime::PartInfo {
         idx: 1,
         mime: "application/pdf".into(),
         filename: Some("a.pdf".into()),
         size: 10,
         content_id: None,
-        disposition: rsmail_core::mime::Disposition::Attachment,
+        disposition: roligmail_core::mime::Disposition::Attachment,
     });
     let h = BlobHash("00".into());
     f.store.store_body(f.acct, 1, &h, 1, &with_pdf).unwrap();
@@ -325,7 +325,7 @@ fn sender_fields_stored_and_filled_on_refetch() {
 
 #[test]
 fn a_translation_is_kept_until_its_message_goes() {
-    use rsmail_core::render::Texts;
+    use roligmail_core::render::Texts;
     let mut f = fixture();
     let all = [
         meta(1, 1, 100, Flags::empty(), &[]),

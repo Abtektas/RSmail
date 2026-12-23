@@ -1,14 +1,14 @@
-# Customising RSmail
+# Customising Roligmail
 
 Two files add your own commands and colours. Both are optional and live in
-RSmail's data folder, `~/Library/Application Support/mailclient/`.
+Roligmail's data folder, `~/Library/Application Support/mailclient/`.
 
-RSmail reads them again whenever its window comes to the front. **Settings**
+Roligmail reads them again whenever its window comes to the front. **Settings**
 has a button for the folder and lists every mistake.
 
-RSmail reads a file only if it is a regular file that belongs to you and that
+Roligmail reads a file only if it is a regular file that belongs to you and that
 nobody else can change. A symbolic link is refused, also for the folder. If
-RSmail says that other users can change the file, run `chmod go-w` on it.
+Roligmail says that other users can change the file, run `chmod go-w` on it.
 
 ## commands.toml
 
@@ -43,7 +43,7 @@ args = ["run", "Mail to task", "--input-path", "-"]
 | `input` | no | `"json"` (default) or `"text"` |
 
 An entry with a mistake is reported and left out; the others still work. That
-includes an unknown field, a key that RSmail or macOS already uses, and an id
+includes an unknown field, a key that Roligmail or macOS already uses, and an id
 or key that an entry further up has. A mistake in the TOML itself, such as a
 missing quote, stops the whole file.
 
@@ -72,22 +72,22 @@ shell command, a file name or a script.
 - In the folder `/`, with only `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG` and
   `PATH=/usr/bin:/bin:/usr/sbin:/sbin` set. Use full paths for anything else,
   such as programs from Homebrew.
-- For at most 60 seconds and with at most 1 MB of output. Then RSmail ends the
+- For at most 60 seconds and with at most 1 MB of output. Then Roligmail ends the
   program and what it started. Helpers still running after the program itself
   has ended are ended too.
 - One command at a time.
 
 What the program writes to standard output is shown as plain text. If it ends
-with an error, RSmail shows that along with its standard error.
+with an error, Roligmail shows that along with its standard error.
 
 ### Consent
 
-Before a command runs for the first time, RSmail shows the program and its
+Before a command runs for the first time, Roligmail shows the program and its
 arguments and asks. **A command can do anything you can do, and can pass the
 mail on.** Agree only if you know what the program does.
 
 Any change to an entry asks again. A change inside the program file does not:
-RSmail knows the entry, not what the program contains. It does refuse a
+Roligmail knows the entry, not what the program contains. It does refuse a
 program file that other users can change.
 
 Your answers are in `command-consent.json` in the same folder. Delete that file
@@ -127,6 +127,6 @@ accepted. Leave out what you do not want to change.
 | `list-width`: widest the list gets | 300 | 560 |
 | `reading-width`: widest a mail gets | 480 | 1200 |
 
-One mistake and RSmail keeps its own look, with a message on what is wrong.
+One mistake and Roligmail keeps its own look, with a message on what is wrong.
 Text size and row density are in the settings, not here. A mail keeps its own
 text colours, so keep `bg` light in `[light]` and dark in `[dark]`.

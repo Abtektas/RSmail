@@ -6,7 +6,7 @@
 //! the extra search is cheap and safe); only if Gmail does not have it is it
 //! sent again.
 //!
-//! The draft is checked too: if Gmail no longer has it as RSmail knows it,
+//! The draft is checked too: if Gmail no longer has it as Roligmail knows it,
 //! the mail is held back. The phone can still send it right after that
 //! check; IMAP has no lock against it.
 

@@ -4,17 +4,17 @@
 mod common;
 
 use common::{Fixture, fixture};
-use rsmail_core::CoreError;
-use rsmail_core::blobs::BlobStore;
-use rsmail_core::compose::import::{digest, import};
-use rsmail_core::compose::mime::{ComposeError, build, build_draft};
-use rsmail_core::compose::{AttachmentRef, Draft, DraftId};
-use rsmail_core::events::{CoreEvent, EventBus};
-use rsmail_core::gmail::SpecialUse;
-use rsmail_core::outbox::send_due;
-use rsmail_core::store::{OutboxId, RemoteDraft};
-use rsmail_core::sync::{drafts, incremental, initial};
-use rsmail_core::testing::{FakeImap, FakeSmtp};
+use roligmail_core::CoreError;
+use roligmail_core::blobs::BlobStore;
+use roligmail_core::compose::import::{digest, import};
+use roligmail_core::compose::mime::{ComposeError, build, build_draft};
+use roligmail_core::compose::{AttachmentRef, Draft, DraftId};
+use roligmail_core::events::{CoreEvent, EventBus};
+use roligmail_core::gmail::SpecialUse;
+use roligmail_core::outbox::send_due;
+use roligmail_core::store::{OutboxId, RemoteDraft};
+use roligmail_core::sync::{drafts, incremental, initial};
+use roligmail_core::testing::{FakeImap, FakeSmtp};
 
 const ME: &str = "user@example.com";
 /// Later than any upload pause or retry in these tests.
@@ -79,7 +79,7 @@ impl Env {
     }
 
     /// The draft steps of one sync pass.
-    async fn try_sync(&mut self) -> rsmail_core::Result<()> {
+    async fn try_sync(&mut self) -> roligmail_core::Result<()> {
         let (imap, st, acct) = (&mut self.imap, &mut self.f.store, self.f.acct);
         drafts::recover(imap, st, &self.blobs, acct, ME).await?;
         incremental::shallow(imap, st, acct).await?;
@@ -305,7 +305,7 @@ async fn draft_with_a_lost_file_does_not_stop_the_others() {
     let mut e = env().await;
     let mut broken = text("broken", "x");
     broken.attachments = vec![AttachmentRef {
-        blob: rsmail_core::blobs::BlobHash("ab".repeat(32)),
+        blob: roligmail_core::blobs::BlobHash("ab".repeat(32)),
         name: "a".into(),
         mime: "text/plain".into(),
         size: 1,
@@ -478,12 +478,12 @@ async fn stale_local_list_does_not_delete_a_draft() {
 
 /// Recorded in spike S9: Gmail web saves a draft again when it is only
 /// opened, with other HTML.
-const OURS: &str = "<p>Typed text, revision 2.</p><p><img src=\"cid:img1@rsmail.test\"></p>\
+const OURS: &str = "<p>Typed text, revision 2.</p><p><img src=\"cid:img1@roligmail.test\"></p>\
     <!--rsmail-quote--><p>On Monday, a test wrote:</p><blockquote class=\"gmail_quote\" \
     style=\"margin:0 0 0 .8ex\"><table><tr><td style=\"color:#c00\">Quoted cell</td></tr>\
     </table></blockquote>";
 const WEB: &str = "<div dir=\"ltr\"><p>Typed text, revision 2.</p><p>\
-    <img src=\"cid:img1@rsmail.test\" data-surl=\"cid:img1@rsmail.test\"></p>\
+    <img src=\"cid:img1@roligmail.test\" data-surl=\"cid:img1@roligmail.test\"></p>\
     <p>On Monday, a test wrote:</p><blockquote class=\"gmail_quote\" \
     style=\"margin:0 0 0 .8ex\"><table><tbody><tr><td style=\"color:#c00\">Quoted cell</td>\
     </tr></tbody></table></blockquote></div>";
@@ -496,7 +496,7 @@ fn with_image(e: &Env, html: &str) -> Draft {
             name: "img1.png".into(),
             mime: "image/png".into(),
             size: 9,
-            content_id: Some("img1@rsmail.test".into()),
+            content_id: Some("img1@roligmail.test".into()),
         }],
         ..text("Rewrite", "")
     }
@@ -904,7 +904,7 @@ fn digest_sees_every_kind_of_edit() {
     other.bcc = vec!["x@example.com".into()];
     let mut file = d.clone();
     file.attachments = vec![AttachmentRef {
-        blob: rsmail_core::blobs::BlobHash("ab".repeat(32)),
+        blob: roligmail_core::blobs::BlobHash("ab".repeat(32)),
         name: "a".into(),
         mime: "text/plain".into(),
         size: 1,

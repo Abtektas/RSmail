@@ -16,7 +16,7 @@ fn main() {
         println!("cargo:rerun-if-env-changed={var}");
     }
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap();
-    assert_eq!(os, "macos", "rsmail-apple-bridge builds for macOS only");
+    assert_eq!(os, "macos", "roligmail-apple-bridge builds for macOS only");
 
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let arch = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
@@ -39,18 +39,23 @@ fn main() {
             "-wmo",
             "-O",
         ])
-        .args(["-swift-version", "5", "-module-name", "RSmailAppleBridge"])
+        .args([
+            "-swift-version",
+            "5",
+            "-module-name",
+            "RoligmailAppleBridge",
+        ])
         .arg("-target")
         .arg(format!("{arch}-apple-macosx{}", deployment_target()))
         .arg("-sdk")
         .arg(&sdk)
         .arg("-o")
-        .arg(out.join("librsmail_apple_bridge_swift.a"))
+        .arg(out.join("libroligmail_apple_bridge_swift.a"))
         .arg(SOURCE));
 
     let sdk_swift = sdk.join("usr/lib/swift");
     link_system_concurrency(&sdk_swift, &out);
-    println!("cargo:rustc-link-lib=static=rsmail_apple_bridge_swift");
+    println!("cargo:rustc-link-lib=static=roligmail_apple_bridge_swift");
     // `out` first: its Concurrency library must win over the one of the SDK.
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-search=native={}", sdk_swift.display());
@@ -82,7 +87,7 @@ fn link_system_concurrency(sdk_swift: &Path, out: &Path) {
     let from = sdk_swift.join(CONCURRENCY);
     let text = std::fs::read_to_string(&from)
         .unwrap_or_else(|e| panic!("cannot read {}: {e}", from.display()));
-    let text = text.replace("$ld$previous$@rpath/", "$rsmail$unused$@rpath/");
+    let text = text.replace("$ld$previous$@rpath/", "$roligmail$unused$@rpath/");
     assert!(
         text.contains("'/usr/lib/swift/libswift_Concurrency.dylib'"),
         "unexpected contents of {}",

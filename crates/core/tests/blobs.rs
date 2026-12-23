@@ -1,4 +1,4 @@
-use rsmail_core::blobs::{BlobHash, BlobStore};
+use roligmail_core::blobs::{BlobHash, BlobStore};
 
 fn store() -> (tempfile::TempDir, BlobStore) {
     let dir = tempfile::tempdir().unwrap();

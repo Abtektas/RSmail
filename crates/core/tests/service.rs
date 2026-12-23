@@ -1,13 +1,13 @@
 mod common;
 
 use common::meta;
-use rsmail_core::CoreError;
-use rsmail_core::compose::{Draft, DraftKind};
-use rsmail_core::events::CoreEvent;
-use rsmail_core::service::{MailService, Show};
-use rsmail_core::store::{Action, Category, Flags, Scope, Store, View};
-use rsmail_core::testing::{FakeImap, FakeSmtp};
-use rsmail_core::translate::Outcome;
+use roligmail_core::CoreError;
+use roligmail_core::compose::{Draft, DraftKind};
+use roligmail_core::events::CoreEvent;
+use roligmail_core::service::{MailService, Show};
+use roligmail_core::store::{Action, Category, Flags, Scope, Store, View};
+use roligmail_core::testing::{FakeImap, FakeSmtp};
+use roligmail_core::translate::Outcome;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -156,7 +156,7 @@ async fn readonly_open_does_not_block_writer() {
 
 #[test]
 fn lock_released_on_drop_and_exclusive() {
-    use rsmail_core::lock::SyncLock;
+    use roligmail_core::lock::SyncLock;
     let dir = tempfile::tempdir().unwrap();
     let first = SyncLock::acquire(dir.path()).unwrap();
     assert!(matches!(
@@ -181,7 +181,7 @@ async fn start_sync_twice_is_busy() {
 
 mod reader {
     use super::*;
-    use rsmail_core::gmail::SpecialUse;
+    use roligmail_core::gmail::SpecialUse;
 
     fn corpus(name: &str) -> Vec<u8> {
         std::fs::read(format!(
@@ -335,7 +335,7 @@ mod reader {
 
     #[tokio::test]
     async fn remote_image_needs_an_allowing_render() {
-        use rsmail_core::blobs::BlobStore;
+        use roligmail_core::blobs::BlobStore;
         let dir = tempfile::tempdir().unwrap();
         let fake = reader_box();
         let svc = service(&dir, &fake);
@@ -343,7 +343,7 @@ mod reader {
         svc.get_message_body(20).await.unwrap();
         // Cache image 0 so the allowed call needs no network.
         let parsed = svc.cached_body(20).unwrap().unwrap();
-        let url = rsmail_core::render::remote_urls(&parsed).remove(0);
+        let url = roligmail_core::render::remote_urls(&parsed).remove(0);
         let h = BlobStore::new(dir.path().join("remote"))
             .put(b"GIF89a")
             .unwrap();
@@ -398,7 +398,7 @@ mod reader {
         assert_eq!(info, *part);
         assert_eq!(
             bytes,
-            rsmail_core::mime::part_bytes(&corpus("apple-inline-image.eml"), part.idx).unwrap()
+            roligmail_core::mime::part_bytes(&corpus("apple-inline-image.eml"), part.idx).unwrap()
         );
         assert!(matches!(svc.attachment(21, 999), Err(CoreError::NotFound)));
     }
@@ -668,7 +668,7 @@ async fn sent_mail_uses_the_name_of_earlier_sent_mail() {
     };
     add(1, "Old Name <user@example.com>", "\\Sent");
     add(2, "Şule User <User@Example.com>", "\\Sent");
-    add(3, "user@example.com", "\\Sent"); // as RSmail sent it before
+    add(3, "user@example.com", "\\Sent"); // as Roligmail sent it before
     add(4, "Alias <alias@example.com>", "\\Sent");
     add(5, "Mallory <user@example.com>", "\\Inbox"); // forged, received
     let smtp = FakeSmtp::new();
@@ -752,7 +752,7 @@ async fn forward_keeps_cid_images() {
     let id = svc.save_draft(d).unwrap().id;
     svc.send(id, 1, false).unwrap();
     assert_eq!(svc.send_due(now() + 60).await.unwrap(), 1);
-    let out = rsmail_core::mime::parse(&smtp.sent()[0].raw);
+    let out = roligmail_core::mime::parse(&smtp.sent()[0].raw);
     assert!(out.html.unwrap().contains("cid:logo%2B1@x"));
     let ids: Vec<_> = out.parts.iter().map(|p| p.content_id.as_deref()).collect();
     assert_eq!(ids, [Some("logo+1@x"), Some("two@x"), None]);

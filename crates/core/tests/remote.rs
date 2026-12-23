@@ -1,9 +1,9 @@
 mod common;
 
 use common::fixture;
-use rsmail_core::CoreError;
-use rsmail_core::blobs::BlobHash;
-use rsmail_core::remote::{RemoteFetcher, is_public};
+use roligmail_core::CoreError;
+use roligmail_core::blobs::BlobHash;
+use roligmail_core::remote::{RemoteFetcher, is_public};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 

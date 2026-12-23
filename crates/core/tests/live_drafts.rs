@@ -10,16 +10,16 @@
 //! `probe_4_cleanup` moves what is left to Trash. `probe_5_purge_one`
 //! permanently deletes one of these mails. `probe_6_engine` stands alone.
 
-use rsmail_core::auth::{KeychainStore, OAuthClient, TokenManager};
-use rsmail_core::gmail::{GmailSession, ImapOps, SpecialUse};
-use rsmail_core::store::{Flags, MessageMeta};
+use roligmail_core::auth::{KeychainStore, OAuthClient, TokenManager};
+use roligmail_core::gmail::{GmailSession, ImapOps, SpecialUse};
+use roligmail_core::store::{Flags, MessageMeta};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const TAG: &str = "RSmail F3b live draft";
+const TAG: &str = "Roligmail F3b live draft";
 /// Newest UIDs of a folder read without the search index.
 const RECENT: u32 = 300;
-const ID_PREFIX: &str = "rsmail-f3b-live-";
+const ID_PREFIX: &str = "roligmail-f3b-live-";
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
 /// A session for the account, or `None` when live tests are off. Never opens
@@ -44,7 +44,7 @@ fn new_id(what: &str) -> String {
     let t = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap();
-    format!("{ID_PREFIX}{what}-{}@rsmail.test", t.as_millis())
+    format!("{ID_PREFIX}{what}-{}@roligmail.test", t.as_millis())
 }
 
 /// The account with a `+tag`, so test mail can only reach the account.
@@ -54,18 +54,18 @@ fn plus(email: &str, tag: &str) -> String {
 }
 
 fn html_draft(email: &str, id: &str, revision: &str) -> String {
-    let bcc = plus(email, "rsmail-bcc");
+    let bcc = plus(email, "roligmail-bcc");
     format!(
         "From: {email}\r\nTo: {email}\r\nBcc: {bcc}\r\nSubject: {TAG} A\r\n\
          Message-ID: <{id}>\r\nMIME-Version: 1.0\r\n\
          Content-Type: multipart/related; boundary=\"b1\"\r\n\r\n\
          --b1\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
-         <p>Typed text, revision {revision}.</p><p><img src=\"cid:img1@rsmail.test\"></p>\
+         <p>Typed text, revision {revision}.</p><p><img src=\"cid:img1@roligmail.test\"></p>\
          <!--rsmail-quote--><p>On Monday, a test wrote:</p>\
          <blockquote class=\"gmail_quote\" style=\"margin:0 0 0 .8ex\">\
          <table><tr><td style=\"color:#c00\">Quoted cell</td></tr></table></blockquote>\r\n\
          --b1\r\nContent-Type: image/png\r\nContent-Transfer-Encoding: base64\r\n\
-         Content-ID: <img1@rsmail.test>\r\n\
+         Content-ID: <img1@roligmail.test>\r\n\
          Content-Disposition: inline; filename=\"dot.png\"\r\n\r\n{PNG}\r\n--b1--\r\n"
     )
 }
@@ -179,7 +179,7 @@ async fn probe_1_seed() {
     );
 }
 
-/// What RSmail will do on every upload: append revision 2 of draft A, then
+/// What Roligmail will do on every upload: append revision 2 of draft A, then
 /// move revision 1 to Trash.
 #[tokio::test]
 #[ignore = "needs MAILCLIENT_LIVE=1 and a real account; changes test mails"]
@@ -246,7 +246,7 @@ async fn probe_3_inspect() {
         imap.select(folder).await.unwrap();
         let raw = imap.fetch_raw(m.uid).await.unwrap();
         let text = String::from_utf8_lossy(&raw);
-        let parsed = rsmail_core::mime::parse(&raw);
+        let parsed = roligmail_core::mime::parse(&raw);
         let html = parsed.html.unwrap_or_default();
         eprintln!(
             "  bcc header {} | quote comment {} | gmail_quote {} | table {} | cid image {}",
@@ -366,10 +366,10 @@ async fn find_all(
 #[tokio::test]
 #[ignore = "live: adds a draft and moves it to Trash"]
 async fn probe_6_engine() {
-    use rsmail_core::blobs::BlobStore;
-    use rsmail_core::compose::Draft;
-    use rsmail_core::store::Store;
-    use rsmail_core::sync::drafts;
+    use roligmail_core::blobs::BlobStore;
+    use roligmail_core::compose::Draft;
+    use roligmail_core::store::Store;
+    use roligmail_core::sync::drafts;
 
     let Some((email, mut imap)) = connect().await else {
         return;

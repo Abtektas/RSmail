@@ -1,10 +1,10 @@
 mod common;
 
 use common::meta;
-use rsmail_core::CoreError;
-use rsmail_core::gmail::{ImapOps, SpecialUse};
-use rsmail_core::store::Flags;
-use rsmail_core::testing::FakeImap;
+use roligmail_core::CoreError;
+use roligmail_core::gmail::{ImapOps, SpecialUse};
+use roligmail_core::store::Flags;
+use roligmail_core::testing::FakeImap;
 
 fn with_mail() -> FakeImap {
     let mut imap = FakeImap::new();

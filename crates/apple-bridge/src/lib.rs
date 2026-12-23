@@ -106,7 +106,7 @@ impl Cancel {
 pub fn availability(source: &str, target: &str) -> Result<Availability, Failed> {
     // SAFETY: both buffers live until the call returns.
     let code = unsafe {
-        rsmail_availability(source.as_ptr(), source.len(), target.as_ptr(), target.len())
+        roligmail_availability(source.as_ptr(), source.len(), target.as_ptr(), target.len())
     };
     match code {
         OK => Ok(Availability::Installed),
@@ -135,7 +135,7 @@ pub fn translate(
     // SAFETY: every buffer lives until the call returns, and `collect` is
     // only called during it, on this thread, with `out` as its context.
     let code = unsafe {
-        rsmail_translate(
+        roligmail_translate(
             job.0,
             pointers.as_ptr(),
             lengths.as_ptr(),
@@ -164,7 +164,7 @@ pub fn language(text: &str) -> Option<(String, f64)> {
     let mut out: Vec<String> = Vec::new();
     // SAFETY: as in `translate`.
     let likely =
-        unsafe { rsmail_language(text.as_ptr(), text.len(), (&raw mut out).cast(), collect) };
+        unsafe { roligmail_language(text.as_ptr(), text.len(), (&raw mut out).cast(), collect) };
     // `und` is the code for "undetermined".
     out.pop()
         .filter(|code| code != "und")
@@ -183,19 +183,19 @@ unsafe impl Sync for Job {}
 impl Job {
     fn new() -> Self {
         // SAFETY: returns a new object that `drop` releases.
-        Self(unsafe { rsmail_job_new() })
+        Self(unsafe { roligmail_job_new() })
     }
 
     fn cancel(&self) {
         // SAFETY: the object lives as long as `self`.
-        unsafe { rsmail_job_cancel(self.0) }
+        unsafe { roligmail_job_cancel(self.0) }
     }
 }
 
 impl Drop for Job {
     fn drop(&mut self) {
         // SAFETY: releases the reference `new` got, once.
-        unsafe { rsmail_job_free(self.0) }
+        unsafe { roligmail_job_free(self.0) }
     }
 }
 
@@ -208,16 +208,16 @@ const CANCELLED: i32 = 3;
 type Emit = unsafe extern "C" fn(*mut c_void, *const u8, usize);
 
 unsafe extern "C" {
-    fn rsmail_job_new() -> *mut c_void;
-    fn rsmail_job_cancel(job: *mut c_void);
-    fn rsmail_job_free(job: *mut c_void);
-    fn rsmail_availability(
+    fn roligmail_job_new() -> *mut c_void;
+    fn roligmail_job_cancel(job: *mut c_void);
+    fn roligmail_job_free(job: *mut c_void);
+    fn roligmail_availability(
         source: *const u8,
         source_len: usize,
         target: *const u8,
         target_len: usize,
     ) -> i32;
-    fn rsmail_translate(
+    fn roligmail_translate(
         job: *mut c_void,
         texts: *const *const u8,
         lens: *const usize,
@@ -229,7 +229,7 @@ unsafe extern "C" {
         context: *mut c_void,
         emit: Emit,
     ) -> i32;
-    fn rsmail_language(text: *const u8, len: usize, context: *mut c_void, emit: Emit) -> f64;
+    fn roligmail_language(text: *const u8, len: usize, context: *mut c_void, emit: Emit) -> f64;
 }
 
 /// Copies one text into the `Vec<String>` behind `context`.

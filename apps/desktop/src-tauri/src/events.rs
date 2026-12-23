@@ -1,7 +1,7 @@
 //! Forwards core events to the window, merging bursts of
 //! `ThreadsChanged` into one event per 50 ms (main design §9).
 
-use rsmail_core::events::{CoreEvent, SyncHealth};
+use roligmail_core::events::{CoreEvent, SyncHealth};
 use std::time::Duration;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::time::Instant;

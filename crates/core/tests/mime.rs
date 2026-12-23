@@ -1,4 +1,4 @@
-use rsmail_core::mime::{self, Disposition};
+use roligmail_core::mime::{self, Disposition};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 

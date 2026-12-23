@@ -1,8 +1,8 @@
 mod common;
 
 use common::{fixture, meta};
-use rsmail_core::search::normalize;
-use rsmail_core::store::Flags;
+use roligmail_core::search::normalize;
+use roligmail_core::store::Flags;
 
 #[test]
 fn normalize_folds_turkish_i() {
@@ -43,7 +43,7 @@ fn query_syntax_is_not_interpreted() {
 }
 
 mod query {
-    use rsmail_core::search::{Segment, highlight, parse_query};
+    use roligmail_core::search::{Segment, highlight, parse_query};
 
     fn hits(segs: &[Segment]) -> Vec<&str> {
         segs.iter()
@@ -133,13 +133,13 @@ fn highlight_agrees_with_index_on_slashed_o() {
     // SQLite's tokenizer keeps `ø`: "soknad" finds nothing, so it must not
     // be highlighted either.
     let segs =
-        rsmail_core::search::highlight("søknad", &rsmail_core::search::parse_query("soknad"));
+        roligmail_core::search::highlight("søknad", &roligmail_core::search::parse_query("soknad"));
     assert!(segs.iter().all(|s| !s.hit));
 }
 
 #[test]
 fn local_hits_group_by_thread() {
-    use rsmail_core::search::parse_query;
+    use roligmail_core::search::parse_query;
     let mut f = fixture();
     let metas = [
         meta(1, 7, 100, Flags::empty(), &[]),
@@ -163,7 +163,7 @@ fn local_hits_group_by_thread() {
 
 #[test]
 fn has_attachment_filters() {
-    use rsmail_core::search::parse_query;
+    use roligmail_core::search::parse_query;
     let mut f = fixture();
     let metas = [
         meta(1, 1, 100, Flags::empty(), &[]),
@@ -171,16 +171,16 @@ fn has_attachment_filters() {
     ];
     f.store.upsert_messages(f.acct, f.all_mail, &metas).unwrap();
     f.store.set_body_text(f.acct, 1, "invoice").unwrap();
-    let parsed = rsmail_core::mime::ParsedMessage {
+    let parsed = roligmail_core::mime::ParsedMessage {
         text: Some("invoice".into()),
         html: None,
-        parts: vec![rsmail_core::mime::PartInfo {
+        parts: vec![roligmail_core::mime::PartInfo {
             idx: 1,
             mime: "application/pdf".into(),
             filename: Some("a.pdf".into()),
             size: 10,
             content_id: None,
-            disposition: rsmail_core::mime::Disposition::Attachment,
+            disposition: roligmail_core::mime::Disposition::Attachment,
         }],
         warnings: vec![],
     };
@@ -188,7 +188,7 @@ fn has_attachment_filters() {
         .store_body(
             f.acct,
             2,
-            &rsmail_core::blobs::BlobHash("00".into()),
+            &roligmail_core::blobs::BlobHash("00".into()),
             1,
             &parsed,
         )
@@ -207,7 +207,7 @@ fn has_attachment_filters() {
 
 #[test]
 fn markup_in_a_plain_part_is_not_indexed() {
-    use rsmail_core::mime;
+    use roligmail_core::mime;
     let mut f = fixture();
     f.store
         .upsert_messages(f.acct, f.all_mail, &[meta(1, 1, 1, Flags::empty(), &[])])
@@ -219,7 +219,7 @@ fn markup_in_a_plain_part_is_not_indexed() {
         .store_body(
             f.acct,
             1,
-            &rsmail_core::blobs::BlobHash("00".into()),
+            &roligmail_core::blobs::BlobHash("00".into()),
             1,
             &mime::parse(raw.as_bytes()),
         )
@@ -235,7 +235,7 @@ fn markup_in_a_plain_part_is_not_indexed() {
 
 #[test]
 fn code_quoted_in_a_plain_mail_is_found() {
-    use rsmail_core::mime;
+    use roligmail_core::mime;
     let mut f = fixture();
     f.store
         .upsert_messages(f.acct, f.all_mail, &[meta(1, 1, 1, Flags::empty(), &[])])
@@ -246,7 +246,7 @@ fn code_quoted_in_a_plain_mail_is_found() {
         .store_body(
             f.acct,
             1,
-            &rsmail_core::blobs::BlobHash("00".into()),
+            &roligmail_core::blobs::BlobHash("00".into()),
             1,
             &mime::parse(raw),
         )

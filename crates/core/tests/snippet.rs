@@ -3,14 +3,14 @@
 mod common;
 
 use common::{fixture, meta};
-use rsmail_core::CoreError;
-use rsmail_core::blobs::{BlobHash, BlobStore};
-use rsmail_core::events::{CoreEvent, EventBus};
-use rsmail_core::mime;
-use rsmail_core::repair::rebuild_body_text;
-use rsmail_core::service::MailService;
-use rsmail_core::store::{Flags, Store, View};
-use rsmail_core::testing::FakeImap;
+use roligmail_core::CoreError;
+use roligmail_core::blobs::{BlobHash, BlobStore};
+use roligmail_core::events::{CoreEvent, EventBus};
+use roligmail_core::mime;
+use roligmail_core::repair::rebuild_body_text;
+use roligmail_core::service::MailService;
+use roligmail_core::store::{Flags, Store, View};
+use roligmail_core::testing::FakeImap;
 use std::time::Duration;
 
 /// The snippet shown for a message with this body in a part of this type.

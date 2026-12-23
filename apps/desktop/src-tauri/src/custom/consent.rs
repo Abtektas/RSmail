@@ -27,7 +27,7 @@ pub fn hash(command: &Command) -> String {
         .collect()
 }
 
-/// A missing, broken or refused file means no consent: RSmail asks again.
+/// A missing, broken or refused file means no consent: Roligmail asks again.
 fn load(dir: &Path) -> Consents {
     files::read(dir, FILE)
         .ok()

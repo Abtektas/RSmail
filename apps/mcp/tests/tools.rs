@@ -3,7 +3,7 @@
 mod common;
 
 use common::{WITH_ATTACHMENT, fixture, meta};
-use rsmail_mcp::mail::{Mailbox, NOTICE};
+use roligmail_mcp::mail::{Mailbox, NOTICE};
 use serde_json::{Value, json};
 
 fn items(v: &Value) -> &Vec<Value> {

@@ -131,7 +131,7 @@ Run with `crates/core/tests/live_drafts.rs` and Gmail web, on drafts made for th
 
 # F4 spike results: macOS notifications
 
-Run on 2026-12-22 on macOS 27.3 with a throwaway Swift app that uses `UNUserNotificationCenter`. It was built twice: with an ad-hoc signature and with the Apple Development identity from `scripts/signing-identity.sh`. Each test ran once. The app was not RSmail, so the Rust bindings and Tauri's event loop are not covered.
+Run on 2026-12-22 on macOS 27.3 with a throwaway Swift app that uses `UNUserNotificationCenter`. It was built twice: with an ad-hoc signature and with the Apple Development identity from `scripts/signing-identity.sh`. Each test ran once. The app was not Roligmail, so the Rust bindings and Tauri's event loop are not covered.
 
 | Test | Ad-hoc | Apple Development |
 |---|---|---|

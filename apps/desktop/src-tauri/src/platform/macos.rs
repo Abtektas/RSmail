@@ -20,7 +20,7 @@ const MAX_NAME: usize = 200;
 pub fn prevent_app_nap() {
     let activity = NSProcessInfo::processInfo().beginActivityWithOptions_reason(
         NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
-        &NSString::from_str("RSmail syncs mail in the background"),
+        &NSString::from_str("Roligmail syncs mail in the background"),
     );
     // The activity must outlive this call: the token is never released.
     std::mem::forget(activity);
@@ -74,13 +74,13 @@ pub fn on_wake(f: impl Fn() + Send + Sync + 'static) {
     std::mem::forget(observer);
 }
 
-/// Marks `path` as downloaded by RSmail, so Gatekeeper checks it before it
-/// runs: `com.apple.quarantine = 0081;<hex unix time>;RSmail;`.
+/// Marks `path` as downloaded by Roligmail, so Gatekeeper checks it before it
+/// runs: `com.apple.quarantine = 0081;<hex unix time>;Roligmail;`.
 pub fn set_quarantine(path: &Path) -> io::Result<()> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let value = format!("0081;{now:x};RSmail;");
+    let value = format!("0081;{now:x};Roligmail;");
     let p = CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other)?;
     let name = c"com.apple.quarantine";
     // SAFETY: both strings are NUL-terminated and outlive the call; the
@@ -147,7 +147,7 @@ mod tests {
         assert!(out.status.success());
         let v = String::from_utf8(out.stdout).unwrap();
         assert!(v.starts_with("0081;"), "{v}");
-        assert!(v.trim_end().ends_with(";RSmail;"), "{v}");
+        assert!(v.trim_end().ends_with(";Roligmail;"), "{v}");
     }
 
     #[test]

@@ -3,12 +3,12 @@
 mod common;
 
 use common::meta;
-use rsmail_core::compose::{Draft, DraftKind};
-use rsmail_core::service::MailService;
-use rsmail_core::smtp::SmtpError;
-use rsmail_core::store::{Action, Flags, Scope};
-use rsmail_core::testing::{FakeImap, FakeSmtp};
-use rsmail_core::{AuthError, CoreError};
+use roligmail_core::compose::{Draft, DraftKind};
+use roligmail_core::service::MailService;
+use roligmail_core::smtp::SmtpError;
+use roligmail_core::store::{Action, Flags, Scope};
+use roligmail_core::testing::{FakeImap, FakeSmtp};
+use roligmail_core::{AuthError, CoreError};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};

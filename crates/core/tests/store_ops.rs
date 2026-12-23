@@ -1,8 +1,8 @@
 mod common;
 
 use common::{fixture, meta};
-use rsmail_core::CoreError;
-use rsmail_core::store::{
+use roligmail_core::CoreError;
+use roligmail_core::store::{
     Action, Category, Flags, FolderState, OpKind, Prior, Scope, Store, Unfinished, View,
 };
 
@@ -228,7 +228,7 @@ fn flags_labels(f: &common::Fixture, msgid: u64, thrid: u64) -> (Flags, Vec<Stri
     (m.flags, m.labels)
 }
 
-fn msgids(op: &rsmail_core::store::Op) -> Vec<u64> {
+fn msgids(op: &roligmail_core::store::Op) -> Vec<u64> {
     op.messages.iter().map(|p| p.gm_msgid).collect()
 }
 

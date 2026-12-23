@@ -1,13 +1,13 @@
 mod common;
 
 use common::{Fixture, fixture, meta};
-use rsmail_core::CoreError;
-use rsmail_core::events::{CoreEvent, EventBus};
-use rsmail_core::gmail::{ImapOps, SpecialUse};
-use rsmail_core::ops::drain;
-use rsmail_core::store::{Action, Flags, FolderState, MessageMeta, OpKind, Prior, Scope};
-use rsmail_core::sync::incremental;
-use rsmail_core::testing::FakeImap;
+use roligmail_core::CoreError;
+use roligmail_core::events::{CoreEvent, EventBus};
+use roligmail_core::gmail::{ImapOps, SpecialUse};
+use roligmail_core::ops::drain;
+use roligmail_core::store::{Action, Flags, FolderState, MessageMeta, OpKind, Prior, Scope};
+use roligmail_core::sync::incremental;
+use roligmail_core::testing::FakeImap;
 
 const INBOX: &str = "\\Inbox";
 

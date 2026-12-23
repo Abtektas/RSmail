@@ -299,7 +299,7 @@ async fn wait_for_code(listener: &TcpListener, state: &str) -> Result<String> {
         respond(
             &mut sock,
             "200 OK",
-            "Signed in to RSmail. You can close this tab.",
+            "Signed in to Roligmail. You can close this tab.",
         )
         .await;
         return Ok(code);
@@ -327,7 +327,7 @@ async fn read_request_target(sock: &mut TcpStream) -> Option<String> {
 }
 
 async fn respond(sock: &mut TcpStream, status: &str, text: &str) {
-    let body = format!("<!doctype html><meta charset=utf-8><title>RSmail</title><p>{text}</p>");
+    let body = format!("<!doctype html><meta charset=utf-8><title>Roligmail</title><p>{text}</p>");
     let resp = format!(
         "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()

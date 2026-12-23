@@ -2,12 +2,12 @@
 //! images, attachments and proxied remote images. The mail frame loads
 //! only from here; this origin has no IPC capability.
 
-use rsmail_core::CoreError;
-use rsmail_core::compose::DraftId;
-use rsmail_core::gmail::{Idle, ImapOps};
-use rsmail_core::render::Rendered;
-use rsmail_core::service::{MailService, Show};
-use rsmail_core::translate::{Outcome, Stopped};
+use roligmail_core::CoreError;
+use roligmail_core::compose::DraftId;
+use roligmail_core::gmail::{Idle, ImapOps};
+use roligmail_core::render::Rendered;
+use roligmail_core::service::{MailService, Show};
+use roligmail_core::translate::{Outcome, Stopped};
 use tauri::http::{Response, StatusCode, header};
 
 /// Parts above this are never sent whole (spike S7: WebKit copies the
@@ -174,7 +174,7 @@ fn kept_translation<S>(
     id: u64,
     show: Show,
     lang: &str,
-) -> rsmail_core::Result<Option<Rendered>>
+) -> roligmail_core::Result<Option<Rendered>>
 where
     S: ImapOps + Idle + Send + 'static,
 {
@@ -262,10 +262,10 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsmail_core::CoreError;
-    use rsmail_core::service::MailService;
-    use rsmail_core::store::Flags;
-    use rsmail_core::testing::FakeImap;
+    use roligmail_core::CoreError;
+    use roligmail_core::service::MailService;
+    use roligmail_core::store::Flags;
+    use roligmail_core::testing::FakeImap;
 
     #[test]
     fn parses_routes() {
@@ -301,10 +301,10 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_route("mail://localhost/draft-cid/7/ab%40rsmail"),
+            parse_route("mail://localhost/draft-cid/7/ab%40roligmail"),
             Some(Route::DraftCid {
                 id: 7,
-                cid: "ab@rsmail".into()
+                cid: "ab@roligmail".into()
             })
         );
         assert_eq!(
@@ -375,8 +375,8 @@ mod tests {
         assert_eq!(r.body().len(), 10);
     }
 
-    fn meta(id: u64) -> rsmail_core::store::MessageMeta {
-        rsmail_core::store::MessageMeta {
+    fn meta(id: u64) -> roligmail_core::store::MessageMeta {
+        roligmail_core::store::MessageMeta {
             gm_msgid: id,
             gm_thrid: id,
             uid: id as u32,
@@ -463,7 +463,7 @@ mod tests {
 
     #[tokio::test]
     async fn draft_images_come_only_from_their_draft() {
-        use rsmail_core::compose::Draft;
+        use roligmail_core::compose::Draft;
         let dir = tempfile::tempdir().unwrap();
         let svc = service(&dir).await;
         let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
@@ -487,7 +487,7 @@ mod tests {
         assert_eq!(r.headers()["content-type"], "image/png");
         assert_eq!(r.body().len(), png.len(), "not cut into slices");
         assert_eq!(get(without, &cid).await.status(), 404);
-        assert_eq!(get(with, "other@rsmail").await.status(), 404);
+        assert_eq!(get(with, "other@roligmail").await.status(), 404);
         assert!(svc.add_inline_image(b"<svg/>").is_err());
     }
 

@@ -228,7 +228,7 @@ async fn to_end(command: &Command, input: Vec<u8>, max: usize) -> Result<Output,
     })
 }
 
-/// Only what programs need to find their files; nothing of RSmail's own
+/// Only what programs need to find their files; nothing of Roligmail's own
 /// environment beyond that, and nothing of the mail.
 fn environment() -> impl Iterator<Item = (&'static str, std::ffi::OsString)> {
     let kept = ["HOME", "USER", "LOGNAME", "TMPDIR"]
@@ -299,7 +299,7 @@ pub(super) mod tests {
         }
     }
 
-    /// The shell is the program under test here, never RSmail's own doing.
+    /// The shell is the program under test here, never Roligmail's own doing.
     fn script(text: &str) -> Command {
         command("/bin/sh", &["-c", text], Input::Text)
     }

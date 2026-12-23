@@ -4,12 +4,12 @@
 //! the browser for sign-in and keeps the refresh token in the Keychain.
 //! `live_initial_sync_smoke` only reads and prints counts, never message
 //! content. The `live_*` write tests (F2 actions) change one self-sent mail
-//! with the subject `RSmail F2 live test` and no other message; each leaves
+//! with the subject `Roligmail F2 live test` and no other message; each leaves
 //! it back in the Inbox, and prints what it observed.
 
-use rsmail_core::auth::{KeychainStore, Login, OAuthClient, TokenManager};
-use rsmail_core::gmail::{GmailSession, ImapOps, SpecialUse};
-use rsmail_core::store::{Flags, Store, View};
+use roligmail_core::auth::{KeychainStore, Login, OAuthClient, TokenManager};
+use roligmail_core::gmail::{GmailSession, ImapOps, SpecialUse};
+use roligmail_core::store::{Flags, Store, View};
 use std::sync::Arc;
 
 fn live_env() -> Option<String> {
@@ -109,7 +109,7 @@ async fn live_initial_sync_smoke() {
     );
 }
 
-const TEST_SUBJECT: &str = "RSmail F2 live test";
+const TEST_SUBJECT: &str = "Roligmail F2 live test";
 
 /// Finds the one test mail in All Mail, Spam or Trash, moves it to All Mail
 /// if it is elsewhere and makes sure it is in the Inbox. Returns its
@@ -160,7 +160,7 @@ async fn find_test_mail(imap: &mut GmailSession) -> Vec<(SpecialUse, u32)> {
 }
 
 /// Puts the test mail in the Inbox with IMAP APPEND (nothing is sent) and
-/// gives it the user label `RSmail-test`, so the label checks have one.
+/// gives it the user label `Roligmail-test`, so the label checks have one.
 async fn seed_test_mail(imap: &mut GmailSession) {
     let email = std::env::var("MAILCLIENT_EMAIL").unwrap();
     let stamp = std::time::SystemTime::now()
@@ -169,9 +169,9 @@ async fn seed_test_mail(imap: &mut GmailSession) {
         .as_secs();
     let raw = format!(
         "From: {email}\r\nTo: {email}\r\nSubject: {TEST_SUBJECT}\r\n\
-         Message-ID: <rsmail-f2-live-{}@rsmail.test>\r\n\
+         Message-ID: <roligmail-f2-live-{}@roligmail.test>\r\n\
          Content-Type: text/plain; charset=utf-8\r\n\r\n\
-         Test mail for the RSmail F2 live tests. Safe to delete.\r\n",
+         Test mail for the Roligmail F2 live tests. Safe to delete.\r\n",
         stamp
     );
     imap.append_to_inbox(raw.as_bytes()).await.unwrap();
@@ -187,10 +187,10 @@ async fn seed_test_mail(imap: &mut GmailSession) {
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     }
     assert_eq!(uids.len(), 1, "appended test mail not found");
-    imap.store_labels(&uids, true, &["RSmail-test"])
+    imap.store_labels(&uids, true, &["Roligmail-test"])
         .await
         .unwrap();
-    eprintln!("live: seeded the test mail in the Inbox with label RSmail-test");
+    eprintln!("live: seeded the test mail in the Inbox with label Roligmail-test");
 }
 
 /// Labels of the test mail in the selected folder, found by `X-GM-MSGID`.
@@ -327,7 +327,7 @@ async fn live_copyuid_from_trash() {
 }
 
 /// IDLE latency probe (hardening acceptance): appends `MAILCLIENT_PROBES`
-/// (default 5) mails with the subject `RSmail IDLE probe <n>` to the Inbox,
+/// (default 5) mails with the subject `Roligmail IDLE probe <n>` to the Inbox,
 /// 45 s apart, and prints the wall-clock time of each APPEND in ms. Run
 /// `mailctl sync` with timestamped output next to it and compare.
 #[tokio::test]
@@ -345,10 +345,10 @@ async fn live_idle_probe() {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap();
         let raw = format!(
-            "From: {email}\r\nTo: {email}\r\nSubject: RSmail IDLE probe {k}\r\n\
-             Message-ID: <rsmail-idle-probe-{}-{k}@rsmail.test>\r\n\
+            "From: {email}\r\nTo: {email}\r\nSubject: Roligmail IDLE probe {k}\r\n\
+             Message-ID: <roligmail-idle-probe-{}-{k}@roligmail.test>\r\n\
              Content-Type: text/plain; charset=utf-8\r\n\r\n\
-             IDLE latency probe for RSmail. Safe to delete.\r\n",
+             IDLE latency probe for Roligmail. Safe to delete.\r\n",
             now.as_secs()
         );
         imap.append_to_inbox(raw.as_bytes()).await.unwrap();
@@ -370,10 +370,10 @@ async fn live_idle_probe() {
 #[tokio::test]
 #[ignore = "needs MAILCLIENT_LIVE=1 and a real account"]
 async fn live_smtp_send_to_self() {
-    use rsmail_core::blobs::BlobStore;
-    use rsmail_core::compose::mime::build;
-    use rsmail_core::compose::{Draft, DraftKind};
-    use rsmail_core::smtp::{GmailSmtp, SmtpSender};
+    use roligmail_core::blobs::BlobStore;
+    use roligmail_core::compose::mime::build;
+    use roligmail_core::compose::{Draft, DraftKind};
+    use roligmail_core::smtp::{GmailSmtp, SmtpSender};
 
     let Some(email) = live_env() else { return };
     let tm = Arc::new(tokens(&email).await);
@@ -385,8 +385,8 @@ async fn live_smtp_send_to_self() {
         to: vec![email.clone()],
         cc: vec![],
         bcc: vec![],
-        subject: "RSmail F3 live send".into(),
-        html: "<p>RSmail F3 live send test.</p>".into(),
+        subject: "Roligmail F3 live send".into(),
+        html: "<p>Roligmail F3 live send test.</p>".into(),
         text: String::new(),
         in_reply_to: None,
         references: None,

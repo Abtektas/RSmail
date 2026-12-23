@@ -1,9 +1,9 @@
-//! `mailctl`: drive the RSmail core from a terminal.
+//! `mailctl`: drive the Roligmail core from a terminal.
 
-use rsmail_core::events::CoreEvent;
-use rsmail_core::service::{MailService, default_data_dir};
-use rsmail_core::store::{Category, Flags, Sender, View};
-use rsmail_core::{AuthError, CoreError, Result};
+use roligmail_core::events::CoreEvent;
+use roligmail_core::service::{MailService, default_data_dir};
+use roligmail_core::store::{Category, Flags, Sender, View};
+use roligmail_core::{AuthError, CoreError, Result};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -42,7 +42,7 @@ async fn main() -> ExitCode {
             ExitCode::FAILURE
         }
         Err(Failure::Core(CoreError::SyncBusy)) => {
-            eprintln!("Another RSmail process is syncing this mailbox.");
+            eprintln!("Another Roligmail process is syncing this mailbox.");
             ExitCode::FAILURE
         }
         Err(Failure::Core(e)) => {
@@ -52,7 +52,7 @@ async fn main() -> ExitCode {
     }
 }
 
-const SIGN_IN: &str = "Sign in in the RSmail app, or run: mailctl login --client <json>";
+const SIGN_IN: &str = "Sign in in the Roligmail app, or run: mailctl login --client <json>";
 
 enum Failure {
     Usage,
@@ -177,7 +177,7 @@ async fn run(args: &[String]) -> std::result::Result<(), Failure> {
                 .ok_or(Failure::Usage)?;
             let svc = MailService::open(&dir)?;
             let limit = limit(rest)?;
-            let print = |h: &rsmail_core::search::SearchHit| {
+            let print = |h: &roligmail_core::search::SearchHit| {
                 let subject: String = h.subject.iter().map(|s| s.text.as_str()).collect();
                 println!(
                     "{} {:<28} {}",
@@ -215,7 +215,7 @@ async fn run(args: &[String]) -> std::result::Result<(), Failure> {
     Ok(())
 }
 
-async fn sync(svc: &MailService<rsmail_core::gmail::GmailSession>, once: bool) -> Result<()> {
+async fn sync(svc: &MailService<roligmail_core::gmail::GmailSession>, once: bool) -> Result<()> {
     if once {
         let r = svc.sync_once().await?;
         println!(

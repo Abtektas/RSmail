@@ -1,10 +1,10 @@
 mod common;
 
 use common::{Fixture, fixture, meta};
-use rsmail_core::gmail::SpecialUse;
-use rsmail_core::store::{Category, Flags, View};
-use rsmail_core::sync::initial;
-use rsmail_core::testing::FakeImap;
+use roligmail_core::gmail::SpecialUse;
+use roligmail_core::store::{Category, Flags, View};
+use roligmail_core::sync::initial;
+use roligmail_core::testing::FakeImap;
 
 fn imap_with(n: u64) -> FakeImap {
     let mut imap = FakeImap::new();

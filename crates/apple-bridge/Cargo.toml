@@ -1,13 +1,13 @@
 [package]
-name = "rsmail-apple-bridge"
-description = "On-device translation and language detection of macOS for RSmail"
+name = "roligmail-apple-bridge"
+description = "On-device translation and language detection of macOS for Roligmail"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [lib]
-name = "rsmail_apple_bridge"
+name = "roligmail_apple_bridge"
 
 [[test]]
 name = "bridge"

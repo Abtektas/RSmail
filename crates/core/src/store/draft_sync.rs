@@ -337,7 +337,7 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Whether RSmail itself is removing this message or uploading it.
+    /// Whether Roligmail itself is removing this message or uploading it.
     pub fn is_own_leftover(
         &self,
         acct: AccountId,

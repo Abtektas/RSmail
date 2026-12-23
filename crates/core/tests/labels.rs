@@ -1,4 +1,4 @@
-use rsmail_core::gmail::labels::{decode_mutf7, normalize_label, system_kind};
+use roligmail_core::gmail::labels::{decode_mutf7, normalize_label, system_kind};
 
 #[test]
 fn decodes_modified_utf7() {

@@ -1,9 +1,9 @@
 mod common;
 
 use common::{UNDO_V10_TO_V8, fixture};
-use rsmail_core::blobs::BlobHash;
-use rsmail_core::compose::{AttachmentRef, Draft, DraftKind};
-use rsmail_core::store::Store;
+use roligmail_core::blobs::BlobHash;
+use roligmail_core::compose::{AttachmentRef, Draft, DraftKind};
+use roligmail_core::store::Store;
 
 fn sample() -> Draft {
     Draft {

@@ -6,7 +6,7 @@
 
 use crate::mime::ParsedMessage;
 use crate::{CoreError, Result, render};
-use rsmail_apple_bridge as bridge;
+use roligmail_apple_bridge as bridge;
 
 pub use bridge::{Availability, Cancel, Outcome, Stopped};
 

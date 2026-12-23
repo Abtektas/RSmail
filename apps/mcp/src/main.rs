@@ -1,10 +1,10 @@
-//! `rsmail-mcp`: the MCP server on stdin and stdout.
+//! `roligmail-mcp`: the MCP server on stdin and stdout.
 
 use rmcp::ServiceExt;
 use rmcp::transport::stdio;
-use rsmail_core::service::default_data_dir;
-use rsmail_mcp::MailServer;
-use rsmail_mcp::mail::Mailbox;
+use roligmail_core::service::default_data_dir;
+use roligmail_mcp::MailServer;
+use roligmail_mcp::mail::Mailbox;
 use std::path::PathBuf;
 
 #[tokio::main(flavor = "current_thread")]

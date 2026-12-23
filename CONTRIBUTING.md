@@ -1,4 +1,4 @@
-# Contributing to RSmail
+# Contributing to Roligmail
 
 Bug reports, feature ideas and pull requests are welcome.
 
@@ -7,7 +7,7 @@ Report security vulnerabilities privately, as described in
 
 ## Requirements
 
-- macOS. RSmail stores its sign-in in the macOS Keychain, and CI runs the Rust
+- macOS. Roligmail stores its sign-in in the macOS Keychain, and CI runs the Rust
   checks on macOS only.
 - Rust, current stable, with `rustfmt` and `clippy`.
 - Xcode 26 or later, or its Command Line Tools: `crates/apple-bridge` compiles
@@ -32,7 +32,7 @@ Report security vulnerabilities privately, as described in
 
 Building and the default tests need no Google account. The app can sign in with
 an app password (see [Signing in](README.md#signing-in)). `mailctl login` and
-"Sign in with Google" need an OAuth client; RSmail ships none, so create your
+"Sign in with Google" need an OAuth client; Roligmail ships none, so create your
 own by following
 [docs/setup-gcp.md](docs/setup-gcp.md). The desktop app reads it from
 `~/.config/mailclient/client_secret.json`. Keep that file out of the repository.
@@ -61,11 +61,11 @@ Actions such as archive and delete change the real Gmail account, so consider
 using a test account.
 
 `cargo run` and `tauri dev` sign the binary with your first valid "Apple
-Development" identity, or with the one in `RSMAIL_SIGNING_IDENTITY`. Without an
+Development" identity, or with the one in `ROLIGMAIL_SIGNING_IDENTITY`. Without an
 identity they run unsigned, and macOS may ask for Keychain access again after
 a rebuild.
 
-To build a release `RSmail.app`, run `npm ci` in `apps/desktop` once, then run
+To build a release `Roligmail.app`, run `npm ci` in `apps/desktop` once, then run
 this from the repository root:
 
 ```sh
@@ -74,7 +74,7 @@ sh scripts/build-app.sh
 
 ## Logs
 
-The app writes one log file a day to `~/Library/Logs/RSmail/`. Set `RSMAIL_LOG`
+The app writes one log file a day to `~/Library/Logs/Roligmail/`. Set `ROLIGMAIL_LOG`
 to `off`, `error`, `warn`, `debug` or `trace` to change the level from `info`.
 
 Users may share these files. Log only counts, ids, durations and error classes
@@ -120,7 +120,7 @@ some of those tests change mail in the account.
 
 ## License
 
-RSmail is licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at
+Roligmail is licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at
 the user's option. Unless you explicitly state otherwise, any contribution you
-intentionally submit for inclusion in RSmail, as defined in the Apache-2.0
+intentionally submit for inclusion in Roligmail, as defined in the Apache-2.0
 license, is dual licensed as above, without any additional terms or conditions.

@@ -3,17 +3,17 @@
 mod common;
 
 use common::{Fixture, fixture, meta};
-use rsmail_core::CoreError;
-use rsmail_core::blobs::BlobStore;
-use rsmail_core::events::{CoreEvent, EventBus};
-use rsmail_core::gmail::SpecialUse;
-use rsmail_core::mime;
-use rsmail_core::smtp::NoSmtp;
-use rsmail_core::store::{Flags, MessageMeta, Sender, Store};
-use rsmail_core::sync::initial;
-use rsmail_core::sync::scheduler::{Outbound, Scheduler, SchedulerConfig};
-use rsmail_core::sync::senders::{self, SenderCursor};
-use rsmail_core::testing::FakeImap;
+use roligmail_core::CoreError;
+use roligmail_core::blobs::BlobStore;
+use roligmail_core::events::{CoreEvent, EventBus};
+use roligmail_core::gmail::SpecialUse;
+use roligmail_core::mime;
+use roligmail_core::smtp::NoSmtp;
+use roligmail_core::store::{Flags, MessageMeta, Sender, Store};
+use roligmail_core::sync::initial;
+use roligmail_core::sync::scheduler::{Outbound, Scheduler, SchedulerConfig};
+use roligmail_core::sync::senders::{self, SenderCursor};
+use roligmail_core::testing::FakeImap;
 use std::sync::Arc;
 use std::time::Duration;
 

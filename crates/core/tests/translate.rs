@@ -1,10 +1,10 @@
 //! Translation of whole mails with a made-up translator.
 
-use rsmail_core::mime::{self, ParsedMessage};
-use rsmail_core::render::{
+use roligmail_core::mime::{self, ParsedMessage};
+use roligmail_core::render::{
     FRAME_SCRIPT, RemotePolicy, RenderOpts, Rendered, Texts, render, render_translated,
 };
-use rsmail_core::translate::{Outcome, Stopped, language};
+use roligmail_core::translate::{Outcome, Stopped, language};
 
 fn corpus() -> Vec<(String, ParsedMessage)> {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus");

@@ -85,7 +85,9 @@ pub fn replace(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
 fn not_opened(what: &str, e: &io::Error) -> String {
     match e.raw_os_error() {
         Some(libc::ELOOP | libc::ENOTDIR) => {
-            format!("{what} is a symbolic link or not what it should be; RSmail does not follow it")
+            format!(
+                "{what} is a symbolic link or not what it should be; Roligmail does not follow it"
+            )
         }
         _ => format!("{what} could not be opened: {e}"),
     }

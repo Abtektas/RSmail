@@ -1,12 +1,12 @@
 //! Acceptance helper (Task 16): builds a throwaway mailbox holding one
 //! hostile mail whose remote references point at a local canary server.
 //!
-//! cargo run -p rsmail-desktop --example seed_canary -- <data_dir> <port> <eml>
+//! cargo run -p roligmail-desktop --example seed_canary -- <data_dir> <port> <eml>
 //! then start the app with HOME set so that <data_dir> is
 //! `$HOME/Library/Application Support/mailclient`.
 
-use rsmail_core::blobs::BlobStore;
-use rsmail_core::store::{Flags, MessageMeta, Store};
+use roligmail_core::blobs::BlobStore;
+use roligmail_core::store::{Flags, MessageMeta, Store};
 use std::path::PathBuf;
 
 fn main() {
@@ -60,7 +60,7 @@ fn main() {
         )
         .unwrap();
     let h = BlobStore::new(dir.join("blobs")).put(&raw).unwrap();
-    let parsed = rsmail_core::mime::parse(&raw);
+    let parsed = roligmail_core::mime::parse(&raw);
     store
         .store_body(acct, 1, &h, raw.len() as u64, &parsed)
         .unwrap();

@@ -1,7 +1,7 @@
 # F5: read-only MCP server
 
-`apps/mcp` (binary `rsmail-mcp`) lets an MCP client such as Claude search and
-read the mail that RSmail has already synced. It speaks MCP over stdio, using
+`apps/mcp` (binary `roligmail-mcp`) lets an MCP client such as Claude search and
+read the mail that Roligmail has already synced. It speaks MCP over stdio, using
 the official Rust SDK [`rmcp`](https://github.com/modelcontextprotocol/rust-sdk).
 
 ## What it can and cannot do

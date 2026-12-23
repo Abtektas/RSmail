@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 /// Starts the quoted part of a reply or forward, so a reopened draft can
 /// keep the quote out of the editor. An HTML comment: invisible in mail.
 /// Gmail web drops it, so the quote itself is one `gmail_quote` element,
-/// where `import` can find it again.
+/// where `import` can find it again. Stored drafts hold it, so it keeps the
+/// first name of the app.
 pub const QUOTE_MARK: &str = "<!--rsmail-quote-->";
 
 /// What prefill needs from the original message. The service fills it from

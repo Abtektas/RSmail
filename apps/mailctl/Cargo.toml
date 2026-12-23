@@ -1,6 +1,6 @@
 [package]
 name = "mailctl"
-description = "Command-line client for the RSmail core"
+description = "Command-line client for the Roligmail core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,5 +8,5 @@ repository.workspace = true
 
 [dependencies]
 libc = "0.2"
-rsmail-core = { path = "../../crates/core" }
+roligmail-core = { path = "../../crates/core" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }

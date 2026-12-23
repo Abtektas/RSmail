@@ -1,10 +1,10 @@
 //! The three tools over the local mailbox. Everything here only reads.
 
 use crate::clean;
-use rsmail_core::blobs::BlobStore;
-use rsmail_core::search::{Segment, parse_query};
-use rsmail_core::store::{BodyState, Flags, MessageSummary, Sender, Store};
-use rsmail_core::{AccountId, CoreError, FolderId, mime};
+use roligmail_core::blobs::BlobStore;
+use roligmail_core::search::{Segment, parse_query};
+use roligmail_core::store::{BodyState, Flags, MessageSummary, Sender, Store};
+use roligmail_core::{AccountId, CoreError, FolderId, mime};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -103,12 +103,12 @@ impl Mailbox {
         let path = self.data_dir.join("mail.db");
         if !path.is_file() {
             return Err(ToolError(
-                "no mailbox found; sign in and sync with the RSmail app first".into(),
+                "no mailbox found; sign in and sync with the Roligmail app first".into(),
             ));
         }
         let store = Store::open_readonly(&path).map_err(|e| {
             ToolError(format!(
-                "cannot open the mailbox: {e}. The app and rsmail-mcp must be the same version."
+                "cannot open the mailbox: {e}. The app and roligmail-mcp must be the same version."
             ))
         })?;
         let (acct, _) = store

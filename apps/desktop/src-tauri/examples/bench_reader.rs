@@ -1,10 +1,10 @@
 //! Acceptance helper (Task 16): times the reader's local paths on the
 //! real mailbox, read-only (no sync, no network).
 //!
-//! cargo run --release -p rsmail-desktop --example bench_reader
+//! cargo run --release -p roligmail-desktop --example bench_reader
 
-use rsmail_core::service::{MailService, default_data_dir};
-use rsmail_core::store::{BodyState, Category, View};
+use roligmail_core::service::{MailService, default_data_dir};
+use roligmail_core::store::{BodyState, Category, View};
 use std::time::Instant;
 
 fn median(mut v: Vec<f64>) -> f64 {
