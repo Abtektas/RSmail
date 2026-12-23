@@ -6,6 +6,7 @@
 
 @_weakLinked import _Concurrency
 import Foundation
+@_weakLinked import FoundationModels
 import NaturalLanguage
 @_weakLinked import Translation
 
@@ -241,4 +242,74 @@ public func language(
     guard let best = recognizer.languageHypotheses(withMaximum: 1).first else { return 0 }
     emit(best.key.rawValue, context, to)
     return best.value
+}
+
+/// `ok` when Apple's on-device model can be used now, `notInstalled` when
+/// Apple Intelligence is off or the model is still being downloaded.
+@_cdecl("roligmail_model_availability")
+public func modelAvailability() -> Int32 {
+    guard #available(macOS 26.0, *) else { return Code.unsupported }
+    return modelStatus()
+}
+
+/// Blocks. Not for the main thread. On `ok`, calls `to` once with the summary.
+@_cdecl("roligmail_summarize")
+public func summarize(
+    _ job: UnsafeMutableRawPointer,
+    _ instructions: Bytes?, _ instructionsCount: Int, _ mail: Bytes?, _ mailCount: Int,
+    _ context: UnsafeMutableRawPointer?, _ to: Emit
+) -> Int32 {
+    guard #available(macOS 26.0, *) else { return Code.unsupported }
+    let job = Unmanaged<Job>.fromOpaque(job).takeUnretainedValue()
+    let instructions = string(instructions, instructionsCount)
+    let mail = string(mail, mailCount)
+    let result = run(job) { await summary(of: mail, instructions) }
+    if result.code == Code.ok, let text = result.texts.first { emit(text, context, to) }
+    return result.code
+}
+
+@available(macOS 26.0, *)
+private func modelStatus() -> Int32 {
+    switch SystemLanguageModel.default.availability {
+    case .available: return Code.ok
+    case .unavailable(.deviceNotEligible): return Code.unsupported
+    case .unavailable: return Code.notInstalled
+    @unknown default: return Code.unsupported
+    }
+}
+
+/// Always the model on this Mac, never Private Cloud Compute. It gets no
+/// tools. Asking for the sender in a field of its own keeps the model from
+/// mixing up who wrote and who is written about.
+@available(macOS 26.0, *)
+private func summary(of mail: String, _ instructions: String) async -> (Int32, [String]) {
+    let code = modelStatus()
+    if code != Code.ok { return (code, []) }
+    if Task.isCancelled { return (Code.cancelled, []) }
+    let text = DynamicGenerationSchema(type: String.self)
+    let overview = DynamicGenerationSchema(
+        name: "Overview",
+        properties: [
+            .init(
+                name: "sender", description: "The company or person who wrote the mail",
+                schema: text),
+            .init(
+                name: "summary",
+                description: "One or two plain sentences: who wrote and what they want or tell",
+                schema: text),
+        ])
+    do {
+        let schema = try GenerationSchema(root: overview, dependencies: [])
+        let session = LanguageModelSession(
+            model: SystemLanguageModel.default, instructions: instructions)
+        let answer = try await session.respond(
+            to: mail, schema: schema,
+            options: GenerationOptions(sampling: .greedy, maximumResponseTokens: 300))
+        if Task.isCancelled { return (Code.cancelled, []) }
+        return (Code.ok, [try answer.content.value(String.self, forProperty: "summary")])
+    } catch {
+        // Also when the model refuses the mail. The reason is not passed on:
+        // it could quote the mail.
+        return (Task.isCancelled ? Code.cancelled : Code.failed, [])
+    }
 }

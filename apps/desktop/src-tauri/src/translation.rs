@@ -6,46 +6,19 @@ use crate::commands::{CmdResult, err, svc};
 use crate::dto;
 use crate::settings::{Choice, SettingsFile, Translation};
 use crate::state::{AppState, Service};
+use crate::work::Work;
 use objc2_foundation::NSLocale;
 use roligmail_core::service::Show;
 use roligmail_core::translate::{self, Availability, Cancel, Outcome, Stopped};
 use serde::Serialize;
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use tauri::async_runtime::spawn_blocking;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
 /// The translations under way.
 #[derive(Default)]
-pub struct Translations {
-    /// One at a time: macOS does them in turn anyway, and two for the same
-    /// mail would each keep only their own texts.
-    turn: tokio::sync::Mutex<()>,
-    running: Mutex<Running>,
-}
-
-#[derive(Default)]
-struct Running {
-    /// By the number of the request; two can be for the same mail.
-    of: BTreeMap<u64, (u64, Cancel)>,
-    last: u64,
-}
-
-impl Running {
-    fn add(&mut self, mail: u64) -> (u64, Cancel) {
-        self.last += 1;
-        let cancel = Cancel::new();
-        self.of.insert(self.last, (mail, cancel.clone()));
-        (self.last, cancel)
-    }
-
-    fn stop(&self, mail: u64) {
-        for (_, cancel) in self.of.values().filter(|(m, _)| *m == mail) {
-            cancel.cancel();
-        }
-    }
-}
+pub struct Translations(Work);
 
 /// What the bar over a mail offers.
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -149,13 +122,12 @@ pub async fn translate(
 ) -> CmdResult<Answer> {
     let (svc, id) = (svc(&state)?, dto::parse_id(&msgid)?);
     let target = target(&settings.get().translation);
-    let (number, cancel) = translations.running.lock().unwrap().add(id);
-    let _turn = translations.turn.lock().await;
-    let answer = spawn_blocking(move || run(&svc, id, show.into(), &target, &cancel))
+    translations
+        .0
+        .run(id, move |cancel| {
+            run(&svc, id, show.into(), &target, cancel)
+        })
         .await
-        .map_err(err);
-    translations.running.lock().unwrap().of.remove(&number);
-    answer?
 }
 
 fn run(
@@ -187,8 +159,7 @@ fn run(
 /// The mail was closed.
 #[tauri::command]
 pub fn stop_translation(translations: State<'_, Translations>, msgid: String) -> CmdResult<()> {
-    let id = dto::parse_id(&msgid)?;
-    translations.running.lock().unwrap().stop(id);
+    translations.0.stop(dto::parse_id(&msgid)?);
     Ok(())
 }
 
@@ -249,17 +220,6 @@ mod tests {
             ("nb", "nb", "tr")
         );
         assert!(!system_language().contains('-'));
-    }
-
-    #[test]
-    fn closing_a_mail_stops_only_its_own_work() {
-        let mut running = Running::default();
-        let (first, a) = running.add(7);
-        let (_, b) = running.add(7);
-        let (_, other) = running.add(8);
-        running.of.remove(&first);
-        running.stop(7);
-        assert!(!a.is_cancelled() && b.is_cancelled() && !other.is_cancelled());
     }
 
     /// The window reads these names.

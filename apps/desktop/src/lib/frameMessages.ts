@@ -1,5 +1,5 @@
-/** Messages a mail frame may send: its height, a clicked link, or that the quoted history was opened. */
-export type FrameMessage = { h: number } | { open: string } | { quotes: true };
+/** Messages a mail frame may send: its height, a clicked link, that the quoted history was opened, or the text it shows. */
+export type FrameMessage = { h: number } | { open: string } | { quotes: true } | { text: string };
 
 /**
  * Accepts a `message` event only from `frame` (the mail's own iframe
@@ -20,5 +20,6 @@ export function acceptFrameMessage(ev: MessageEvent, frame: Window | null | unde
     // The script also sends the link text; it is not trustworthy and is dropped.
     return { open: d.open };
   }
+  if ('text' in d) return typeof d.text === 'string' && d.text.length <= 8000 ? { text: d.text } : null;
   return null;
 }

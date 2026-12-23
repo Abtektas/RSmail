@@ -22,6 +22,9 @@ so reading, searching and moving between messages never waits on the network.
 - Keyboard navigation in lists (`j`/`k`, arrows, Enter).
 - Translation of a mail on the Mac itself, with the translator of macOS 26 or
   later; the text is never sent anywhere.
+- A summary in one or two sentences over a longer mail in English, Norwegian or
+  Turkish, made on the Mac with Apple Intelligence. It can be wrong, and can be
+  turned off.
 - A list of commands (⇧⌘P), your own programs and Apple Shortcuts as commands,
   and your own colours: [docs/customising.md](docs/customising.md).
 - `mailctl`, a command-line interface to the core.

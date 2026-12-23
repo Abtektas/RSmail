@@ -1,11 +1,11 @@
-//! Translation and language detection by macOS itself, on this Mac: no text
-//! leaves it. A safe wrapper around `swift/bridge.swift`.
+//! Translation, language detection and summaries by macOS itself, on this Mac:
+//! no text leaves it. A safe wrapper around `swift/bridge.swift`.
 //!
-//! Translation needs macOS 26.0. On older systems every call works and
+//! Translation and summaries need macOS 26.0. On older systems every call works and
 //! answers "unsupported". This crate never downloads a language pack.
 //!
-//! macOS answers through the main queue. [`availability`] and [`translate`]
-//! therefore need a worker thread and a main thread that runs its event loop,
+//! macOS answers through the main queue. [`availability`], [`translate`] and
+//! [`summarize`] therefore need a worker thread and a main thread that runs its event loop,
 //! as the one of a window does. Without that they return [`Failed`].
 
 use std::ffi::c_void;
@@ -37,20 +37,20 @@ pub enum Outcome<T> {
     Stopped(Stopped),
 }
 
-/// The translation service of macOS failed. It carries no text, because the
+/// A language service of macOS failed. It carries no text, because the
 /// message of the system could quote the mail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Failed;
 
 impl std::fmt::Display for Failed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the macOS translation service failed")
+        f.write_str("the macOS language service failed")
     }
 }
 
 impl std::error::Error for Failed {}
 
-/// Stops translations, from any thread. Clones stop the same work. Once
+/// Stops translations and summaries, from any thread. Clones stop the same work. Once
 /// cancelled it stays so: use a new one for each opened mail.
 #[derive(Debug, Clone, Default)]
 pub struct Cancel(Arc<Mutex<Work>>);
@@ -158,6 +158,51 @@ pub fn translate(
     }
 }
 
+/// Whether the language model of macOS can be used now. `NotInstalled`: Apple
+/// Intelligence is off, or its model is still being downloaded.
+pub fn model_availability() -> Availability {
+    // SAFETY: no arguments; reads a property that any thread may read.
+    match unsafe { roligmail_model_availability() } {
+        OK => Availability::Installed,
+        NOT_INSTALLED => Availability::NotInstalled,
+        _ => Availability::Unsupported,
+    }
+}
+
+/// Summarises `mail` by `instructions` with the model on this Mac. Blocks
+/// until it is done or cancelled: not for the main thread. [`Failed`] is a
+/// normal answer here, because the model refuses some mails.
+pub fn summarize(
+    instructions: &str,
+    mail: &str,
+    cancel: &Cancel,
+) -> Result<Outcome<String>, Failed> {
+    let Some(job) = cancel.start() else {
+        return Ok(Outcome::Stopped(Stopped::Cancelled));
+    };
+    let mut out: Vec<String> = Vec::new();
+    // SAFETY: as in `translate`.
+    let code = unsafe {
+        roligmail_summarize(
+            job.0,
+            instructions.as_ptr(),
+            instructions.len(),
+            mail.as_ptr(),
+            mail.len(),
+            (&raw mut out).cast(),
+            collect,
+        )
+    };
+    cancel.end(&job);
+    match (code, out.pop()) {
+        (OK, Some(text)) => Ok(Outcome::Done(text)),
+        (NOT_INSTALLED, _) => Ok(Outcome::Stopped(Stopped::NotInstalled)),
+        (UNSUPPORTED, _) => Ok(Outcome::Stopped(Stopped::Unsupported)),
+        (CANCELLED, _) => Ok(Outcome::Stopped(Stopped::Cancelled)),
+        _ => Err(Failed),
+    }
+}
+
 /// The most likely language of `text` as a BCP 47 code, and how likely it is
 /// (0 to 1). `None` when macOS has no guess.
 pub fn language(text: &str) -> Option<(String, f64)> {
@@ -226,6 +271,16 @@ unsafe extern "C" {
         source_len: usize,
         target: *const u8,
         target_len: usize,
+        context: *mut c_void,
+        emit: Emit,
+    ) -> i32;
+    fn roligmail_model_availability() -> i32;
+    fn roligmail_summarize(
+        job: *mut c_void,
+        instructions: *const u8,
+        instructions_len: usize,
+        mail: *const u8,
+        mail_len: usize,
         context: *mut c_void,
         emit: Emit,
     ) -> i32;

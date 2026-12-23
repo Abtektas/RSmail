@@ -5,9 +5,19 @@ use rusqlite::Connection;
 use std::path::Path;
 
 /// Migration `i` takes the schema from version `i` to `i + 1`.
-const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10];
+const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11];
 
 pub const LATEST: i64 = MIGRATIONS.len() as i64;
+
+/// The summary of a mail. It goes with the message. A row of another
+/// `version` is out of date and gets replaced.
+const V11: &str = r#"
+CREATE TABLE summaries (
+    message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    version    INTEGER NOT NULL,
+    text       TEXT NOT NULL
+);
+"#;
 
 /// The translation of a mail into one language: the JSON map of
 /// `render::Texts`, not a document. It goes with the message. A row of

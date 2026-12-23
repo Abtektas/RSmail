@@ -18,6 +18,7 @@ pub mod search;
 pub mod service;
 pub mod smtp;
 pub mod store;
+pub mod summary;
 pub mod sync;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

@@ -63,6 +63,10 @@ pub enum CoreError {
     /// a cancel are not errors; see [`crate::translate::Stopped`].
     #[error("the translation service failed")]
     Translate,
+    /// No summary from the language model of macOS. It refuses some mails, so
+    /// this is no fault of the app.
+    #[error("no summary for this mail")]
+    Summarize,
 }
 
 impl CoreError {
@@ -93,6 +97,7 @@ impl CoreError {
             Self::Refused(_) => "refused".into(),
             Self::SyncBusy => "sync_busy".into(),
             Self::Translate => "translate".into(),
+            Self::Summarize => "summarize".into(),
         }
     }
 }

@@ -21,8 +21,9 @@ use std::sync::{Arc, Mutex};
 
 /// The only script a mail document may run: it reports the document
 /// height to the parent and turns link clicks into `{open, text}` messages,
-/// so links never navigate the frame.
-pub const FRAME_SCRIPT: &str = "(function(){function h(){parent.postMessage({h:document.documentElement.scrollHeight},'*')}addEventListener('load',h);document.addEventListener('load',function(e){if(e.target.tagName==='IMG')h()},true);document.addEventListener('toggle',function(e){h();if(e.target.open&&e.target.className==='q')parent.postMessage({quotes:1},'*')},true);document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a[href]');if(a){e.preventDefault();parent.postMessage({open:a.href,text:a.textContent},'*')}},true);h()})()";
+/// so links never navigate the frame. It also sends the text the reader sees,
+/// for a summary.
+pub const FRAME_SCRIPT: &str = include_str!("frame.js");
 
 /// What to do with images and styles that live on other servers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +100,20 @@ pub(crate) fn reading_text(parsed: &ParsedMessage) -> String {
         remote: RemotePolicy::Block,
     };
     translate::reading_text(&body(parsed, 0, &opts).html)
+}
+
+/// `text`, which a mail document sent, without addresses, quoted lines and
+/// empty lines.
+pub(crate) fn plain_lines(text: &str) -> String {
+    let lines = text.lines().filter(|l| !l.trim_start().starts_with('>'));
+    let lines = lines.map(|l| {
+        let words = l.split_whitespace().filter(|w| !translate::is_address(w));
+        words.collect::<Vec<_>>().join(" ")
+    });
+    lines
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The sanitised content of a mail, before [`document`] wraps it.

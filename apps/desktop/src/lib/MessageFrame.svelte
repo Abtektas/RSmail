@@ -9,6 +9,7 @@
     lang = null,
     onlink,
     onquotes = () => {},
+    ontext = () => {},
   }: {
     msgid: string;
     plain: boolean;
@@ -20,6 +21,8 @@
     onlink: (url: string) => void;
     /** The reader opened the quoted history. */
     onquotes?: () => void;
+    /** What the reader sees of the mail, not of a translation. */
+    ontext?: (text: string) => void;
   } = $props();
 
   let frame = $state<HTMLIFrameElement | null>(null);
@@ -34,13 +37,14 @@
     if (!m) return;
     if ('h' in m) height = Math.ceil(m.h);
     else if ('quotes' in m) onquotes();
+    else if ('text' in m) ontext(m.text);
     else onlink(m.open);
   }
 </script>
 
 <svelte:window {onmessage} />
 
-<!-- Mail is untrusted: scripts may run (only the pinned height/link script
+<!-- Mail is untrusted: scripts may run (only the pinned script of render/frame.js
      passes the CSP), but never with this app's origin. -->
 <iframe bind:this={frame} {src} sandbox="allow-scripts" title="Message" style:height="{height}px"></iframe>
 

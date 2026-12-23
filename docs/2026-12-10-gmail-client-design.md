@@ -248,7 +248,7 @@ raw message ─ mail-parser ─► body choice (html > text) ─► ammonia sani
 - **Dark mode:** a message with its own background is shown on a white card. Messages without one follow the theme. `filter: invert` is not used.
 - **Iframe height (verified in S6):**
   - The iframe is opened with `sandbox="allow-scripts"`, without `allow-same-origin`.
-  - The CSP allows only the hash of one fixed script (`script-src 'sha256-…'`). That script reports the height to the parent with `postMessage`.
+  - The CSP allows only the hash of one fixed script (`script-src 'sha256-…'`). That script reports the height, clicked links and the visible text (for a summary, F6) to the parent with `postMessage`.
   - All scripts in the mail are removed by ammonia anyway.
 
 ## 8. Composing pipeline

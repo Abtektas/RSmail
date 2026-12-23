@@ -57,6 +57,7 @@ beforeEach(async () => {
   vi.spyOn(api, 'threadOpen').mockResolvedValue();
   vi.spyOn(api, 'markRead').mockResolvedValue();
   vi.spyOn(api, 'loadBody').mockResolvedValue({ remoteCount: 0, spam: false, attachments: [] });
+  vi.spyOn(api, 'summary').mockResolvedValue({ kind: 'none' });
   vi.spyOn(api, 'translationOffer').mockResolvedValue(null);
   vi.spyOn(api, 'userCommands').mockResolvedValue([[{ id: 'count', title: 'Count words', key: 'cmd+shift+u' }], []]);
   vi.spyOn(api, 'userTheme').mockResolvedValue({ light: [], dark: [], sizes: [] });

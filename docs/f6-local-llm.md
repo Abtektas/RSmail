@@ -1,6 +1,6 @@
 # F6: local mail summaries (feature note)
 
-Status: requested on 2026-12-22, not started. **Decided:** on the Mac, Apple's own model (option A). On Linux and Windows, a small model inside Roligmail (option B), optional and chosen at installation; which model is decided by measurement. Options and a proposed order; the full plan follows when F6 starts. Background and the first model evaluation: [design §13](2026-12-10-gmail-client-design.md).
+Status: requested on 2026-12-22. **On the Mac: written on 2026-12-23** with Apple's own model (option A), see [the first version](#first-version-on-the-mac). On Linux and Windows, a small model inside Roligmail (option B), optional and chosen at installation; which model is decided by measurement. Background and the first model evaluation: [design §13](2026-12-10-gmail-client-design.md).
 
 ## Request
 
@@ -15,7 +15,7 @@ This changes the earlier plan, in which Ollama is the provider.
 - Mail content never leaves the machine. Apple's Private Cloud Compute model is therefore out, also as a fallback.
 - The UI never waits for the model. Only new and opened messages are summarised.
 - The model gets no tools, and its output is shown as plain text: a mail can contain instructions meant for the model.
-- Summaries are stored in their own table with the model and its version, so they can be made again.
+- Summaries are stored in their own table with a version, so they can be made again.
 
 ## Options
 
@@ -24,17 +24,45 @@ This changes the earlier plan, in which Ollama is the provider.
 | Download by Roligmail | none | about 3.4 GB (Q4) | about 0.3 GB, estimate | none, but the user installs Ollama and a 6.6 GB model |
 | Memory | managed by macOS | about 2.3 GB while running | small, not measured | about 3.9 GB while running (e4b) |
 | Turkish, Norwegian, English | supported | measured | needs training for each | measured |
-| Quality in our evaluation | **not measured** | coverage 0.83, 3 errors in 45 | not measured, likely the weakest | coverage 0.94, 1 error in 45 (e4b) |
+| Quality in our evaluation | main point 42 of 45, 5 errors in 45 | coverage 0.83, 3 errors in 45 | not measured, likely the weakest | coverage 0.94, 1 error in 45 (e4b) |
 | Main work | Swift bridge | inference engine, download, unloading | training data and training | HTTP client |
 | Main risk | not on every Mac; changes with macOS | size and memory pressure | wrong or invented facts | an extra app for the user |
 
 The figures for B and D are from the evaluation of 2026-12-17, which ran both models through Ollama. An embedded engine has to be measured again.
 
+## First version on the Mac
+
+**Measured on 2026-12-23** with the 45 masked messages (15 each in Turkish, Norwegian and English), blind grading:
+
+| | Apple's model | Gate |
+|---|---|---|
+| Main point right | 42 | |
+| Sender and main point right | 40 | 41 |
+| Something wrong or invented | 5 (Turkish 0, Norwegian 2, English 3) | 3 |
+| Right language, at most two sentences | 45 | 45 |
+| Refused | 0 | |
+| Time, median | 1.4 s | |
+
+- It misses the gate by a little. The same graders found 6 errors for Gemma 4 E2B. Decision of the user: build it, and mark each summary as possibly wrong.
+- The first prompt (the one for Gemma) failed. The result above needs cleaned text, a guided answer with the fields `sender` and `summary`, and greedy sampling. That prompt was chosen on the same 45 messages, so **measure again with new messages before a release**, also because hidden text is now left out.
+
+**Decisions**
+
+- Above the opened mail only, not in the list or in notifications. One for each message, in the language of the mail.
+- Only for mails of 300 letters or more in English, Norwegian Bokmål or Turkish, the languages that were measured. Never for spam or drafts.
+- No answer, for whatever reason, shows nothing. The setting is on at first; off makes none and shows none.
+- A mail can hold text that its reader cannot see but a model would follow. So the model gets only what WebKit shows: the script of the mail frame (`render/frame.js`) walks the laid out page and sends that text to the window. Not found: text under something else or over a picture. Rebuilding the CSS rules in Rust was tried first and dropped: it missed many ways to hide text, and a long selector could crash the app. The model has no tools and its answer is shown as plain text.
+- Folded history is not part of what is shown, so it is not summarised. A mail that opens already translated gets only a kept summary.
+- `summaries.version` is the version of our prompt and text (`summary::VERSION`), not of the model: macOS does not tell when its model changes.
+- One summary at a time; closing the mail stops it.
+
+**Where:** `apple-bridge` (Swift), `core/src/summary.rs`, `store/summaries.rs` (migration 11), `src-tauri/src/summary.rs`, `Summary.svelte`, `render/frame.js`. `cargo test -p roligmail-core --test summary_macos -- --ignored --nocapture` runs the real model on made-up mails; `--test frame_text -- --ignored` runs the frame script in WebKit.
+
 ## Apple's model, checked on 2026-12-22
 
 - `SystemLanguageModel` in the Foundation Models framework. Each Mac has one of two variants: AFM Core (3 billion parameters, 4K to 8K tokens of context) or AFM Core Advanced (20 billion, 8K). Apple lists more storage for Macs with M3 or later and at least 12 GB of memory, which points to the larger variant there; read `variant` at run time.
 - `supportedLanguages` on macOS 27.3 contains `tr-TR`, `nb-NO` and English.
-- On the development Mac (M4, 16 GB, macOS 27.3) the model reported `modelNotReady`, so **no summary has been produced with it yet**. Apple names a download in progress as the usual cause, and also requires the device and Siri languages to match.
+- On the development Mac (M4, 16 GB, macOS 27.3) the model reported `modelNotReady` at first, and was ready on 2026-12-23 (AFM Core Advanced, 8192 tokens) after Siri was turned on. Apple names a download in progress as the usual cause, and also requires the device and Siri languages to match.
 - It needs an availability check at each start, and long threads must be cut to fit the context.
 - Apple's guardrails check input and output, so some mails may be refused. "No summary" must be a normal state.
 - The model changes with macOS updates: keep the evaluation set and run it again after one.
@@ -42,13 +70,13 @@ The figures for B and D are from the evaluation of 2026-12-17, which ran both mo
 
 ## Proposed order
 
-1. **Measure.** Run the 45-message evaluation set through Apple's model. Nothing is built before this. Gate, checked for each language:
+1. **Measure.** (Done.) Run the 45-message evaluation set through Apple's model. Nothing is built before this. Gate, checked for each language:
    - The main point is right: who writes, and what they want or report. Proposed limit: 41 of 45.
    - Nothing is invented or wrong: at most 3 of 45, as with E2B.
    - At most two sentences, in the right language.
 
    Coverage of all facts, the main figure of the first evaluation, is recorded but no longer decides.
-2. **First version with A.** `core::ai` with one provider, the summary table, a summary above an opened message, a setting to turn it off. No summary on a Mac without the model.
+2. **First version with A.** (Done, without a provider interface: there is one provider.) `core::ai` with one provider, the summary table, a summary above an opened message, a setting to turn it off. No summary on a Mac without the model.
 3. **Then decide on B for the Mac.** Only if Apple's model misses the gate or too many Macs lack it. The model file is downloaded on request and is not part of the app bundle.
 4. **C only as an experiment,** if B turns out too heavy. Llama.cpp and the summary table from the earlier steps can be reused.
 
@@ -88,12 +116,6 @@ Looked at and not proposed as the base:
 - **Linux** has no model of its own that an app can rely on.
 
 `core::ai` therefore gets a provider interface when the second provider is written, not before. Order: the Mac version first, then the port of Roligmail itself, then this.
-
-## Open questions
-
-- Where the summary shows: above the open message, in the list, in the notification.
-- One summary for each message or for the whole thread.
-- The language of the summary: that of the mail (as evaluated) or always the user's.
 
 ## Sources
 

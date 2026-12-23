@@ -43,6 +43,10 @@ webpki-roots = "1.0.12"
 zstd = "0.14.5"
 
 [[test]]
+name = "summary_macos"
+harness = false
+
+[[test]]
 name = "translate_macos"
 harness = false
 

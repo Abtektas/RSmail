@@ -6,6 +6,7 @@ mod drafts;
 mod migrations;
 mod ops;
 mod outbox;
+mod summaries;
 mod threads;
 mod translations;
 

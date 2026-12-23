@@ -40,8 +40,13 @@ const MIN_LIKELY: f64 = 0.85;
 /// The language of a mail as a BCP 47 code (`nb`, `tr`, `en`), or `None` when
 /// it is not clear. Any thread may call it.
 pub fn language(parsed: &ParsedMessage) -> Option<String> {
+    language_of(&render::reading_text(parsed))
+}
+
+/// [`language`] of a text.
+pub(crate) fn language_of(text: &str) -> Option<String> {
     // A few paragraphs are enough.
-    let text: String = render::reading_text(parsed).chars().take(4000).collect();
+    let text: String = text.chars().take(4000).collect();
     if text.chars().filter(|c| c.is_alphabetic()).count() < MIN_LETTERS {
         return None;
     }

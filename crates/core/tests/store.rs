@@ -369,3 +369,23 @@ fn a_translation_is_kept_until_its_message_goes() {
         .unwrap();
     assert_eq!(rows, 1);
 }
+
+#[test]
+fn a_summary_is_kept_until_its_message_goes() {
+    let mut f = fixture();
+    let one = meta(1, 1, 100, Flags::empty(), &[]);
+    f.store.upsert_messages(f.acct, f.all_mail, &[one]).unwrap();
+    f.store.save_summary(f.acct, 1, 1, "Old").unwrap();
+    f.store.save_summary(f.acct, 1, 2, "New").unwrap();
+    assert_eq!(f.store.summary(f.acct, 1, 1).unwrap(), None);
+    assert_eq!(f.store.summary(f.acct, 1, 2).unwrap(), Some("New".into()));
+
+    f.store.remove_uids(f.acct, f.all_mail, &[1]).unwrap();
+    // Deleted while it was being summarised: nothing to keep, no error.
+    f.store.save_summary(f.acct, 1, 2, "Late").unwrap();
+    let rows: i64 = rusqlite::Connection::open(f.dir.path().join("mail.db"))
+        .unwrap()
+        .query_row("SELECT count(*) FROM summaries", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+}

@@ -372,6 +372,43 @@ mod reader {
         assert_eq!(svc.remote_image(20, 0).await.unwrap(), image);
     }
 
+    #[tokio::test]
+    async fn a_mail_is_summarised_once_and_spam_never() {
+        let text = "The boat house needs a new roof before the winter, and the board has asked three firms for a price. ".repeat(5);
+        let raw = format!("From: Ann <ann@x.no>\r\nSubject: Roof\r\n\r\n{text}\r\n");
+        let dir = tempfile::tempdir().unwrap();
+        let mut fake = reader_box();
+        fake.set_raw(20, raw.clone().into_bytes());
+        fake.set_raw(22, raw.into_bytes());
+        let svc = service(&dir, &fake);
+        svc.sync_once().await.unwrap();
+        let mut asked = 0;
+        let mut ask = |id, answer: Result<Outcome<String>, CoreError>| {
+            let mut answer = Some(answer);
+            svc.summarize_message(id, &text, &mut |r| {
+                asked += 1;
+                assert!(r.mail.contains("three firms"));
+                answer.take().unwrap()
+            })
+        };
+        let done = |t: &str| Ok(Outcome::Done(t.to_owned()));
+        assert_eq!(ask(22, done("Spam")).unwrap(), None);
+
+        // Nothing is kept of a refusal, a cancel or an answer of no use.
+        assert!(ask(20, Err(CoreError::Summarize)).is_err());
+        let cancelled = Outcome::Stopped(roligmail_core::translate::Stopped::Cancelled);
+        assert_eq!(ask(20, Ok(cancelled)).unwrap(), None);
+        assert_eq!(ask(20, done(" \n")).unwrap(), None);
+        assert_eq!(ask(20, done(&"long ".repeat(200))).unwrap(), None);
+        assert_eq!(svc.kept_summary(20).unwrap(), None);
+
+        let first = ask(20, done("Ann writes\nabout the roof. ")).unwrap();
+        assert_eq!(first.as_deref(), Some("Ann writes about the roof."));
+        assert_eq!(ask(20, done("Again")).unwrap(), first);
+        assert_eq!(svc.kept_summary(20).unwrap(), first);
+        assert_eq!(asked, 5);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn stalled_body_fetch_times_out_and_reconnects() {
         let dir = tempfile::tempdir().unwrap();
