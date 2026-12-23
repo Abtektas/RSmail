@@ -27,6 +27,7 @@ lettre = { version = "0.11.26", default-features = false, features = ["builder",
 mail-builder = "2.0.1"
 mail-parser = "1.0.4"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "form"] }
+rsmail-apple-bridge = { path = "../apple-bridge" }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
@@ -41,8 +42,13 @@ unicode-normalization = "0.1"
 webpki-roots = "1.0.12"
 zstd = "0.14.5"
 
+[[test]]
+name = "translate_macos"
+harness = false
+
 [dev-dependencies]
 base64 = "0.23.1"
+libtest-mimic = "0.8"
 rsmail-core = { path = ".", features = ["testing"] }
 sha2 = "0.11.3"
 tempfile = "3.27.0"

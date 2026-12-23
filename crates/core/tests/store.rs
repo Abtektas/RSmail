@@ -322,3 +322,50 @@ fn sender_fields_stored_and_filled_on_refetch() {
     let t = f.store.list_threads(f.acct, View::All, None, 50).unwrap();
     assert_eq!(t[0].participants, vec![from]);
 }
+
+#[test]
+fn a_translation_is_kept_until_its_message_goes() {
+    use rsmail_core::render::Texts;
+    let mut f = fixture();
+    let all = [
+        meta(1, 1, 100, Flags::empty(), &[]),
+        meta(2, 2, 200, Flags::empty(), &[]),
+    ];
+    f.store.upsert_messages(f.acct, f.all_mail, &all).unwrap();
+    let texts = |t: &str| Texts::from([("Hei \"du\"".to_owned(), t.to_owned())]);
+    for id in [1, 2] {
+        f.store
+            .save_translation(f.acct, id, "nb", "tr", 1, &texts("Selam"))
+            .unwrap();
+    }
+    f.store
+        .save_translation(f.acct, 1, "nb", "en", 1, &texts("Hi"))
+        .unwrap();
+
+    let get = |s: &Store, id, source, target, version| {
+        s.translation(f.acct, id, source, target, version).unwrap()
+    };
+    assert_eq!(get(&f.store, 1, "nb", "tr", 1), Some(texts("Selam")));
+    assert_eq!(get(&f.store, 1, "nb", "en", 1), Some(texts("Hi")));
+    assert_eq!(get(&f.store, 1, "da", "tr", 1), None, "another source");
+    assert_eq!(get(&f.store, 1, "nb", "tr", 2), None, "another version");
+
+    f.store
+        .save_translation(f.acct, 1, "nb", "tr", 2, &texts("Merhaba"))
+        .unwrap();
+    assert_eq!(get(&f.store, 1, "nb", "tr", 2), Some(texts("Merhaba")));
+    assert_eq!(get(&f.store, 1, "nb", "tr", 1), None, "replaced");
+
+    f.store.remove_uids(f.acct, f.all_mail, &[1]).unwrap();
+    assert_eq!(get(&f.store, 1, "nb", "tr", 2), None);
+    assert_eq!(get(&f.store, 2, "nb", "tr", 1), Some(texts("Selam")));
+    // Deleted while it was being translated: nothing to keep, no error.
+    f.store
+        .save_translation(f.acct, 1, "nb", "tr", 2, &texts("Merhaba"))
+        .unwrap();
+    let rows: i64 = rusqlite::Connection::open(f.dir.path().join("mail.db"))
+        .unwrap()
+        .query_row("SELECT count(*) FROM translations", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 1);
+}

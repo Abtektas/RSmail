@@ -7,6 +7,7 @@ mod migrations;
 mod ops;
 mod outbox;
 mod threads;
+mod translations;
 
 pub use draft_sync::{DraftMessage, LinkedDraft, PendingUpload, RemoteDraft, TrashDue};
 pub use ops::*;

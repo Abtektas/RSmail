@@ -21,6 +21,7 @@ pub mod store;
 pub mod sync;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod translate;
 
 pub use error::{AuthError, CoreError, Result};
 

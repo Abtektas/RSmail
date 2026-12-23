@@ -59,6 +59,10 @@ pub enum CoreError {
     /// Another process is syncing this data dir.
     #[error("another process is syncing this mailbox")]
     SyncBusy,
+    /// The translation service of macOS failed. A missing language pack and
+    /// a cancel are not errors; see [`crate::translate::Stopped`].
+    #[error("the translation service failed")]
+    Translate,
 }
 
 impl CoreError {
@@ -88,6 +92,7 @@ impl CoreError {
             Self::NotFound => "not_found".into(),
             Self::Refused(_) => "refused".into(),
             Self::SyncBusy => "sync_busy".into(),
+            Self::Translate => "translate".into(),
         }
     }
 }

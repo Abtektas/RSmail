@@ -10,6 +10,9 @@ Report security vulnerabilities privately, as described in
 - macOS. RSmail stores its sign-in in the macOS Keychain, and CI runs the Rust
   checks on macOS only.
 - Rust, current stable, with `rustfmt` and `clippy`.
+- Xcode 26 or later, or its Command Line Tools: `crates/apple-bridge` compiles
+  a small Swift library against the macOS 26 SDK. The result still starts on
+  older systems.
 - For the desktop app: npm and Node.js 22 (22.22.2 or later), 24 (24.15 or
   later) or 26 and later. The test dependencies set these versions.
 
@@ -18,6 +21,7 @@ Report security vulnerabilities privately, as described in
 | Path | Contents |
 | --- | --- |
 | `crates/core` | Sync, storage, search and mail parsing; no UI dependency |
+| `crates/apple-bridge` | On-device translation and language detection of macOS |
 | `apps/mailctl` | Command-line interface to the core |
 | `apps/desktop` | Svelte frontend of the desktop app |
 | `apps/desktop/src-tauri` | Tauri backend of the desktop app |
