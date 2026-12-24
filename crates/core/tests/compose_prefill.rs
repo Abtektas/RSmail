@@ -1,5 +1,7 @@
 use roligmail_core::compose::DraftKind;
-use roligmail_core::compose::prefill::{Original, QUOTE_MARK, forward, on_line, prefixed, reply};
+use roligmail_core::compose::prefill::{
+    Original, QUOTE_MARK, clean_quoted, clean_with_cids, forward, on_line, prefixed, reply,
+};
 
 fn orig() -> Original {
     Original {
@@ -171,4 +173,79 @@ fn another_spelling_of_my_gmail_address_is_still_me() {
     assert_eq!(d.cc, ["f.irst@x.com"]);
     o.sender = Some("Me <first.last@gmail.com>".into());
     assert_eq!(reply(&o, "firstlast@gmail.com", false, 0).to, ["can@x.com"]);
+}
+
+#[test]
+fn a_quoted_mail_keeps_its_look() {
+    let html = "<style>p{color:red}</style><table bgcolor=\"#500A78\" class=\"c\" id=\"i\"><tr>\
+        <td align=\"center\" style=\"background-color:#500A78;padding:8px;color:#fff\">\
+        <font color=\"#ffffff\">Hi</font></td></tr></table>";
+    for clean in [clean_quoted(html), clean_with_cids(html).0] {
+        for kept in [
+            "bgcolor=\"#500A78\"",
+            "background-color:#500A78",
+            "padding:8px",
+            "color:#fff",
+            "align=\"center\"",
+            "<font color=\"#ffffff\">",
+        ] {
+            assert!(clean.contains(kept), "missing {kept:?} in {clean}");
+        }
+        for gone in ["<style", "color:red", "class=", "id="] {
+            assert!(!clean.contains(gone), "{gone:?} in {clean}");
+        }
+    }
+}
+
+#[test]
+fn a_quoted_mail_loads_nothing_and_stays_in_its_place() {
+    for css in [
+        "background:url(https://x.com/a.png)",
+        "background:u\\72l(https://x.com/a.png)",
+        "background-image:url(//x.com/a.png)",
+        "position:absolute;top:0",
+        "POSITION:fixed",
+        "transform:translateY(-90px)",
+        "margin:-90px 0 0",
+        "margin-top:-90px",
+        "Margin-Top : calc(0px - 90px)",
+        "margin-top:/*;*/-90px",
+        "@x {} margin-top:-90px",
+        "color:red;;margin-top:\n-90px",
+        "m\\61rgin-top:-90px",
+    ] {
+        let html = format!("<div style=\"{css}\">x</div><p background=\"https://x.com/b\">y</p>");
+        for clean in [clean_quoted(&html), clean_with_cids(&html).0] {
+            let l = clean.to_ascii_lowercase();
+            for bad in ["x.com", "position", "transform", "90px"] {
+                assert!(!l.contains(bad), "{css}: {clean}");
+            }
+        }
+    }
+    let kept = clean_quoted("<p style=\"margin:0 0 8px;font-family:sans-serif\">x</p>");
+    assert!(kept.contains("margin:0 0 8px"), "{kept}");
+    assert!(kept.contains("font-family:sans-serif"), "{kept}");
+}
+
+#[test]
+fn text_stays_readable_without_its_background_picture() {
+    let white = "<p style=\"color:#fff;font-size:20px\">Hi</p>";
+    for lost in [
+        "style=\"background:url(https://x.com/a.png)\"",
+        "style=\"background-image:url(https://x.com/a.png)\"",
+        "background=\"https://x.com/a.png\"",
+    ] {
+        let clean = clean_quoted(&format!("<table><tr><td {lost}>{white}</td></tr></table>"));
+        assert!(!clean.contains("#fff"), "{lost}: {clean}");
+        assert!(clean.contains("font-size:20px"), "{lost}: {clean}");
+    }
+    for kept in [
+        "background:#123 url(https://x.com/a.png)",
+        "background-color:navy;background-image:url(https://x.com/a.png)",
+        "background-image:linear-gradient(#111,#222)",
+    ] {
+        let clean = clean_quoted(&format!("<div style=\"{kept}\">{white}</div>"));
+        assert!(clean.contains("color:#fff"), "{kept}: {clean}");
+        assert!(!clean.contains("x.com"), "{kept}: {clean}");
+    }
 }

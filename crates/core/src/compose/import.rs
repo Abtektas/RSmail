@@ -9,6 +9,7 @@ use crate::render::{GENERIC_ATTRS, is_quote_start};
 use crate::{CoreError, Result};
 use mail_parser::MessageParser;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 
 /// Reads a draft from `raw`; its files go to the blob store. `None` if the
 /// message cannot be read. `me` is the account address: a draft with another
@@ -148,12 +149,12 @@ fn headers(raw: &[u8]) -> Option<Draft> {
 fn clean_draft(html: &str) -> (String, Vec<String>) {
     let clean = |html: &str, comments: bool| {
         let mut b = ammonia::Builder::default();
-        b.add_tags(["font"])
+        b.add_tags(["font", "center"])
             .add_generic_attributes(GENERIC_ATTRS)
             .add_tag_attributes("font", ["color", "face", "size"])
             .add_tag_attributes("blockquote", ["type"])
             .strip_comments(!comments);
-        clean_with(b, html)
+        clean_with(b, html, |_, val| Some(Cow::Borrowed(val)))
     };
     // Well-formed first, so that a tag is found as a tag.
     let (whole, cids) = clean(html, true);

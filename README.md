@@ -49,6 +49,7 @@ As of 2026-12-24. This list is kept by hand; correct it when something changes.
 | Sync, search, reading | In use with a real mailbox of about 50,000 mails |
 | Archive, delete, spam, undo | By hand on a real account, when they were built |
 | Sending, with undo | By hand on a real account: undo when it was built (2026-12-14); a mail to the own address with an undo time of 30 seconds, from the installed app, on 2026-12-24 |
+| Forwarding | One mail with 4 inline images and a file, to the own address, on 2026-12-24: all arrived unchanged. How it looks was fixed after that and has not been sent again; see the known problems |
 | Uploading, replacing and removing a draft | Once on a real account. The later fixes have automated tests only |
 | Sign-in with an app password | Real account, also after a restart |
 | Notifications | Real account, before the app was renamed. Not since |
@@ -57,8 +58,7 @@ As of 2026-12-24. This list is kept by hand; correct it when something changes.
 
 ### Not tested
 
-- Sending after a sign-in with an app password, and forwarding a mail with inline
-  images.
+- Sending after a sign-in with an app password.
 - Dropping a file on the composer, and "Sign in again" with a real account.
 - Editing a synced draft on a phone.
 - Translation from Norwegian, and an Apple Shortcut as a command.
@@ -84,6 +84,10 @@ As of 2026-12-24. This list is kept by hand; correct it when something changes.
 
 - A crash, a force quit or a power cut can lose the last 2 seconds of typing. A
   normal quit saves them first.
+- A forwarded or quoted mail can look simpler than the original: styles from its
+  `<style>` elements and background pictures from other servers are left out, and
+  without its background picture a mail also loses its colours. In 10 of 1,184
+  real mails a few words, such as the label of a button, became hard to read.
 - Every replaced version of a synced draft stays in Gmail's Trash for 30 days.
 - The notice that a quoted mail can hold text you did not see also appears for
   harmless mail, such as a newsletter with a hidden preview line. It does not

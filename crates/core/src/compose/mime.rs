@@ -1,7 +1,7 @@
 //! The outgoing message: a draft turned into raw RFC 5322 bytes.
 
 use super::prefill::{addr_key, clean_with_cids};
-use super::{AttachmentRef, Draft, html_to_text};
+use super::{AttachmentRef, Draft, mail_text};
 use crate::blobs::BlobStore;
 use crate::{CoreError, Result};
 use mail_builder::MessageBuilder;
@@ -117,7 +117,7 @@ fn message<'a>(
         .unwrap_or("localhost");
     let id = format!("{}@{domain}", random_hex());
     let text = if draft.text.trim().is_empty() {
-        html_to_text(&draft.html, 78).map_err(|e| CoreError::Parse(format!("html to text: {e}")))?
+        mail_text(&draft.html, 78).map_err(|e| CoreError::Parse(format!("html to text: {e}")))?
     } else {
         draft.text.clone()
     };

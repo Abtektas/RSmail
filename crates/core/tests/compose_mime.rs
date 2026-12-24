@@ -261,3 +261,49 @@ fn inline_image_removed_from_the_text_is_left_out() {
     d.html = "<p>gone</p>".into();
     assert!(parse(&build(&d, FROM, &b, 0).unwrap().raw).parts.is_empty());
 }
+
+fn text_of(html: &str) -> String {
+    let (_d, b) = blobs();
+    let mut d = draft();
+    d.html = html.into();
+    let out = build(&d, FROM, &b, 0).unwrap();
+    let m = MessageParser::default().parse(&out.raw).unwrap();
+    m.body_text(0).unwrap().replace("\r\n", "\n")
+}
+
+#[test]
+fn text_part_has_no_table_lines_and_whole_addresses() {
+    let long = format!("talent.{}@example.com", "acquisition-".repeat(8));
+    let text = text_of(&format!(
+        "<p>From: Talent &lt;{long}&gt;</p><table border=\"1\"><tr><td>one</td><td>two</td></tr>\
+         <tr><td>three</td><td>four</td></tr></table>"
+    ));
+    assert!(text.contains(&format!("<{long}>")), "{text}");
+    for cell in ["one", "two", "three", "four"] {
+        assert!(text.lines().any(|l| l == cell), "{cell}: {text}");
+    }
+    assert!(!text.contains(['─', '│', '┬', '┴', '┼']), "{text}");
+}
+
+#[test]
+fn text_part_wraps_at_spaces() {
+    let words = "word ".repeat(40);
+    let text = text_of(&format!(
+        "<p>{words}</p><blockquote><p>{words}</p></blockquote><ul><li>{words}</li></ul>"
+    ));
+    assert!(text.lines().all(|l| l.chars().count() <= 78), "{text}");
+    assert_eq!(text.matches("word").count(), 120, "{text}");
+    assert!(text.lines().filter(|l| l.starts_with("> word")).count() > 1);
+    assert_eq!(text.lines().filter(|l| l.starts_with("* word")).count(), 1);
+    assert!(text.lines().any(|l| l.starts_with("  word")), "{text}");
+}
+
+#[test]
+fn deep_quotes_can_be_sent() {
+    let deep = format!(
+        "{}hello{}",
+        "<blockquote>".repeat(60),
+        "</blockquote>".repeat(60)
+    );
+    assert!(text_of(&deep).contains("hello"));
+}
