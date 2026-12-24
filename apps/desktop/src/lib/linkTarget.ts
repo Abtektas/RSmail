@@ -36,6 +36,11 @@ function asciiDomains(s: string): string {
   });
 }
 
+/** An address as it is: no invisible characters, no look-alike domain. */
+export function shownAddress(address: string): string {
+  return visible(asciiDomains(address));
+}
+
 /** Every address a `mailto:` link fills in, including `?to=`, `cc` and `bcc`. */
 function recipients(u: URL): string {
   const extra = u.search

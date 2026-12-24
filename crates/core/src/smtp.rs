@@ -11,8 +11,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const SMTP_HOST: &str = "smtp.gmail.com";
-/// Whole conversation, connect to the final reply.
-const SMTP_TIMEOUT: Duration = Duration::from_secs(60);
+/// To connect. After that lettre waits without a limit: see [`within`].
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
+/// The whole conversation, without the time for the message itself.
+const TALK_TIMEOUT: Duration = Duration::from_secs(120);
+/// The slowest upload that is waited for, in bytes a second.
+const SLOWEST: u64 = 16 * 1024;
 
 /// How a send attempt failed. The outbox decides from this whether to
 /// retry, and whether Gmail must be checked first.
@@ -122,11 +126,11 @@ impl GmailSmtp {
             .map_err(|e| SmtpError::Transient(e.to_string()))?
             .credentials(Credentials::new(self.email.clone(), secret))
             .authentication(vec![mechanism])
-            .timeout(Some(SMTP_TIMEOUT))
+            .timeout(Some(CONNECT_TIMEOUT))
             .build();
-        transport
-            .send_raw(&envelope, raw)
-            .await
+        let limit = TALK_TIMEOUT + Duration::from_secs(raw.len() as u64 / SLOWEST);
+        within(limit, transport.send_raw(&envelope, raw))
+            .await?
             .map(drop)
             .map_err(|e| {
                 let code = e.status().and_then(|c| c.to_string().parse::<u16>().ok());
@@ -134,6 +138,15 @@ impl GmailSmtp {
                 classify(code, e.is_tls(), e.to_string())
             })
     }
+}
+
+/// Ends a conversation that went silent: it would hold up the sync for good.
+/// The message may have gone out by then.
+async fn within<T>(limit: Duration, talk: impl Future<Output = T>) -> Result<T, SmtpError> {
+    tokio::time::timeout(limit, talk).await.map_err(|_| {
+        tracing::warn!("SMTP timed out");
+        SmtpError::AfterData(format!("no answer from {SMTP_HOST}"))
+    })
 }
 
 /// Maps an SMTP failure: `code` is the server's reply code, if it sent one.
@@ -158,6 +171,14 @@ mod tests {
     fn tls_configs_build() {
         assert!(AsyncSmtpTransport::<Tokio1Executor>::relay(SMTP_HOST).is_ok());
         let _ = tokio_rustls::rustls::ClientConfig::builder();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_server_ends_the_send() {
+        let silent = std::future::pending::<()>();
+        let e = within(TALK_TIMEOUT, silent).await.unwrap_err();
+        assert!(matches!(e, SmtpError::AfterData(_)), "{e:?}");
+        assert_eq!(within(TALK_TIMEOUT, async { 1 }).await, Ok(1));
     }
 
     #[test]

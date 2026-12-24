@@ -11,6 +11,10 @@ const flush = async () => {
   }
 };
 
+/** A chip or a suggestion: name and address are elements of their own. */
+const chip = (text: string) => (_: string, e: Element | null) =>
+  e?.textContent === text && ['SPAN', 'BUTTON'].includes(e.tagName);
+
 afterEach(() => vi.restoreAllMocks());
 
 test('address_input_makes_chips_and_suggests', async () => {
@@ -24,7 +28,7 @@ test('address_input_makes_chips_and_suggests', async () => {
   await fireEvent.input(input, { target: { value: 'al' } });
   await flush();
   expect(suggest).toHaveBeenCalledWith('al');
-  await fireEvent.click(screen.getByText('Alice <alice@x.com>'));
+  await fireEvent.click(screen.getByText(chip('Alice <alice@x.com>')));
   expect(onchange).toHaveBeenLastCalledWith(['Alice <alice@x.com>']);
   expect(input.value).toBe('');
 

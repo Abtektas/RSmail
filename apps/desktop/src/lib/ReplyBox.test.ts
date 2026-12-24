@@ -27,6 +27,10 @@ const pre = (over: Partial<DraftDto>): DraftDto => ({
   ...over,
 });
 
+/** A chip or a suggestion: name and address are elements of their own. */
+const chip = (text: string) => (_: string, e: Element | null) =>
+  e?.textContent === text && ['SPAN', 'BUTTON'].includes(e.tagName);
+
 beforeEach(() => {
   vi.spyOn(api, 'saveDraft').mockImplementation(async (x: DraftDto) => ({ ...x, id: x.id ?? '3' }));
   vi.spyOn(api, 'addressSuggestions').mockResolvedValue([]);
@@ -39,7 +43,7 @@ test('reply_opens_under_thread_prefilled', async () => {
   render(ReplyBox, { msgid: '42', mode: 'reply', onclose: vi.fn() });
   await flush();
   expect(newReply).toHaveBeenCalledWith('42', false);
-  expect(screen.getByText('Ali <ali@x.com>')).toBeTruthy();
+  expect(screen.getByText(chip('Ali <ali@x.com>'))).toBeTruthy();
   // The quote stays folded and out of the editor.
   expect(screen.queryByText('orig text')).toBeNull();
   await fireEvent.click(screen.getByRole('button', { name: strings.showQuote }));
@@ -64,7 +68,7 @@ test('reply_all_and_forward_switch', async () => {
   await fireEvent.click(screen.getByRole('button', { name: strings.forward }));
   await flush();
   expect(newForward).toHaveBeenCalledWith('42');
-  expect(screen.queryByText('Ali <ali@x.com>')).toBeNull();
+  expect(screen.queryByText(chip('Ali <ali@x.com>'))).toBeNull();
 });
 
 test('switch_keeps_typed_text_and_id', () => {
@@ -142,7 +146,7 @@ test('a_failed_reply_can_be_tried_again', async () => {
   await flush();
   expect(newReply).toHaveBeenCalledTimes(2);
   expect(screen.queryByText('offline')).toBeNull();
-  expect(screen.getByText('Ali <ali@x.com>')).toBeTruthy();
+  expect(screen.getByText(chip('Ali <ali@x.com>'))).toBeTruthy();
 });
 
 test('a_quote_with_unseen_text_is_open_and_can_be_left_out', async () => {

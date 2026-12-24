@@ -41,11 +41,11 @@
     var s = getComputedStyle(el), opacity = up.opacity * s.opacity, bg = colour(s.backgroundColor), ink = colour(s.webkitTextFillColor);
     if (s.display === 'none' || opacity < 0.1 || !bg || !ink || s.clipPath !== 'none' || s.clip !== 'auto' || s.filter !== 'none' ||
       s.transform !== 'none' || s.scale !== 'none' || s.rotate !== 'none' || s.webkitMaskImage !== 'none' ||
-      s.mixBlendMode !== 'normal' || s.webkitTextSecurity !== 'none' || el.getAnimations().length) return null;
+      s.mixBlendMode !== 'normal' || s.contentVisibility === 'hidden' || s.webkitTextSecurity !== 'none' || el.getAnimations().length) return null;
     var back = up.back, box = up.box, r = el.getBoundingClientRect();
     if (s.backgroundImage !== 'none') back = { rgb: null, box: r, up: back };
     else if (bg.alpha) back = { rgb: bg.alpha === 1 ? bg.rgb : back.rgb && over(bg, back.rgb), box: r, up: back };
-    if (clips && (s.overflowX !== 'visible' || s.overflowY !== 'visible')) {
+    if (clips && (s.overflowX !== 'visible' || s.overflowY !== 'visible' || /paint|strict|content/.test(s.contain) || s.contentVisibility !== 'visible')) {
       box = { left: Math.max(box.left, r.left), top: Math.max(box.top, r.top), right: Math.min(box.right, r.right), bottom: Math.min(box.bottom, r.bottom) };
     }
     var seen = s.visibility === 'visible' && parseFloat(s.fontSize) >= MIN_SIZE && el.checkVisibility();
@@ -58,7 +58,14 @@
     while (back.box && !inside(rect, back.box)) back = back.up;
     return !!back.rgb && !near(over(l.ink, back.rgb), back.rgb);
   }
+  function cuts(overflow) { return overflow === 'hidden' || overflow === 'clip' }
+  // The first line can look unlike its element, which `look` does not see.
+  // Rust has taken the escapes out of the styles.
+  function hasFirstLine() {
+    return Array.from(document.querySelectorAll('style')).some(function (style) { return /:first-line/i.test(style.textContent) });
+  }
   function visibleText() {
+    if (hasFirstLine()) return { text: '', hidden: true };
     var root = document.documentElement, body = document.body;
     // The colour of the page itself, light or dark.
     var probe = body.appendChild(document.createElement('i'));
@@ -66,11 +73,17 @@
     probe.style.setProperty('color-scheme', getComputedStyle(root).colorScheme, 'important');
     var page = colour(getComputedStyle(probe).backgroundColor);
     probe.remove();
-    var all = { left: -scrollX, top: -scrollY, right: Infinity, bottom: Infinity };
+    // Nobody scrolls far to the right to read. What the page itself cuts off,
+    // nobody can.
+    var rootStyle = getComputedStyle(root), edge = rootStyle.overflowX === 'visible' && rootStyle.overflowY === 'visible' ? getComputedStyle(body) : rootStyle;
+    var all = {
+      left: -scrollX, top: -scrollY,
+      right: innerWidth * (cuts(edge.overflowX) ? 1 : 3) - scrollX,
+      bottom: cuts(edge.overflowY) ? innerHeight - scrollY : Infinity
+    };
     var top = look(root, { back: { rgb: page.rgb }, box: all, opacity: 1 }, false);
     // The backgrounds of the root and, without one, of the body fill the page;
     // the same goes for `overflow`, which then clips nothing.
-    var rootStyle = getComputedStyle(root);
     top.back.box = null;
     var first = look(body, top, rootStyle.overflowX !== 'visible' || rootStyle.overflowY !== 'visible');
     if (top.back.rgb === page.rgb && !top.back.up) first.back.box = null;

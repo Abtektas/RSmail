@@ -170,12 +170,14 @@ pub(crate) fn trusted_sender(m: &Message<'_>) -> Option<(Option<String>, String)
     ok.then(|| (name.map(str::to_owned), address.to_owned()))
 }
 
-/// Control, zero-width and bidi characters: an address holding one does not
-/// read as what it is.
+/// An address holding one does not read as what it is. Unlike a name, it has
+/// no use for joiners and variation selectors.
 fn is_invisible(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    crate::mime::is_deceptive(c)
+        || matches!(
+            c,
+            '\u{34f}' | '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}'
+        )
 }
 
 fn from_headers<'a>(m: &'a Message<'_>) -> impl Iterator<Item = &'a [u8]> {
@@ -254,7 +256,11 @@ fn written_address(raw: &str) -> Option<String> {
 /// Replaces each RFC 2047 encoded word with `w`: what it decodes to is
 /// name text and must not count as header syntax.
 fn mask_encoded_words(raw: &str) -> String {
+    // Far above the 75 characters of the RFC, which some senders ignore. With
+    // no limit, many starts without an end take quadratic time.
+    const LONGEST: usize = 1024;
     fn word_len(s: &str) -> Option<usize> {
+        let s = &s[..s.floor_char_boundary(LONGEST)];
         let mut parts = s.strip_prefix("=?")?.splitn(3, '?');
         let (charset, encoding, rest) = (parts.next()?, parts.next()?, parts.next()?);
         let end = rest.find("?=")?;
@@ -339,6 +345,21 @@ mod tests {
                 .parse_headers(raw.as_bytes())
                 .unwrap(),
         )
+    }
+
+    #[test]
+    fn a_from_made_to_take_long_ends() {
+        let start = std::time::Instant::now();
+        mask_encoded_words(&"=?a?b?".repeat(50_000));
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+        assert_eq!(mask_encoded_words("=?utf-8?q?a?= <x>"), "w <x>");
+    }
+
+    #[test]
+    fn blank_letters_in_an_address_are_not_trusted() {
+        for c in ['\u{3164}', '\u{2800}', '\u{fe00}', '\u{200d}', '\u{202e}'] {
+            assert_eq!(sender(&format!("From: a{c}@x.no")), None, "{c:?}");
+        }
     }
 
     #[test]

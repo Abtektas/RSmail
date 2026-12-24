@@ -210,9 +210,10 @@ impl GmailSession {
 }
 
 /// Error for a tagged NO or BAD. Gmail's temporary faults (and a NO on
-/// anything but a write command) are not the server refusing the request,
-/// so a retry can still work; only a NO on `UID STORE`, `UID MOVE`,
-/// `UID EXPUNGE` or `APPEND` without such a sign is [`CoreError::Rejected`].
+/// most reading commands) are not the server refusing the request, so a retry
+/// can still work; only a NO on `UID STORE`, `UID MOVE`, `UID EXPUNGE`,
+/// `APPEND` or the download of a mail without such a sign is
+/// [`CoreError::Rejected`].
 fn no_or_bad(verb: &str, is_no: bool, info: &str) -> CoreError {
     let up = info.to_ascii_uppercase();
     // Response codes count only in brackets: "limit" in prose is not one.
@@ -230,10 +231,16 @@ fn no_or_bad(verb: &str, is_no: bool, info: &str) -> CoreError {
     if temporary {
         return CoreError::Throttled;
     }
-    let write = ["UID STORE", "UID MOVE", "UID EXPUNGE", "APPEND"]
-        .iter()
-        .any(|w| verb.starts_with(w));
-    if is_no && write {
+    let final_no = [
+        "UID STORE",
+        "UID MOVE",
+        "UID EXPUNGE",
+        "APPEND",
+        "UID FETCH BODY",
+    ]
+    .iter()
+    .any(|w| verb.starts_with(w));
+    if is_no && final_no {
         CoreError::Rejected(format!("{verb}: {info}"))
     } else {
         CoreError::Imap(format!(
@@ -819,6 +826,10 @@ mod tests {
         ));
         assert!(matches!(
             no_or_bad("UID EXPUNGE", true, ""),
+            CoreError::Rejected(_)
+        ));
+        assert!(matches!(
+            no_or_bad("UID FETCH BODY", true, "some messages could not be fetched"),
             CoreError::Rejected(_)
         ));
         assert!(matches!(

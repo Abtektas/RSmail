@@ -253,9 +253,11 @@ async fn sync(svc: &MailService<roligmail_core::gmail::GmailSession>, once: bool
                 Ok(CoreEvent::OpFailed { kind, subject, .. }) => {
                     println!("Action failed ({kind}): {}", term_line(&subject))
                 }
-                Ok(CoreEvent::SendFailed { reason, .. }) => println!("Send failed: {reason}"),
+                Ok(CoreEvent::SendFailed { reason, .. }) => {
+                    println!("Send failed: {}", term_line(&reason))
+                }
                 Ok(CoreEvent::SendRetrying { reason, .. }) => {
-                    println!("Not sent yet, will retry: {reason}")
+                    println!("Not sent yet, will retry: {}", term_line(&reason))
                 }
                 Ok(CoreEvent::Sent { .. } | CoreEvent::OutboxChanged | CoreEvent::DraftsChanged)
                 | Ok(CoreEvent::ThreadsChanged(_))

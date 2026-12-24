@@ -77,18 +77,22 @@ pub fn attachments(
     cids: &[String],
     blobs: &BlobStore,
 ) -> Result<Vec<AttachmentRef>> {
+    let idxs: Vec<u32> = parts.iter().map(|p| p.idx).collect();
+    let all = mime::parts_bytes(raw, &idxs).ok_or(CoreError::NotFound)?;
     parts
         .into_iter()
-        .map(|part| {
+        .zip(all)
+        .map(|(part, bytes)| {
             // What the HTML shows decides, not the declared disposition:
             // some senders, and Gmail web in drafts, mark `cid:` images as
             // attachments. An inline part nothing shows goes along as a
-            // file, so it is not lost.
+            // file, so it is not lost. So does one that is no image: the
+            // window lists files only, and the user must see what goes out.
+            let image = part.mime.starts_with("image/") || mime::image_type(&bytes).is_some();
             let content_id = part
                 .content_id
                 .map(|c| c.trim().trim_matches(['<', '>']).to_owned())
-                .filter(|c| cids.contains(c));
-            let bytes = mime::part_bytes(raw, part.idx).ok_or(CoreError::NotFound)?;
+                .filter(|c| image && cids.contains(c));
             Ok(AttachmentRef {
                 blob: blobs.put(&bytes)?,
                 name: part

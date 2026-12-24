@@ -476,11 +476,14 @@ struct Tagged {
     plain: Plain,
 }
 
-/// The text tokens of `range`, without those of `links`.
+/// The text tokens of `range`, without those of `links`, which are in order.
 fn slots(tokens: &[Token], range: Range<usize>, links: &[Link]) -> Vec<usize> {
     range
         .filter(|i| matches!(tokens[*i], Token::Text(_)))
-        .filter(|i| !links.iter().any(|l| l.tokens.contains(i)))
+        .filter(|i| {
+            let next = links.partition_point(|l| l.tokens.end <= *i);
+            links.get(next).is_none_or(|l| !l.tokens.contains(i))
+        })
         .collect()
 }
 

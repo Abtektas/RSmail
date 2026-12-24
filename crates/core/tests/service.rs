@@ -867,6 +867,19 @@ three\r\n\
 --b--\r\n";
 
 #[tokio::test]
+async fn a_forward_lists_a_file_that_poses_as_a_picture() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fake = mailbox();
+    let raw = WITH_IMAGES.replacen("image/png", "application/x-sh", 1);
+    fake.set_raw(1, raw.into_bytes());
+    let svc = service(&dir, &fake);
+    svc.sync_once().await.unwrap();
+    let d = svc.new_forward(1, 0).await.unwrap();
+    let ids: Vec<_> = d.attachments.iter().map(|a| &a.content_id).collect();
+    assert_eq!(ids, [&None, &Some("two@x".into()), &None]);
+}
+
+#[tokio::test]
 async fn forward_keeps_cid_images() {
     let dir = tempfile::tempdir().unwrap();
     let mut fake = mailbox();

@@ -1,6 +1,7 @@
 mod common;
 
 use common::{fixture, meta};
+use roligmail_core::CoreError;
 use roligmail_core::blobs::BlobStore;
 use roligmail_core::store::{BodyState, Flags};
 use roligmail_core::sync::bodies::{self, ByteBudget};
@@ -120,4 +121,41 @@ async fn attachments_indexed() {
             .iter()
             .any(|p| p.filename.as_deref() == Some("winmail.dat"))
     );
+}
+
+/// Downloads three mails, the first of which fails with `e`: the result, and
+/// how many are ready and how many failed.
+async fn download_with(e: CoreError) -> (Result<u32, CoreError>, usize, usize) {
+    let mut f = fixture();
+    let blobs = BlobStore::new(f.dir.path().join("blobs"));
+    let mut imap = FakeImap::new();
+    for id in 1..=3u64 {
+        imap.add(meta(id, id, id as i64, Flags::empty(), &[]));
+        imap.set_raw(id as u32, b"Subject: a\r\n\r\nb".to_vec());
+    }
+    initial::run(&mut imap, &mut f.store, f.acct, 500)
+        .await
+        .unwrap();
+    imap.fail_command("FETCH_RAW", e);
+    let mut budget = ByteBudget::daily(1_000_000);
+    let r = bodies::run(&mut imap, &mut f.store, &blobs, f.acct, &mut budget).await;
+    let count = |state| {
+        (1..=3)
+            .filter(|id| f.store.body_state(f.acct, *id).unwrap() == state)
+            .count()
+    };
+    (r, count(BodyState::Ready), count(BodyState::Failed))
+}
+
+#[tokio::test]
+async fn a_refused_mail_does_not_stop_the_others() {
+    let (r, ready, failed) = download_with(CoreError::Rejected("no".into())).await;
+    assert_eq!((r.unwrap(), ready, failed), (2, 2, 1));
+}
+
+#[tokio::test]
+async fn a_lost_connection_marks_no_mail_as_failed() {
+    let (r, ready, failed) = download_with(CoreError::Imap("connection closed".into())).await;
+    assert!(matches!(r, Err(CoreError::Imap(_))), "{r:?}");
+    assert_eq!((ready, failed), (0, 0));
 }

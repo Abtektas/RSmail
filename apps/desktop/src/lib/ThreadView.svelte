@@ -5,7 +5,7 @@
   import { performReporting, toolbarActions } from './actions';
   import { ACTION_ICONS } from './actionIcons';
   import { formatFullDate, formatListDate, senderName, senderNames } from './format';
-  import { linkTarget, type LinkTarget } from './linkTarget';
+  import { linkTarget, shownAddress, type LinkTarget } from './linkTarget';
   import Attachments from './Attachments.svelte';
   import Avatar from './Avatar.svelte';
   import LinkDialog from './LinkDialog.svelte';
@@ -253,7 +253,7 @@
                     <b><bdi>{senderName(m.from)}</bdi></b>
                   </div>
                   <div class="addr">
-                    {#if m.from.address}<bdi>{m.from.address}</bdi>{/if}
+                    {#if m.from.address}<bdi>{shownAddress(m.from.address)}</bdi>{/if}
                     {#if m.to.length}<span>{strings.to} {senderNames(m.to.join(', '))}</span>{/if}
                   </div>
                 </div>
@@ -291,7 +291,7 @@
                     {#if !body.info.spam}
                       <button onclick={() => (images[m.msgid] = true)}>{strings.showImages}</button>
                       {#if m.from.address}
-                        <button onclick={() => allow(m)}>{strings.alwaysFor(m.from.address)}</button>
+                        <button onclick={() => allow(m)}>{strings.alwaysFor(shownAddress(m.from.address))}</button>
                       {/if}
                     {/if}
                   </div>

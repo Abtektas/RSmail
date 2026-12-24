@@ -215,6 +215,8 @@ export interface Attachment {
   name: string;
   mime: string;
   size: number;
+  /** Opening it needs a confirmation. */
+  risky: boolean;
 }
 
 export interface BodyInfo {
@@ -359,7 +361,9 @@ export const api = {
   searchLocal: (q: string, limit: number) => invoke<Hit[]>('search_local', { q, limit }),
   searchServer: (q: string, limit: number, exclude: Id[]) =>
     invoke<Hit[]>('search_server', { q, limit, exclude }),
-  openAttachment: (msgid: Id, idx: number) => invoke<void>('open_attachment', { msgid, idx }),
+  /** Rust refuses a `risky` file that is not `confirmed`. */
+  openAttachment: (msgid: Id, idx: number, confirmed: boolean) =>
+    invoke<void>('open_attachment', { msgid, idx, confirmed }),
   saveAttachment: (msgid: Id, idx: number) => invoke<string | null>('save_attachment', { msgid, idx }),
   saveDraft: (draft: DraftDto) => invoke<DraftDto>('save_draft', { draft }),
   getDraft: (id: Id) => invoke<DraftDto | null>('get_draft', { id }),

@@ -10,7 +10,7 @@ use crate::compose::prefill::{self, Original, mailbox_key};
 use crate::compose::{AttachmentRef, Draft, DraftId, DraftSync, SavedDraft, html_to_text};
 use crate::events::{CoreEvent, EventBus, SyncHealth};
 use crate::gmail::{GmailSession, Idle, ImapOps, SpecialUse, trusted_sender};
-use crate::lock::SyncLock;
+use crate::lock::{SyncLock, private_dir};
 use crate::mime::{self, ParsedMessage, PartInfo};
 use crate::ops;
 use crate::outbox;
@@ -222,7 +222,7 @@ impl MailService<GmailSession> {
     /// remembers the account Google reports and the client secret path.
     pub async fn login(data_dir: &Path, client_secret: &Path) -> Result<Self> {
         let client_secret = std::path::absolute(client_secret)?;
-        std::fs::create_dir_all(data_dir)?;
+        private_dir(data_dir)?;
         let db = data_dir.join("mail.db");
         let tm = TokenManager::sign_in(
             OAuthClient::from_file(&client_secret)?,
@@ -251,7 +251,7 @@ impl MailService<GmailSession> {
     /// the Keychain).
     pub async fn login_app_password(data_dir: &Path, email: &str, typed: &str) -> Result<Self> {
         let password = AppPassword::parse(typed)?;
-        std::fs::create_dir_all(data_dir)?;
+        private_dir(data_dir)?;
         let email = account_for(&Store::open(&data_dir.join("mail.db"))?, email)?;
         let secrets = Arc::new(KeychainStore::new()?);
         GmailSession::connect_with(&email, password.credential())
@@ -293,7 +293,7 @@ where
         F: Fn() -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<S>> + Send + 'static,
     {
-        std::fs::create_dir_all(data_dir)?;
+        private_dir(data_dir)?;
         let mut store = Store::open(&data_dir.join("mail.db"))?;
         let acct = store.ensure_account(email)?;
         Ok(MailService {
@@ -990,31 +990,8 @@ where
     /// Stores a pasted image for a draft's text. The bytes decide the type;
     /// anything but PNG, JPEG, GIF and WebP is refused.
     pub fn add_inline_image(&self, bytes: &[u8]) -> Result<AttachmentRef> {
-        let kind = match bytes {
-            [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => "png",
-            [0xff, 0xd8, 0xff, ..] => "jpeg",
-            [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => "gif",
-            [
-                b'R',
-                b'I',
-                b'F',
-                b'F',
-                _,
-                _,
-                _,
-                _,
-                b'W',
-                b'E',
-                b'B',
-                b'P',
-                ..,
-            ] => "webp",
-            _ => {
-                return Err(CoreError::Refused(
-                    "not a PNG, JPEG, GIF or WebP image".into(),
-                ));
-            }
-        };
+        let kind = mime::image_type(bytes)
+            .ok_or_else(|| CoreError::Refused("not a PNG, JPEG, GIF or WebP image".into()))?;
         if bytes.len() > MAX_SEND_BYTES {
             return Err(ComposeError::TooLarge { bytes: bytes.len() }.into());
         }

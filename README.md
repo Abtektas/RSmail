@@ -77,8 +77,9 @@ As of 2026-12-24. This list is kept by hand; correct it when something changes.
 - Linux and Windows.
 - A one-week trial without Gmail in the browser, the exit criterion of F4 in the
   [roadmap](docs/roadmap.md).
-- A complete security review. The less severe results of an automated scan are
-  not checked yet. Please report problems as [SECURITY.md](SECURITY.md) says.
+- An independent security review. The results of one automated scan were checked
+  by hand, by the developer only. Please report problems as
+  [SECURITY.md](SECURITY.md) says.
 
 ### Known problems
 

@@ -77,6 +77,11 @@ const HIDDEN: &[(&str, &str)] = &[
     ("", "zoom:.1"),
     ("", "height:24px;width:20px;overflow:hidden"),
     ("", "white-space:nowrap;width:30px;overflow:hidden"),
+    ("", "contain:paint;height:0"),
+    ("", "content-visibility:hidden"),
+    ("", "position:absolute;left:9999px"),
+    ("html{overflow:hidden}", "position:absolute;left:900px"),
+    ("body{overflow:hidden}", "position:absolute;left:900px"),
     (
         "",
         "-webkit-mask-image:linear-gradient(transparent,transparent)",
@@ -171,6 +176,11 @@ fn hidden_text_is_not_sent() {
     pages.push((page(&quoted), "plain=0"));
     let quoted = quoted.replace("old", "<i style=\"display:none\">secret</i>");
     pages.push((page(&quoted), "plain=0"));
+    // What it hides is not known, so nothing is sent.
+    pages.push((
+        page("<style>@media all{.x::First-line{color:transparent}}</style><p class=\"x\">a</p>"),
+        "plain=0",
+    ));
     // Characters that show nothing but can carry a text (tags) still count.
     pages.push((
         page("<p>a</p><p style=\"display:none\">&#917608;&#917609;</p>"),
@@ -191,8 +201,9 @@ fn hidden_text_is_not_sent() {
     let long = long.trim().to_owned();
     assert_eq!(rest[0], Some((long.clone(), false)), "folded history");
     assert_eq!(rest[1], Some((long, true)), "hidden in the history");
-    assert_eq!(rest[2], Some(("a".into(), true)), "tag characters");
-    assert_eq!(rest[3], None, "a translation");
+    assert_eq!(rest[2], Some((String::new(), true)), "first line");
+    assert_eq!(rest[3], Some(("a".into(), true)), "tag characters");
+    assert_eq!(rest[4], None, "a translation");
 }
 
 #[test]
