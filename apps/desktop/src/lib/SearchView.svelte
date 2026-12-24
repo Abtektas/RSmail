@@ -114,6 +114,7 @@
     {/each}
     {#if !result.localPending && result.local.length === 0 && !result.serverPending && result.server.length === 0}
       <p class="quiet">{result.serverFailed ? strings.noResults : strings.noResultsAnywhere}</p>
+      {#if !/\bin:/i.test(query)}<p class="quiet">{strings.searchLeavesOut}</p>{/if}
     {/if}
     {#if result.server.length || result.serverPending}
       <div class="sec">{strings.fromGmail}</div>

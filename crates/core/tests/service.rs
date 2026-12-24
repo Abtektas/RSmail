@@ -71,6 +71,13 @@ async fn get_message_body_fetches_on_demand() {
     // Second time it comes from the blob store.
     svc.get_message_body(2).await.unwrap();
     assert_eq!(fake.fetch_raw_uids(), vec![2]);
+    // A lost file is downloaded again.
+    std::fs::remove_dir_all(dir.path().join("blobs")).unwrap();
+    let body = svc.get_message_body(2).await.unwrap();
+    assert!(body.text.unwrap().contains("Body number 2"));
+    assert_eq!(fake.fetch_raw_uids(), vec![2, 2]);
+    svc.get_message_body(2).await.unwrap();
+    assert_eq!(fake.fetch_raw_uids(), vec![2, 2]);
 }
 
 #[tokio::test]

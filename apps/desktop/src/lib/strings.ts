@@ -263,6 +263,7 @@ export const strings = {
   searchingGmail: 'Searching Gmail…',
   noResults: 'No matches on this Mac.',
   noResultsAnywhere: 'No matches.',
+  searchLeavesOut: 'Spam and Trash are left out. Add in:anywhere to search them too.',
   serverFailed: 'Gmail search failed. Showing results from this Mac.',
   plainText: 'Plain text',
   formatted: 'Formatted',

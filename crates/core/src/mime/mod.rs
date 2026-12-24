@@ -7,6 +7,7 @@ mod limits;
 
 use mail_parser::decoders::html::html_to_text;
 use mail_parser::{MessageParser, MessagePart, PartKind};
+use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -373,6 +374,40 @@ fn tag_end(attrs: &str) -> Option<usize> {
             pos = attrs.len() - value.len() + len + 2;
         }
     }
+}
+
+/// The words of the text part that the HTML of the same mail does not have,
+/// each once, in order. The window shows the HTML, so a reader of the text
+/// part can get something the user never saw. An address of a website counts
+/// by its host. Text that the HTML has but hides is not found here.
+pub fn words_not_in_html(m: &ParsedMessage) -> Vec<String> {
+    let (Some(text), Some(html)) = (&m.text, &m.html) else {
+        return Vec::new();
+    };
+    let words = |s: &str| -> Vec<String> {
+        s.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let mut known: HashSet<String> = words(&html_to_text(html)).into_iter().collect();
+    let source = html.to_lowercase();
+    let mut out = Vec::new();
+    for token in text.split_whitespace() {
+        let found = match token.split_once("://") {
+            Some((_, rest)) => {
+                let end = rest.find(['/', '?', '#', '>', ')', ']']);
+                let host = rest[..end.unwrap_or(rest.len())].to_lowercase();
+                if source.contains(&host) {
+                    continue;
+                }
+                vec![host]
+            }
+            None => words(token),
+        };
+        out.extend(found.into_iter().filter(|w| known.insert(w.clone())));
+    }
+    out
 }
 
 /// The decoded bytes of part `idx` (as listed in [`ParsedMessage::parts`]).

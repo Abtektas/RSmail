@@ -89,8 +89,11 @@ As of 2026-12-24. This list is kept by hand; correct it when something changes.
   harmless mail, such as a newsletter with a hidden preview line. It does not
   come back when a saved draft is opened again.
 - A summary leaves out text over a background picture, so it can be incomplete.
-- `search_mail` of the MCP server leaves out a thread whose best match is in
-  Spam or Trash, even if another mail of it matches.
+- "Delete forever" also deletes the mail's file on this Mac, at the next sync.
+  Files that you attached to a draft stay on the disk, and `mail.db.bak` can
+  still hold the subject and first words of a mail that was deleted later.
+- The MCP server warns when the text part of a mail has words that the HTML
+  does not have. It does not notice text that the HTML hides.
 - A newer version upgrades the database, and older versions cannot open it then.
   Roligmail keeps a copy from before the upgrade as `mail.db.bak`.
 
