@@ -45,7 +45,7 @@ afterEach(async () => {
 });
 
 test('send_blocked_without_recipient', async () => {
-  const send = vi.spyOn(api, 'send').mockResolvedValue('1');
+  const send = vi.spyOn(api, 'send').mockResolvedValue(['1', 10]);
   render(Composer, { draft: emptyDraft(), onClose: vi.fn() });
   await flush();
   const button = screen.getByRole('button', { name: strings.send }) as HTMLButtonElement;
@@ -69,7 +69,7 @@ test('size_over_limit_blocks_send', async () => {
 });
 
 test('send_saves_then_queues', async () => {
-  const send = vi.spyOn(api, 'send').mockResolvedValue('42');
+  const send = vi.spyOn(api, 'send').mockResolvedValue(['42', 10]);
   const onSent = vi.fn();
   const onClose = vi.fn();
   render(Composer, { draft: { ...emptyDraft(), to: ['a@x.com'] }, onClose, onSent });
@@ -78,7 +78,7 @@ test('send_saves_then_queues', async () => {
   await flush();
   expect(api.saveDraft).toHaveBeenCalled();
   expect(send).toHaveBeenCalledWith('7', 0, false);
-  expect(onSent).toHaveBeenCalledWith('42', '7');
+  expect(onSent).toHaveBeenCalledWith(['42', 10], '7');
   expect(onClose).toHaveBeenCalled();
 });
 
@@ -302,7 +302,7 @@ test('draft_deleted_in_gmail_stays_in_the_panel', async () => {
   expect(screen.getByText(strings.draftRemoved)).toBeTruthy();
   // It may have been sent there: ask before it goes out again.
   render(ConfirmDialog);
-  const send = vi.spyOn(api, 'send').mockResolvedValue('1');
+  const send = vi.spyOn(api, 'send').mockResolvedValue(['1', 10]);
   await fireEvent.click(screen.getByRole('button', { name: strings.send }));
   await flush();
   expect(screen.getByText(strings.sendRemovedTitle)).toBeTruthy();
@@ -372,7 +372,7 @@ test('send_waits_for_a_pasted_image', async () => {
   const image = { blob: 'b', name: 'image.png', mime: 'image/png', size: 2, contentId: 'ab@roligmail' };
   let stored!: (i: typeof image) => void;
   vi.spyOn(api, 'addInlineImage').mockReturnValue(new Promise((r) => (stored = r)));
-  const send = vi.spyOn(api, 'send').mockResolvedValue('1');
+  const send = vi.spyOn(api, 'send').mockResolvedValue(['1', 10]);
   const { container } = render(Composer, { draft: saved(), onClose: vi.fn() });
   await flush();
   await paste(container.querySelector('.editor-body')!, [png()]);
@@ -386,7 +386,7 @@ test('send_waits_for_a_pasted_image', async () => {
 
 test('failed_image_stops_the_send', async () => {
   vi.spyOn(api, 'addInlineImage').mockRejectedValue('too large');
-  const send = vi.spyOn(api, 'send').mockResolvedValue('1');
+  const send = vi.spyOn(api, 'send').mockResolvedValue(['1', 10]);
   const { container } = render(Composer, { draft: saved(), onClose: vi.fn() });
   await flush();
   // The send starts while the image is on its way.
@@ -427,7 +427,7 @@ test('edited_draft_that_was_sent_in_gmail_asks_before_sending', async () => {
   vi.spyOn(api, 'getDraft').mockResolvedValue(null);
   // The row is gone: the core makes a new draft of the text.
   vi.mocked(api.saveDraft).mockImplementation(async (d) => ({ ...d, id: '10', rev: 1 }));
-  const send = vi.spyOn(api, 'send').mockResolvedValue('1');
+  const send = vi.spyOn(api, 'send').mockResolvedValue(['1', 10]);
   render(ConfirmDialog);
   render(Composer, { draft: saved(), onClose: vi.fn(), onreload: vi.fn() });
   await flush();
@@ -465,7 +465,7 @@ test('release_reports_a_file_that_failed', async () => {
 test('edits_to_a_draft_sent_from_the_phone_ask_before_sending', async () => {
   // Not uploaded yet when it was sent there: the row stays, at the same revision.
   vi.spyOn(api, 'getDraft').mockResolvedValue(saved({ removed: true }));
-  const send = vi.spyOn(api, 'send').mockResolvedValue('1');
+  const send = vi.spyOn(api, 'send').mockResolvedValue(['1', 10]);
   render(Composer, { draft: saved(), onClose: vi.fn(), onreload: vi.fn() });
   render(ConfirmDialog);
   await flush();
@@ -480,7 +480,7 @@ test('edits_to_a_draft_sent_from_the_phone_ask_before_sending', async () => {
 });
 
 test('removed_draft_opened_later_still_asks', async () => {
-  const send = vi.spyOn(api, 'send').mockResolvedValue('1');
+  const send = vi.spyOn(api, 'send').mockResolvedValue(['1', 10]);
   render(ConfirmDialog);
   render(Composer, { draft: saved({ removed: true }), onClose: vi.fn() });
   await flush();

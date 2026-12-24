@@ -52,4 +52,10 @@ impl Store {
         )?;
         Ok(())
     }
+
+    /// Deletes every kept translation.
+    pub fn clear_translations(&mut self) -> Result<()> {
+        self.conn.execute("DELETE FROM translations", [])?;
+        Ok(())
+    }
 }

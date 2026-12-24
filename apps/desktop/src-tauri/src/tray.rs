@@ -4,11 +4,11 @@
 //! work while the window is hidden.
 
 use crate::autostart;
-use crate::notify::{self, Target};
+use crate::notify::Target;
 use crate::platform::macos::on_fullscreen_exit;
+use crate::preferences::{self, Change};
 use crate::settings::{self, SettingsFile};
 use crate::state::AppState;
-use roligmail_core::error::io_class;
 use roligmail_core::service::default_data_dir;
 use roligmail_core::store::{Category, View};
 use serde_json::Value;
@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Emitter, Listener, Manager, Window};
+use tauri::{AppHandle, Emitter, Listener, Manager, Window, Wry};
 
 const TRAY: &str = "main";
 
@@ -165,6 +165,22 @@ fn update(app: &AppHandle, change: impl FnOnce(&mut Status)) {
     });
 }
 
+/// The check items, which show settings that Settings can change too.
+struct Checks {
+    notifications: CheckMenuItem<Wry>,
+    sender: CheckMenuItem<Wry>,
+    login: CheckMenuItem<Wry>,
+}
+
+/// Sets the marks to what holds now, also when a change failed.
+pub fn show_settings(app: &AppHandle) {
+    let now = app.state::<SettingsFile>().get();
+    let checks = app.state::<Checks>();
+    let _ = checks.notifications.set_checked(now.notifications);
+    let _ = checks.sender.set_checked(now.show_sender_and_subject);
+    let _ = checks.login.set_checked(autostart::is_on(app));
+}
+
 /// Builds the tray and follows the events. Call before sync starts, so no
 /// event is missed, and [`refresh`] after it.
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
@@ -214,12 +230,19 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
             &quit,
         ],
     )?;
+    app.manage(Checks {
+        notifications,
+        sender,
+        login,
+    });
     TrayIconBuilder::with_id(TRAY)
         .icon_templated(icon(false))
         .tooltip("Roligmail")
         .menu(&menu)
-        .on_menu_event(move |app, event| {
-            let saved = match event.id().as_ref() {
+        .on_menu_event(|app, event| {
+            // The click has already flipped the mark.
+            let checks = app.state::<Checks>();
+            let change = match event.id().as_ref() {
                 "open" => return show_window(app),
                 "diagnostics" => {
                     app.state::<AppState>().set_target(Target::Diagnostics);
@@ -228,21 +251,23 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
                     return;
                 }
                 "quit" => return app.exit(0),
-                "login" => return autostart::clicked(app, &login),
-                "notifications" => notifications.is_checked().map(|on| {
-                    let saved = app.state::<SettingsFile>().update(|s| s.notifications = on);
-                    notify::ask(app);
-                    saved
-                }),
-                "show_sender" => sender.is_checked().map(|on| {
-                    app.state::<SettingsFile>()
-                        .update(|s| s.show_sender_and_subject = on)
-                }),
+                "login" => {
+                    if let Ok(on) = checks.login.is_checked() {
+                        let _ = preferences::set_open_at_login(app.clone(), on);
+                    }
+                    return;
+                }
+                "notifications" => Change {
+                    notifications: checks.notifications.is_checked().ok(),
+                    ..Change::default()
+                },
+                "show_sender" => Change {
+                    show_sender_and_subject: checks.sender.is_checked().ok(),
+                    ..Change::default()
+                },
                 _ => return,
             };
-            if let Ok(Err(e)) = saved {
-                tracing::warn!(class = io_class(&e), "settings not saved");
-            }
+            let _ = preferences::change(app, change);
         })
         .build(app)?;
 

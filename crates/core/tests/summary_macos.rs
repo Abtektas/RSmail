@@ -3,7 +3,7 @@
 //! runs the main queue. Prints the summaries, to be judged by eye.
 
 use libtest_mimic::{Arguments, Trial};
-use roligmail_core::summary::{Cancel, Outcome, request, with_macos};
+use roligmail_core::summary::{Cancel, Length, Options, Outcome, request, with_macos};
 use std::time::Instant;
 
 unsafe extern "C" {
@@ -50,15 +50,23 @@ const MAILS: [(&str, &str, &str, &[&str]); 4] = [
 ];
 
 fn macos_summarizes() {
-    for (sender, subject, text, words) in MAILS {
-        let request = request(sender, subject, text).expect("long enough");
-        let start = Instant::now();
-        let cancel = Cancel::new();
-        let Ok(Outcome::Done(summary)) = with_macos(&cancel)(&request) else {
-            panic!("no summary: {subject}");
+    for length in [Length::Normal, Length::Short, Length::Long] {
+        println!("\n{length:?}");
+        let options = Options {
+            length,
+            ..Options::default()
         };
-        println!("{:.1?} {summary}", start.elapsed());
-        assert!(words.iter().any(|w| summary.contains(w)), "{summary}");
-        assert!(summary.chars().count() < 400, "{summary}");
+        for (sender, subject, text, words) in MAILS {
+            let request = request(sender, subject, text, options).expect("long enough");
+            let start = Instant::now();
+            let cancel = Cancel::new();
+            let Ok(Outcome::Done(summary)) = with_macos(&cancel)(&request) else {
+                panic!("no summary: {subject}");
+            };
+            println!("{:.1?} {summary}", start.elapsed());
+            assert!(words.iter().any(|w| summary.contains(w)), "{summary}");
+            let most = if length == Length::Long { 800 } else { 400 };
+            assert!(summary.chars().count() < most, "{summary}");
+        }
     }
 }

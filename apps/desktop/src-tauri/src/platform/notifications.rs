@@ -148,11 +148,13 @@ pub fn permission() -> Permission {
     rx.recv_timeout(TIMEOUT).unwrap_or(Permission::Unknown)
 }
 
-pub fn post(note: &Note) {
+pub fn post(note: &Note, sound: bool) {
     let content = UNMutableNotificationContent::new();
     content.setTitle(&NSString::from_str(&note.title));
     content.setBody(&NSString::from_str(&note.body));
-    content.setSound(Some(&UNNotificationSound::defaultSound()));
+    if sound {
+        content.setSound(Some(&UNNotificationSound::defaultSound()));
+    }
     let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
         &NSString::from_str(&note.id),
         &content,

@@ -11,7 +11,7 @@ const { getThread, loadBody, markRead, act, openLink, draftOfMessage, newReply, 
   translationOffer: vi.fn(async (): Promise<unknown> => null),
   translate: vi.fn(),
   stopTranslation: vi.fn(async () => {}),
-  translationSettings: vi.fn(async () => [{ target: null, languages: { de: 'never' } }, 'en']),
+  translationSettings: vi.fn(async () => ({ target: null, languages: { de: 'never' } })),
   setTranslationSettings: vi.fn(async () => {}),
   draftOfMessage: vi.fn(),
   newReply: vi.fn(),
@@ -381,7 +381,7 @@ async function openLong(spam = false, draft = false) {
 
 test('a_summary_is_made_and_shown_as_text', async () => {
   let finish = (_: unknown) => {};
-  summaries.summary.mockResolvedValue({ kind: 'possible' });
+  summaries.summary.mockResolvedValue({ kind: 'possible', onRequest: false });
   summaries.summarize.mockReturnValue(new Promise((ok) => (finish = ok)));
   await openLong();
   expect(summaries.summarize).toHaveBeenCalledExactlyOnceWith('1', 'What it shows');
@@ -400,8 +400,29 @@ test('a_kept_summary_needs_no_model', async () => {
   expect(summaries.summarize).not.toHaveBeenCalled();
 });
 
+test('on_request_a_summary_waits_for_a_click', async () => {
+  summaries.summary.mockResolvedValue({ kind: 'possible', onRequest: true });
+  summaries.summarize.mockResolvedValue('Ann needs a roof.');
+  await openLong();
+  expect(summaries.summarize).not.toHaveBeenCalled();
+  await fireEvent.click(screen.getByText(strings.summary.make));
+  await flush();
+  expect(summaries.summarize).toHaveBeenCalledExactlyOnceWith('1', 'What it shows');
+  expect(screen.getByText('Ann needs a roof.')).toBeTruthy();
+  expect(screen.queryByText(strings.summary.make)).toBeNull();
+});
+
+test('a_request_that_fails_gets_an_answer', async () => {
+  summaries.summary.mockResolvedValue({ kind: 'possible', onRequest: true });
+  summaries.summarize.mockResolvedValue(null);
+  await openLong();
+  await fireEvent.click(screen.getByText(strings.summary.make));
+  await flush();
+  expect(screen.getByText(strings.summary.failed)).toBeTruthy();
+});
+
 test('without_a_summary_nothing_shows', async () => {
-  summaries.summary.mockResolvedValue({ kind: 'possible' });
+  summaries.summary.mockResolvedValue({ kind: 'possible', onRequest: false });
   for (const answer of [Promise.resolve(null), Promise.reject('no summary')]) {
     summaries.summarize.mockReturnValue(answer);
     const view = await openLong();
@@ -414,7 +435,7 @@ test('without_a_summary_nothing_shows', async () => {
 });
 
 test('closing_a_mail_stops_its_summary', async () => {
-  summaries.summary.mockResolvedValue({ kind: 'possible' });
+  summaries.summary.mockResolvedValue({ kind: 'possible', onRequest: false });
   summaries.summarize.mockReturnValue(new Promise(() => {}));
   const view = await openLong();
   view.unmount();

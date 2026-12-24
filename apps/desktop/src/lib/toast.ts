@@ -4,8 +4,6 @@ import { api, type Id } from './api';
 import { strings } from './strings';
 
 export const TOAST_MS = 5000;
-/** The send toast stays for the whole undo window. */
-export const SEND_UNDO_MS = 10_000;
 
 /** `token` undoes a mailbox action; `undo` undoes anything else (a send). */
 export type ToastState = { text: string; token: Id[] | null; undo?: () => Promise<void> } | null;
@@ -14,26 +12,32 @@ export const toastState = writable<ToastState>(null);
 
 let timer: ReturnType<typeof setTimeout> | undefined;
 let current: ToastState = null;
+let end = 0;
+/** Sends that can still be undone, under the toast that shows. */
+let under: { toast: ToastState; end: number }[] = [];
 
-function set(t: ToastState) {
+function set(t: ToastState, ms = 0) {
+  clearTimeout(timer);
   current = t;
+  end = Date.now() + ms;
   toastState.set(t);
+  if (t) timer = setTimeout(hideToast, ms);
 }
 
-/** Show a toast. A new toast replaces the old one and cancels its timer. */
+/** Show a toast. A new toast replaces the old one, but a send that can still be undone comes back after it. */
 export function showToast(
   text: string,
   token: Id[] | null,
   opts: { undo?: () => Promise<void>; ms?: number } = {},
 ) {
-  clearTimeout(timer);
-  set({ text, token, undo: opts.undo });
-  timer = setTimeout(hideToast, opts.ms ?? TOAST_MS);
+  if (current?.undo && end > Date.now()) under.push({ toast: current, end });
+  set({ text, token, undo: opts.undo }, opts.ms ?? TOAST_MS);
 }
 
 export function hideToast() {
-  clearTimeout(timer);
-  set(null);
+  under = under.filter((u) => u.end > Date.now());
+  const back = under.pop();
+  set(back?.toast ?? null, back && back.end - Date.now());
 }
 
 /** Undo the shown toast's action. A second call finds the toast gone and does nothing. A failed undo shows in the banner. */

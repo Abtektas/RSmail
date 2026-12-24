@@ -44,7 +44,7 @@ pub fn language(parsed: &ParsedMessage) -> Option<String> {
 }
 
 /// [`language`] of a text.
-pub(crate) fn language_of(text: &str) -> Option<String> {
+pub fn language_of(text: &str) -> Option<String> {
     // A few paragraphs are enough.
     let text: String = text.chars().take(4000).collect();
     if text.chars().filter(|c| c.is_alphabetic()).count() < MIN_LETTERS {

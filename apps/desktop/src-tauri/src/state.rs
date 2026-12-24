@@ -3,6 +3,7 @@
 use crate::dto;
 use crate::events::{Outgoing, forward};
 use crate::notify::{self, Target};
+use crate::settings::SettingsFile;
 use roligmail_core::CoreError;
 use roligmail_core::events::{SyncHealth, SyncProblem};
 use roligmail_core::gmail::{GmailSession, Idle, ImapOps};
@@ -134,6 +135,7 @@ impl AppState {
     pub fn start(&self, app: &AppHandle, svc: Service) {
         // Sync spawns tokio tasks; setup() runs outside the runtime.
         let _rt = tauri::async_runtime::handle().inner().enter();
+        svc.always_show_images(app.state::<SettingsFile>().get().always_show_images);
         let svc = Arc::new(svc);
         let rx = svc.subscribe();
         let window = app.clone();

@@ -50,7 +50,9 @@ The figures for B and D are from the evaluation of 2026-12-17, which ran both mo
 
 - Above the opened mail only, not in the list or in notifications. One for each message, in the language of the mail.
 - Only for mails of 300 letters or more in English, Norwegian Bokmål or Turkish, the languages that were measured. Never for spam or drafts.
-- No answer, for whatever reason, shows nothing. The setting is on at first; off makes none and shows none.
+- No answer, for whatever reason, shows nothing, unless the user asked for the summary: then one line says that there is none. The setting is on at first; off makes none and shows none.
+- Settings > Summaries has: when (on opening, on request, off), the length, the shortest mail, and the language. The choices for length and shortest mail are kept with a summary, so a change makes it again.
+- A summary in the user's own language is made in the language of the mail and then translated by macOS. Asked to write in another language (2026-12-24, 4 made-up mails, 3 languages), the model stayed in the language of the mail in 4 of 8 cases, and one Turkish summary had a month that was not in the mail.
 - A mail can hold text that its reader cannot see but a model would follow. So the model gets only what WebKit shows: the script of the mail frame (`render/frame.js`) walks the laid out page and sends that text to the window. Not found: text under something else or over a picture. Rebuilding the CSS rules in Rust was tried first and dropped: it missed many ways to hide text, and a long selector could crash the app. The model has no tools and its answer is shown as plain text.
 - Folded history is not part of what is shown, so it is not summarised. A mail that opens already translated gets only a kept summary.
 - `summaries.version` is the version of our prompt and text (`summary::VERSION`), not of the model: macOS does not tell when its model changes.

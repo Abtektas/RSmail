@@ -35,4 +35,10 @@ impl Store {
         )?;
         Ok(())
     }
+
+    /// Deletes every kept summary.
+    pub fn clear_summaries(&mut self) -> Result<()> {
+        self.conn.execute("DELETE FROM summaries", [])?;
+        Ok(())
+    }
 }

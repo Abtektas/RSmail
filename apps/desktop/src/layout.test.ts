@@ -10,6 +10,7 @@ vi.mock('./lib/api', async (orig) => ({
 import App from './App.svelte';
 import { api, type Appearance, type Thread } from './lib/api';
 import { appearance } from './lib/appearance';
+import { defaults } from './lib/settings/testSettings';
 import { strings } from './lib/strings';
 
 const look: Appearance = { theme: 'system', density: 'comfortable', textSize: 'normal' };
@@ -70,7 +71,7 @@ beforeEach(() => {
   vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(600);
   vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(340);
   vi.spyOn(api, 'account').mockResolvedValue('u@example.com');
-  vi.spyOn(api, 'appearance').mockResolvedValue(look);
+  vi.spyOn(api, 'settings').mockResolvedValue([{ ...defaults, appearance: look }, { login: false, loginPossible: false, language: 'en' }]);
   vi.spyOn(api, 'health').mockResolvedValue({
     lastSuccessAt: null,
     connected: true,
@@ -169,7 +170,12 @@ test('a_narrow_window_covers_the_list_and_search_uncovers_it', async () => {
 });
 
 test('settings_open_with_the_shortcut_and_give_way_to_a_mail', async () => {
-  const save = vi.spyOn(api, 'setAppearance').mockResolvedValue();
+  const mac = { login: false, loginPossible: false, language: 'en' };
+  let saved = { ...defaults, appearance: look };
+  vi.mocked(api.settings).mockImplementation(async () => [saved, mac]);
+  const save = vi.spyOn(api, 'changeSettings').mockImplementation(async (change) => {
+    saved = { ...saved, ...change };
+  });
   render(App);
   await flush();
   await fireEvent.keyDown(window, { key: ',', metaKey: true });
@@ -180,7 +186,7 @@ test('settings_open_with_the_shortcut_and_give_way_to_a_mail', async () => {
   await fireEvent.click(compact);
   await flush();
   expect(compact.getAttribute('aria-pressed')).toBe('true');
-  expect(save).toHaveBeenCalledWith({ ...look, density: 'compact' });
+  expect(save).toHaveBeenCalledWith({ appearance: { ...look, density: 'compact' } });
   expect(row(1).closest('.row')!.classList).toContain('compact');
 
   save.mockRejectedValueOnce('disk full');

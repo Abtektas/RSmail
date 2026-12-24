@@ -3,10 +3,12 @@
 
 use crate::commands::{CmdResult, err, svc};
 use crate::dto;
-use crate::settings::SettingsFile;
+use crate::settings::{Settings, SettingsFile};
 use crate::state::AppState;
+use crate::translation;
 use crate::work::Work;
-use roligmail_core::summary::{self, Availability};
+use roligmail_core::summary::{self, Cancel, Model, Outcome};
+use roligmail_core::translate;
 use serde::Serialize;
 use tauri::State;
 use tauri::async_runtime::spawn_blocking;
@@ -20,7 +22,11 @@ pub struct Summaries(Work);
 pub enum Summary {
     None,
     /// [`summarize`] can make one.
-    Possible,
+    #[serde(rename_all = "camelCase")]
+    Possible {
+        /// Only when the user asks for it.
+        on_request: bool,
+    },
     Done {
         text: String,
     },
@@ -32,24 +38,34 @@ pub enum Summary {
 pub async fn summary(
     state: State<'_, AppState>,
     settings: State<'_, SettingsFile>,
+    summaries: State<'_, Summaries>,
     msgid: String,
     text: Option<String>,
 ) -> CmdResult<Summary> {
     let (svc, id) = (svc(&state)?, dto::parse_id(&msgid)?);
-    if !settings.get().summaries {
+    let settings = settings.get();
+    if !settings.summaries {
         return Ok(Summary::None);
     }
+    let options = settings.summary.options;
+    if let Some(kept) = svc.kept_summary(id, options).map_err(err)? {
+        let text = move |cancel: &Cancel| Ok(in_my_language(kept, &settings, cancel));
+        let text = summaries.0.run(id, text).await?;
+        return Ok(Summary::Done { text });
+    }
     spawn_blocking(move || {
-        if let Some(text) = svc.kept_summary(id).map_err(err)? {
-            return Ok(Summary::Done { text });
-        }
         let Some(text) = text else {
             return Ok(Summary::None);
         };
-        let possible = summary::availability() == Availability::Installed
-            && svc.summary_request(id, &text).map_err(err)?.is_some();
+        let possible = summary::model() == Model::Ready
+            && svc
+                .summary_request(id, &text, options)
+                .map_err(err)?
+                .is_some();
         Ok(if possible {
-            Summary::Possible
+            Summary::Possible {
+                on_request: settings.summary.on_request,
+            }
         } else {
             Summary::None
         })
@@ -68,15 +84,19 @@ pub async fn summarize(
     text: String,
 ) -> CmdResult<Option<String>> {
     let (svc, id) = (svc(&state)?, dto::parse_id(&msgid)?);
-    if !settings.get().summaries {
+    let settings = settings.get();
+    if !settings.summaries {
         return Ok(None);
     }
-    let make = move |cancel: &summary::Cancel| {
-        svc.summarize_message(id, &text, &mut summary::with_macos(cancel))
+    let make = move |cancel: &Cancel| {
+        let options = settings.summary.options;
+        let made = svc
+            .summarize_message(id, &text, options, &mut summary::with_macos(cancel))
             .map_err(|e| {
                 tracing::info!(class = e.class(), "no summary");
                 err(e)
-            })
+            })?;
+        Ok(made.map(|text| in_my_language(text, &settings, cancel)))
     };
     summaries.0.run(id, make).await
 }
@@ -88,16 +108,22 @@ pub fn stop_summary(summaries: State<'_, Summaries>, msgid: String) -> CmdResult
     Ok(())
 }
 
-/// Whether summaries are on, and whether this Mac can make them now.
-#[tauri::command]
-pub fn summary_settings(settings: State<'_, SettingsFile>) -> (bool, bool) {
-    let ready = summary::availability() == Availability::Installed;
-    (settings.get().summaries, ready)
-}
-
-#[tauri::command]
-pub fn set_summaries(settings: State<'_, SettingsFile>, on: bool) -> CmdResult<()> {
-    settings.update(|s| s.summaries = on).map_err(err)
+/// `text` in the user's language, if they chose so and macOS can do it now;
+/// else as it is. The model itself is not asked for another language: it
+/// often stays in that of the mail or adds things (docs/f6-local-llm.md).
+fn in_my_language(text: String, settings: &Settings, cancel: &Cancel) -> String {
+    let target = translation::target(&settings.translation);
+    if !settings.summary.translate {
+        return text;
+    }
+    let Some(source) = translate::language_of(&text).filter(|s| *s != target) else {
+        return text;
+    };
+    let done = translate::with_macos(&source, &target, cancel)(std::slice::from_ref(&text));
+    match done {
+        Ok(Outcome::Done(mut texts)) if texts.len() == 1 => texts.remove(0),
+        _ => text,
+    }
 }
 
 #[cfg(test)]
@@ -109,6 +135,11 @@ mod tests {
     fn answers_have_a_kind() {
         let json = |s| serde_json::to_value(s).unwrap();
         assert_eq!(json(Summary::None), serde_json::json!({"kind": "none"}));
+        let possible = Summary::Possible { on_request: true };
+        assert_eq!(
+            json(possible),
+            serde_json::json!({"kind": "possible", "onRequest": true})
+        );
         let done = Summary::Done { text: "a".into() };
         assert_eq!(json(done), serde_json::json!({"kind": "done", "text": "a"}));
     }

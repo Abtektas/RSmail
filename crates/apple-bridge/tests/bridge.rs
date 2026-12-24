@@ -3,7 +3,7 @@
 
 use libtest_mimic::{Arguments, Trial};
 use roligmail_apple_bridge::{
-    Availability, Cancel, Failed, Outcome, Stopped, availability, language, model_availability,
+    Availability, Cancel, Failed, Model, Outcome, Stopped, availability, language, model,
     summarize, translate,
 };
 use std::time::{Duration, Instant};
@@ -144,22 +144,23 @@ fn cancel_stops_a_running_translation() {
 }
 
 const SHORT: &str = "Say in one plain English sentence who wrote the mail and what they want.";
+const ANSWER: &str = "One plain sentence";
 
 fn a_missing_model_is_a_normal_result() {
-    let expected = match model_availability() {
-        Availability::Installed => return,
-        Availability::NotInstalled => Stopped::NotInstalled,
-        Availability::Unsupported => Stopped::Unsupported,
+    let expected = match model() {
+        Model::Ready => return,
+        Model::Off | Model::Loading => Stopped::NotInstalled,
+        Model::Unsupported => Stopped::Unsupported,
     };
     assert_eq!(
-        summarize(SHORT, "Hello", &Cancel::new()),
+        summarize(SHORT, ANSWER, "Hello", &Cancel::new()),
         Ok(Outcome::Stopped(expected))
     );
 }
 
 fn summarizes() {
     let mail = "From: Kari Nilsen\nSubject: Boat house\n\nCan you bring the key to the boat house on Saturday? I lost mine.";
-    let Ok(Outcome::Done(text)) = summarize(SHORT, mail, &Cancel::new()) else {
+    let Ok(Outcome::Done(text)) = summarize(SHORT, ANSWER, mail, &Cancel::new()) else {
         panic!("no summary");
     };
     assert!(text.contains("Kari") && text.contains("key"), "{text}");
@@ -174,7 +175,7 @@ fn cancel_stops_a_running_summary() {
         stopper.cancel();
         Instant::now()
     });
-    let result = summarize(SHORT, &mail, &cancel);
+    let result = summarize(SHORT, ANSWER, &mail, &cancel);
     let returned = Instant::now();
     assert_eq!(result, Ok(Outcome::Stopped(Stopped::Cancelled)));
     let waited = returned.saturating_duration_since(thread.join().unwrap());

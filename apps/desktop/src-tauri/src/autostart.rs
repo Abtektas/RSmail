@@ -3,10 +3,10 @@
 //!
 //! The login item itself is the stored state; `settings.json` has no copy.
 
+use crate::commands::{CmdResult, err};
 use std::ffi::OsString;
 use std::path::Path;
 use tauri::AppHandle;
-use tauri::menu::CheckMenuItem;
 use tauri_plugin_autostart::ManagerExt;
 
 /// The argument the login item starts the app with.
@@ -48,16 +48,17 @@ pub fn is_on(app: &AppHandle) -> bool {
     app.autolaunch().is_enabled().unwrap_or(false)
 }
 
-/// Follows a click on the check item, which has already flipped its mark.
-/// The mark then shows the real state, also when the change failed.
-pub fn clicked(app: &AppHandle, item: &CheckMenuItem<tauri::Wry>) {
-    let Ok(on) = item.is_checked() else { return };
+/// Adds or removes the login item. Refused outside a bundle.
+pub fn set(app: &AppHandle, on: bool) -> CmdResult<()> {
+    if !running_from_bundle() {
+        return Err("Roligmail does not run from an app bundle".into());
+    }
     let login = app.autolaunch();
     let done = if on { login.enable() } else { login.disable() };
-    if done.is_err() {
+    done.map_err(|e| {
         tracing::warn!(on, "login item not changed");
-    }
-    let _ = item.set_checked(login.is_enabled().unwrap_or(!on));
+        err(e)
+    })
 }
 
 #[cfg(test)]

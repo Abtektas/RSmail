@@ -51,6 +51,8 @@
   let quotes = $state<Record<string, boolean>>({});
   /** What the frame of a mail showed first. */
   let texts = $state<Record<string, string>>({});
+  /** Makes the summary of a mail, where the user has to ask for it. */
+  let offers = $state<Record<string, (() => void) | null>>({});
   let translated = $state<Record<string, Shown | null>>({});
   /** The subject of the newest translated mail, under the real one. */
   const subject = $derived(
@@ -125,6 +127,7 @@
     quotes = {};
     translated = {};
     texts = {};
+    offers = {};
     confirmLink = null;
     untrack(() => scroller && (scroller.scrollTop = 0));
     api.getThread(id).then((t) => {
@@ -256,9 +259,14 @@
                   {#if m.draft}
                     <button class="edit" onclick={() => edit(m)}>{strings.editDraft}</button>
                   {:else if body?.state === 'ready'}
-                    <button class="quiet" onclick={() => (plain[m.msgid] = !plain[m.msgid])}>
-                      {plain[m.msgid] ? strings.formatted : strings.plainText}
-                    </button>
+                    <div class="links">
+                      {#if offers[m.msgid]}
+                        <button class="quiet" onclick={() => offers[m.msgid]?.()}>{strings.summary.make}</button>
+                      {/if}
+                      <button class="quiet" onclick={() => (plain[m.msgid] = !plain[m.msgid])}>
+                        {plain[m.msgid] ? strings.formatted : strings.plainText}
+                      </button>
+                    </div>
                   {/if}
                 </div>
               </header>
@@ -271,7 +279,7 @@
                 </p>
               {:else}
                 {#if !m.draft && !body.info.spam}
-                  <Summary msgid={m.msgid} source={texts[m.msgid] ?? null} />
+                  <Summary msgid={m.msgid} source={texts[m.msgid] ?? null} onoffer={(make) => (offers[m.msgid] = make)} />
                 {/if}
                 {#if body.info.remoteCount > 0 && !images[m.msgid] && !plain[m.msgid]}
                   <div class="notice">
@@ -429,6 +437,10 @@
     font-size: 13px;
     color: var(--mute);
     white-space: nowrap;
+  }
+  .links {
+    display: flex;
+    gap: 12px;
   }
   .quiet {
     border: 0;

@@ -66,13 +66,66 @@ export type TranslationAnswer =
   | { kind: 'done'; subject: string; target: string }
   | { kind: 'notInstalled' | 'unsupported' | 'cancelled' };
 
-/** The summary over a mail; `possible`: `summarize` can make one. */
-export type Summary = { kind: 'none' | 'possible' } | { kind: 'done'; text: string };
+/** The summary over a mail; `possible`: `summarize` can make one, `onRequest` only after a click. */
+export type Summary = { kind: 'none' } | { kind: 'possible'; onRequest: boolean } | { kind: 'done'; text: string };
+
+/** How summaries are made. */
+export interface SummarySettings {
+  onRequest: boolean;
+  /** Into the language mails are translated to. */
+  translate: boolean;
+  length: 'short' | 'normal' | 'long';
+  /** From 300, 800 or 2000 letters. */
+  mails: 'most' | 'longer' | 'longest';
+}
+
+/** Apple's model on this Mac. `off`: Apple Intelligence is off. */
+export type SummaryModel = 'ready' | 'off' | 'loading' | 'unsupported';
+
+/** `settings.json`. */
+export interface Settings {
+  notifications: boolean;
+  showSenderAndSubject: boolean;
+  notificationSound: boolean;
+  appearance: Appearance;
+  translation: TranslationSettings;
+  summaries: boolean;
+  summary: SummarySettings;
+  alwaysShowImages: boolean;
+  undoSendSecs: number;
+}
+
+export type SettingsChange = Partial<Settings>;
+
+/** What Settings needs of macOS. */
+export interface Mac {
+  /** Opens at login; not possible outside an app bundle. */
+  login: boolean;
+  loginPossible: boolean;
+  language: string;
+}
+
+/** What Roligmail keeps on this Mac. */
+export interface Storage {
+  messages: number;
+  mailBytes: number;
+  imageBytes: number;
+  /** Mails with a kept summary or translation. */
+  summaries: number;
+  translations: number;
+}
+
+export type Kept = 'images' | 'summaries' | 'translations';
+
+/** The id for `cancelSend`, and the seconds it can be used. */
+export type Sending = [outboxId: Id, undoSecs: number];
 
 export interface TranslationSettings {
   /** `null` follows macOS. */
   target: string | null;
   languages: Record<string, 'always' | 'never'>;
+  /** For every other language; `null` asks. */
+  others: 'always' | 'never' | null;
 }
 
 /** One entry of the user's `commands.toml`. */
@@ -280,6 +333,7 @@ export type EventName =
   | 'outbox-changed'
   | 'drafts-changed'
   | 'open-target'
+  | 'settings-changed'
   | 'menu-command';
 
 /** The window's offset from UTC in seconds, for quote lines. */
@@ -325,7 +379,7 @@ export const api = {
   pickAttachments: () => invoke<AttachmentRef[]>('pick_attachments'),
   /** Queues revision `rev` of the draft; returns the outbox id for `cancelSend`. */
   /** `again`: the user confirmed sending a draft that was sent or deleted in Gmail. */
-  send: (draftId: Id, rev: number, again: boolean) => invoke<Id>('send', { draftId, rev, again }),
+  send: (draftId: Id, rev: number, again: boolean) => invoke<Sending>('send', { draftId, rev, again }),
   cancelSend: (outboxId: Id) => invoke<boolean>('cancel_send', { outboxId }),
   addressSuggestions: (prefix: string) => invoke<string[]>('address_suggestions', { prefix }),
   /** Tells the shell which thread is shown: its new mail needs no notification. */
@@ -336,26 +390,34 @@ export const api = {
   /** Rejects when no sync runs in this process. */
   syncNow: () => invoke<void>('sync_now'),
   showLogFile: () => invoke<void>('show_log_file'),
-  appearance: () => invoke<Appearance>('appearance'),
-  /** Applies at once; rejects when the choice could not be saved. */
-  setAppearance: (appearance: Appearance) => invoke<void>('set_appearance', { appearance }),
+  settings: () => invoke<[Settings, Mac]>('settings'),
+  /** Applies at once; rejects when the change could not be saved. */
+  changeSettings: (change: SettingsChange) => invoke<void>('change_settings', { change }),
+  setOpenAtLogin: (on: boolean) => invoke<void>('set_open_at_login', { on }),
+  notificationPermission: () => invoke<Permission>('notification_permission'),
+  allowedSenders: () => invoke<string[]>('allowed_senders'),
+  forgetSender: (sender: string) => invoke<void>('forget_sender', { sender }),
+  storage: () => invoke<Storage>('storage'),
+  /** Deletes what comes back when it is needed. */
+  clearKept: (what: Kept) => invoke<void>('clear_kept', { what }),
+  showDataFolder: () => invoke<void>('show_data_folder'),
   openNotificationSettings: () => invoke<void>('open_notification_settings'),
   /** `text`: what the frame of the mail shows; without it only a kept summary is found. */
   summary: (msgid: Id, text: string | null) => invoke<Summary>('summary', { msgid, text }),
   summarize: (msgid: Id, text: string) => invoke<string | null>('summarize', { msgid, text }),
   stopSummary: (msgid: Id) => invoke<void>('stop_summary', { msgid }),
-  /** Whether summaries are on, and whether this Mac can make them now. */
-  summarySettings: () => invoke<[boolean, boolean]>('summary_settings'),
-  setSummaries: (on: boolean) => invoke<void>('set_summaries', { on }),
+  summaryModel: () => invoke<SummaryModel>('summary_model'),
+  openModelSettings: () => invoke<void>('open_model_settings'),
   /** `null`: nothing to offer for this mail. */
   translationOffer: (msgid: Id) => invoke<Offer | null>('translation_offer', { msgid }),
   /** After `done` the frame can load the mail with `lang=<target>`. */
   translate: (msgid: Id, show: Show) => invoke<TranslationAnswer>('translate', { msgid, show }),
   stopTranslation: (msgid: Id) => invoke<void>('stop_translation', { msgid }),
-  /** The choices, and the language of macOS. */
-  translationSettings: () => invoke<[TranslationSettings, string]>('translation_settings'),
+  translationSettings: () => invoke<TranslationSettings>('translation_settings'),
   setTranslationSettings: (translation: TranslationSettings) =>
-    invoke<void>('set_translation_settings', { translation }),
+    invoke<void>('change_settings', { change: { translation } }),
+  /** Those this Mac can translate now into the user's own language. */
+  installedLanguages: (languages: string[]) => invoke<string[]>('installed_languages', { languages }),
   openLanguageSettings: () => invoke<void>('open_language_settings'),
   /** The usable commands, and a sentence on each mistake in the file. */
   userCommands: () => invoke<[UserCommand[], string[]]>('user_commands'),

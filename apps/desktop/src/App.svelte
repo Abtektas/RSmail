@@ -15,7 +15,7 @@
   import ThreadView from './lib/ThreadView.svelte';
   import SearchView from './lib/SearchView.svelte';
   import SearchField from './lib/SearchField.svelte';
-  import Settings from './lib/Settings.svelte';
+  import Settings from './lib/settings/Settings.svelte';
   import Toast from './lib/Toast.svelte';
   import ConfirmDialog from './lib/ConfirmDialog.svelte';
   import ComposeHost from './lib/ComposeHost.svelte';
