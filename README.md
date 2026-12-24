@@ -49,7 +49,7 @@ As of 2026-12-24. This list is kept by hand; correct it when something changes.
 | Sync, search, reading | In use with a real mailbox of about 50,000 mails |
 | Archive, delete, spam, undo | By hand on a real account, when they were built |
 | Sending, with undo | By hand on a real account: undo when it was built (2026-12-14); a mail to the own address with an undo time of 30 seconds, from the installed app, on 2026-12-24 |
-| Forwarding | One mail with 4 inline images and a file, to the own address, on 2026-12-24: all arrived unchanged. How it looks was fixed after that and has not been sent again; see the known problems |
+| Forwarding | One mail with 4 inline images and a file, to the own address, on 2026-12-25: all arrived unchanged, with the colours and layout of the original. See the known problems |
 | Uploading, replacing and removing a draft | Once on a real account. The later fixes have automated tests only |
 | Sign-in with an app password | Real account, also after a restart |
 | Notifications | Real account, before the app was renamed. Not since |

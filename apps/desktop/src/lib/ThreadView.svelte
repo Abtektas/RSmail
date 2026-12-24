@@ -8,6 +8,7 @@
   import { linkTarget, shownAddress, type LinkTarget } from './linkTarget';
   import Attachments from './Attachments.svelte';
   import Avatar from './Avatar.svelte';
+  import Icon from './Icon.svelte';
   import LinkDialog from './LinkDialog.svelte';
   import ReplyBox from './ReplyBox.svelte';
   import MessageFrame from './MessageFrame.svelte';
@@ -226,6 +227,7 @@
       {#each toolbarActions(scope ?? thread.scope) as a (a)}
         <button class="tool" title={strings.actionTips[a]} aria-label={strings.actionTips[a]} onclick={() => act(a)}>
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">{#each ACTION_ICONS[a] as d}<path {d} />{/each}</svg>
+          <span class="label">{strings.actionTips[a]}</span>
         </button>
       {/each}
       {#if oncommands}
@@ -264,10 +266,10 @@
                   {:else if body?.state === 'ready'}
                     <div class="links">
                       {#if offers[m.msgid]}
-                        <button class="quiet" onclick={() => offers[m.msgid]?.()}>{strings.summary.make}</button>
+                        <button class="chip strong" onclick={() => offers[m.msgid]?.()}><Icon name="summary" />{strings.summary.make}</button>
                       {/if}
-                      <button class="quiet" onclick={() => (plain[m.msgid] = !plain[m.msgid])}>
-                        {plain[m.msgid] ? strings.formatted : strings.plainText}
+                      <button class="chip" onclick={() => (plain[m.msgid] = !plain[m.msgid])}>
+                        <Icon name={plain[m.msgid] ? 'image' : 'text'} />{plain[m.msgid] ? strings.formatted : strings.plainText}
                       </button>
                     </div>
                   {/if}
@@ -282,10 +284,11 @@
                 </p>
               {:else}
                 {#if !m.draft && !body.info.spam}
-                  <Summary msgid={m.msgid} source={texts[m.msgid] ?? null} onoffer={(make) => (offers[m.msgid] = make)} />
+                  <Summary msgid={m.msgid} sender={m.from.name || m.from.address || ''} source={texts[m.msgid] ?? null} onoffer={(make) => (offers[m.msgid] = make)} />
                 {/if}
                 {#if body.info.remoteCount > 0 && !images[m.msgid] && !plain[m.msgid]}
                   <div class="notice">
+                    <Icon name="image" />
                     <span>{strings.imagesBlocked(body.info.remoteCount)}</span>
                     <!-- Spam never loads remote content (Rust refuses it too). -->
                     {#if !body.info.spam}
@@ -344,11 +347,11 @@
   {#if answered && !reply}
     <div class="answer">
       <button class="main" onclick={() => startReply('reply')}>
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5" /><path d="M4 9h10a6 6 0 0 1 6 6v4" /></svg>
+        <Icon name="reply" />
         <span><bdi>{strings.replyTo(senderName(answered.from))}</bdi></span>
       </button>
-      <button onclick={() => startReply('reply_all')}>{strings.replyAll}</button>
-      <button onclick={() => startReply('forward')}>{strings.forward}</button>
+      <button onclick={() => startReply('reply_all')}><Icon name="reply_all" />{strings.replyAll}</button>
+      <button onclick={() => startReply('forward')}><Icon name="forward" />{strings.forward}</button>
     </div>
   {/if}
 </article>
@@ -372,6 +375,7 @@
     height: 52px;
     padding: 0 16px;
     border-bottom: 1px solid var(--line);
+    container-type: inline-size;
   }
   .gap {
     flex: 1;
@@ -379,10 +383,14 @@
   }
   .tool {
     flex: none;
-    width: 38px;
+    min-width: 38px;
     height: 34px;
-    display: grid;
-    place-items: center;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    padding: 0 10px;
+    font-size: 13px;
     border: 0;
     border-radius: 8px;
     background: transparent;
@@ -391,6 +399,15 @@
   .tool:hover {
     background: var(--hover);
     color: var(--ink);
+  }
+  .label {
+    display: none;
+  }
+  /* With room for it, each action says its name. */
+  @container (min-width: 620px) {
+    .label {
+      display: inline;
+    }
   }
   .scroll {
     flex: 1;
@@ -443,7 +460,7 @@
     display: flex;
     flex-direction: column;
     align-items: flex-end;
-    gap: 1px;
+    gap: 6px;
   }
   time {
     font-size: 13px;
@@ -452,17 +469,32 @@
   }
   .links {
     display: flex;
-    gap: 12px;
+    gap: 6px;
   }
-  .quiet {
-    border: 0;
-    padding: 0;
-    background: none;
-    font-size: 12px;
-    color: var(--acc);
+  .chip {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    height: 28px;
+    padding: 0 11px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--bg);
+    font-size: 13px;
+    color: var(--ink2);
   }
-  .quiet:hover {
-    text-decoration: underline;
+  .chip:hover {
+    background: var(--hover);
+  }
+  .chip.strong {
+    border-color: transparent;
+    background: var(--accbg);
+    color: var(--accink);
+    font-weight: 600;
+  }
+  .chip :global(.icon) {
+    width: 14px;
+    height: 14px;
   }
   .draft {
     margin-right: 6px;
@@ -493,7 +525,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 2px 4px;
+    gap: 2px 8px;
     margin-bottom: 16px;
     padding: 5px 5px 5px 14px;
     border: 1px solid var(--line);
@@ -572,11 +604,11 @@
     flex: none;
     display: flex;
     align-items: center;
-    gap: 11px;
+    gap: 9px;
     height: 44px;
-    padding: 0 15px;
+    padding: 0 18px;
     border: 1px solid var(--line);
-    border-radius: 11px;
+    border-radius: 22px;
     background: var(--bg);
     color: var(--ink2);
   }

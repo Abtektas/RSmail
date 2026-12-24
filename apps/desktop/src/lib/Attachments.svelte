@@ -1,6 +1,8 @@
 <script lang="ts">
   import { api, type Attachment } from './api';
+  import { fileKind } from './fileKind';
   import { formatSize } from './format';
+  import Icon from './Icon.svelte';
   import { strings } from './strings';
 
   let { msgid, items }: { msgid: string; items: Attachment[] } = $props();
@@ -25,6 +27,7 @@
 
 <div class="atts">
   {#each items as a (a.idx)}
+    {@const { label, kind } = fileKind(a.name)}
     <div class="att">
       {#if a.mime.startsWith('image/') && a.size < THUMB_MAX}
         <button class="thumb" onclick={() => open(a)} aria-label={`${strings.open} ${a.name}`}>
@@ -32,12 +35,15 @@
         </button>
       {/if}
       <div class="meta">
-        <span class="name" title={a.name}>{a.name}</span>
-        <span class="size tabular">{formatSize(a.size)}</span>
+        <span class="kind {kind}" aria-hidden="true">{label}</span>
+        <div>
+          <span class="name" title={a.name}>{a.name}</span>
+          <span class="size tabular">{formatSize(a.size)}</span>
+        </div>
       </div>
       <div class="acts">
-        <button onclick={() => open(a)}>{strings.open}</button>
-        <button onclick={() => save(a)}>{strings.save}</button>
+        <button onclick={() => open(a)}><Icon name="open" />{strings.open}</button>
+        <button onclick={() => save(a)}><Icon name="save" />{strings.save}</button>
       </div>
     </div>
   {/each}
@@ -71,7 +77,7 @@
     margin: 12px 0 4px;
   }
   .att {
-    width: 220px;
+    width: 250px;
     border: 1px solid var(--line);
     border-radius: 10px;
     padding: 10px 12px;
@@ -94,20 +100,48 @@
     display: block;
   }
   .meta {
+    flex: 1;
     display: flex;
-    justify-content: space-between;
-    gap: 8px;
+    align-items: flex-start;
+    gap: 10px;
     font-size: 13px;
+  }
+  .kind {
+    --tint: var(--mute);
+    flex: none;
+    min-width: 40px;
+    padding: 8px 5px;
+    border-radius: 7px;
+    background: color-mix(in srgb, var(--tint) 16%, transparent);
+    color: color-mix(in srgb, var(--tint) 70%, var(--ink));
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.3;
+    text-align: center;
+  }
+  .kind.pdf {
+    --tint: #d93025;
+  }
+  .kind.image {
+    --tint: #b8478f;
+  }
+  .kind.text {
+    --tint: #1a6fd8;
+  }
+  .kind.sheet {
+    --tint: #1e8e4e;
+  }
+  .kind.slides {
+    --tint: #d9730d;
   }
   /* Never cut: the end of the name says what the file is. */
   .name {
     overflow-wrap: anywhere;
-    min-width: 0;
+    display: block;
     color: var(--ink);
   }
   .size {
     color: var(--mute);
-    flex: none;
   }
   .acts {
     display: flex;
@@ -121,6 +155,18 @@
     padding: 2px 10px;
     font-size: 13px;
     color: var(--ink2);
+  }
+  .acts button {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 30px;
+  }
+  .acts :global(.icon) {
+    width: 14px;
+    height: 14px;
   }
   .acts button:hover {
     background: var(--hover);

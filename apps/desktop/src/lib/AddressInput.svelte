@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { api } from './api';
   import { addressParts, isAddress } from './compose';
+  import Icon from './Icon.svelte';
   import { shownAddress } from './linkTarget';
 
   let {
@@ -104,7 +105,7 @@
     {#each value as a, i (a + i)}
       <li class="chip" class:bad={!isAddress(a)}>
         <span>{@render who(a)}</span>
-        <button type="button" aria-label={`Remove ${a}`} onclick={() => remove(i)}>×</button>
+        <button type="button" aria-label={`Remove ${a}`} onclick={() => remove(i)}><Icon name="close" /></button>
       </li>
     {/each}
   </ul>
@@ -172,7 +173,12 @@
     background: none;
     color: var(--mute);
     font: inherit;
-    padding: 0 4px;
+    display: grid;
+    padding: 4px;
+  }
+  .chip :global(svg) {
+    width: 11px;
+    height: 11px;
   }
   input {
     flex: 1;

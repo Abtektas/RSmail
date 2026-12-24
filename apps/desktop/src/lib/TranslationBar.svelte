@@ -12,6 +12,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import { api, type Offer } from './api';
+  import Icon from './Icon.svelte';
   import { languageName } from './languages';
   import { strings } from './strings';
 
@@ -113,6 +114,7 @@
 {#if offer}
   {@const language = languageName(offer.source)}
   <div class="notice" role="status" bind:this={bar}>
+    <Icon name="language" />
     {#if !offer.installed}
       <span>{text.missing(language, languageName(offer.target))}</span>
       <button onclick={() => api.openLanguageSettings()}>{text.openSettings}</button>

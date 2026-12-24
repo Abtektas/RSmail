@@ -36,6 +36,7 @@
   import { onMount, tick } from 'svelte';
   import { api, type Id, type Sending } from './api';
   import Composer from './Composer.svelte';
+  import Icon from './Icon.svelte';
   import { showSendToast } from './composeStore';
   import { strings } from './strings';
 
@@ -111,9 +112,9 @@
 
 <div class="replybox" bind:this={box}>
   <div class="modes" role="group">
-    <button aria-pressed={active === 'reply'} onclick={() => switchTo('reply')}>{strings.reply}</button>
-    <button aria-pressed={active === 'reply_all'} onclick={() => switchTo('reply_all')}>{strings.replyAll}</button>
-    <button aria-pressed={active === 'forward'} onclick={() => switchTo('forward')}>{strings.forward}</button>
+    <button aria-pressed={active === 'reply'} onclick={() => switchTo('reply')}><Icon name="reply" />{strings.reply}</button>
+    <button aria-pressed={active === 'reply_all'} onclick={() => switchTo('reply_all')}><Icon name="reply_all" />{strings.replyAll}</button>
+    <button aria-pressed={active === 'forward'} onclick={() => switchTo('forward')}><Icon name="forward" />{strings.forward}</button>
   </div>
   {#if error}
     <p class="error">{error}</p>
@@ -140,18 +141,26 @@
   .replybox {
     margin: 8px 0 24px;
   }
+  .modes :global(.icon) {
+    width: 15px;
+    height: 15px;
+  }
   .modes {
     display: flex;
-    gap: 4px;
+    gap: 6px;
   }
   .modes button {
     border: 1px solid var(--line);
-    border-radius: 14px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    border-radius: 15px;
     background: var(--bg);
     color: var(--ink2);
     font: inherit;
     font-size: 13px;
-    padding: 2px 10px;
+    padding: 0 13px;
   }
   .modes button[aria-pressed='true'] {
     background: var(--accbg);

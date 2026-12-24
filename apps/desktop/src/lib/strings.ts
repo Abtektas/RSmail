@@ -216,7 +216,7 @@ export const strings = {
   summary: {
     title: 'Summary',
     busy: 'Summarising on this Mac…',
-    done: 'Summary made on this Mac. It can be wrong.',
+    done: 'Made on this Mac. It can be wrong.',
     make: 'Summarise',
     failed: 'This mail could not be summarised.',
   },

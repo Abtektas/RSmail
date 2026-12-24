@@ -379,6 +379,9 @@ async function openLong(spam = false, draft = false) {
   return view;
 }
 
+/** Names and facts in it are elements of their own. */
+const summaryText = () => screen.getByLabelText(strings.summary.title).querySelector('p')?.textContent;
+
 test('a_summary_is_made_and_shown_as_text', async () => {
   let finish = (_: unknown) => {};
   summaries.summary.mockResolvedValue({ kind: 'possible', onRequest: false });
@@ -388,7 +391,7 @@ test('a_summary_is_made_and_shown_as_text', async () => {
   expect(screen.getByText(strings.summary.busy)).toBeTruthy();
   finish('Ann <b>needs</b> a roof.');
   await flush();
-  expect(screen.getByText('Ann <b>needs</b> a roof.')).toBeTruthy();
+  expect(summaryText()).toBe('Ann <b>needs</b> a roof.');
   expect(screen.getByText(strings.summary.done)).toBeTruthy();
   expect(screen.queryByText(strings.summary.busy)).toBeNull();
 });
@@ -408,7 +411,7 @@ test('on_request_a_summary_waits_for_a_click', async () => {
   await fireEvent.click(screen.getByText(strings.summary.make));
   await flush();
   expect(summaries.summarize).toHaveBeenCalledExactlyOnceWith('1', 'What it shows');
-  expect(screen.getByText('Ann needs a roof.')).toBeTruthy();
+  expect(summaryText()).toBe('Ann needs a roof.');
   expect(screen.queryByText(strings.summary.make)).toBeNull();
 });
 
