@@ -7,7 +7,7 @@ use crate::blobs::{BlobHash, BlobStore};
 use crate::compose::import;
 use crate::compose::mime::{ComposeError, MAX_SEND_BYTES, build, random_hex};
 use crate::compose::prefill::{self, Original, mailbox_key};
-use crate::compose::{AttachmentRef, Draft, DraftId, DraftSync, SavedDraft, html_to_text};
+use crate::compose::{AttachmentRef, Draft, DraftId, DraftSync, SavedDraft, mail_text};
 use crate::events::{CoreEvent, EventBus, SyncHealth};
 use crate::gmail::{GmailSession, Idle, ImapOps, SpecialUse, trusted_sender};
 use crate::lock::{SyncLock, private_dir};
@@ -752,7 +752,7 @@ where
         let parsed = self.get_message_body(gm_msgid).await?;
         let text = match (parsed.text, parsed.html) {
             (Some(text), _) if !text.trim().is_empty() => text,
-            (_, Some(html)) => html_to_text(&ammonia::clean(&html), 100)
+            (_, Some(html)) => mail_text(&ammonia::clean(&html), 100)
                 .map_err(|_| CoreError::Parse("html of a mail".into()))?,
             (text, None) => text.unwrap_or_default(),
         };
@@ -1115,7 +1115,7 @@ where
             date: m.date,
             message_id,
             references: references.filter(|r| !r.is_empty()),
-            html: parsed.html.as_deref().map(ammonia::clean),
+            html: parsed.html.as_deref().map(prefill::clean_quoted),
             text: parsed.text,
         };
         Ok((orig, raw))

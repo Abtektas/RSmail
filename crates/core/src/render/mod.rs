@@ -344,7 +344,7 @@ fn is_data_value(css: &str) -> bool {
 /// It does not parse the CSS, so two things must hold: a removed piece leaves
 /// something behind, or its neighbours could join to a new `url(`; and no
 /// text is copied without a look, as it may be in a comment or a string.
-fn strip_remote_css(css: &str) -> (String, u32) {
+pub(crate) fn strip_remote_css(css: &str) -> (String, u32) {
     let css = drop_css_escapes(css);
     let css = css.as_ref();
     // Same length as `css`, so a position counts for both.
@@ -466,9 +466,24 @@ pub(crate) fn is_quote_start(tag: &str) -> bool {
             || t.contains("id=\"appendonsend\""))
 }
 
+/// Whether the quoted block at the start of `html` is a forwarded mail, by the
+/// line that Gmail, this app or Apple Mail puts first.
+fn is_forward(html: &str) -> bool {
+    let mut in_tag = false;
+    let text = html.chars().filter(|&c| {
+        let shown = !in_tag && c != '<';
+        in_tag = c == '<' || in_tag && c != '>';
+        shown
+    });
+    let start: String = text.skip_while(|c| c.is_whitespace()).take(24).collect();
+    start.starts_with("---------- ") || start.starts_with("Begin forwarded message:")
+}
+
 /// Folds the first quoted block and everything after it in the same
 /// parent into one `<details class="q">`. The open tag is inserted into
 /// sanitised HTML and a second clean closes it where its parent ends.
+/// A mail that starts its quotes with a forward stays open: that is what it
+/// was sent for.
 fn fold_quotes(clean: &str) -> String {
     let mut pos = 0;
     while let Some(i) = clean[pos..].find('<') {
@@ -477,6 +492,9 @@ fn fold_quotes(clean: &str) -> String {
             .find('>')
             .map_or(clean.len(), |e| start + e + 1);
         if is_quote_start(&clean[start..end]) {
+            if is_forward(&clean[start..]) {
+                break;
+            }
             let folded = format!(
                 "{}<details class=\"q\"><summary>•••</summary>{}",
                 &clean[..start],

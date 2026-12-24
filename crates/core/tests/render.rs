@@ -447,3 +447,27 @@ fn a_disguised_image_address_is_still_remote() {
         assert!(!allowed.html.contains("e.example"), "{}", allowed.html);
     }
 }
+
+#[test]
+fn a_forward_stays_open() {
+    let line = "---------- Forwarded message ---------<br>From: a";
+    let reply = "<div class=\"gmail_quote\">On Mon, a wrote:<blockquote>old</blockquote></div>";
+    let forward = format!("<div class=\"gmail_quote\"><p>{line}</p>{reply}</div>");
+    let folds = |html: &str| {
+        render(&html_mail(html.to_owned()), 1, &BLOCK)
+            .html
+            .contains("<details class=\"q\">")
+    };
+    assert!(!folds(&format!("<p>see below</p>{forward}")));
+    assert!(!folds(&format!(
+        "<div class=\"gmail_quote\">\n<div dir=\"ltr\" class=\"gmail_attr\">{line}</div></div>"
+    )));
+    assert!(!folds(
+        "<blockquote type=\"cite\"><div>Begin forwarded message:</div>x</blockquote>"
+    ));
+    assert!(folds(&format!("<p>hi</p>{reply}")));
+    // A reply to a forward: the forward is history there.
+    assert!(folds(&format!(
+        "<p>thanks</p><div class=\"gmail_quote\">On Mon, a wrote:<blockquote>{forward}</blockquote></div>"
+    )));
+}

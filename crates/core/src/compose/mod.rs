@@ -55,8 +55,57 @@ pub struct AttachmentRef {
     pub content_id: Option<String>,
 }
 
-/// HTML as plain text wrapped at `width`: links become footnotes, and bold
-/// or italic text carries no `*` markers.
+/// HTML as plain text for a reader: links become footnotes, bold or italic
+/// text carries no `*` markers, and each table cell is a paragraph of its own.
+/// Lines are wrapped at `width`, but only at spaces, so that an address stays
+/// whole.
+pub(crate) fn mail_text(html: &str, width: usize) -> Result<String, html2text::Error> {
+    // Wide enough that the converter, which cuts long words, does not wrap.
+    let text = html2text::config::plain_no_decorate()
+        .link_footnotes(true)
+        .raw_mode(true)
+        .string_from_read(html.as_bytes(), 100_000)?;
+    let mut out = String::new();
+    let mut empty = 0;
+    for line in text.lines().map(str::trim_end) {
+        empty = if line.is_empty() { empty + 1 } else { 0 };
+        if empty <= 2 {
+            wrap(line, width, &mut out);
+        }
+    }
+    Ok(out)
+}
+
+/// Adds `line` to `out`, wrapped at spaces. The next lines repeat its quote
+/// marks and indent, and line up with the text of a list item.
+fn wrap(line: &str, width: usize, out: &mut String) {
+    let text = line.trim_start_matches(['>', ' ']);
+    let prefix = &line[..line.len() - text.len()];
+    let marker = text.split(' ').next().unwrap_or("");
+    let number = marker.strip_suffix('.').unwrap_or("");
+    let listed = marker == "*" || !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit());
+    let hang = if listed { marker.len() + 1 } else { 0 };
+    out.push_str(prefix);
+    let mut at = prefix.len();
+    for (i, word) in text.split(' ').enumerate() {
+        let len = word.chars().count();
+        if i > 0 && at + 1 + len > width && at > prefix.len() + hang {
+            out.push('\n');
+            out.push_str(prefix);
+            out.push_str(&" ".repeat(hang));
+            at = prefix.len() + hang;
+        } else if i > 0 {
+            out.push(' ');
+            at += 1;
+        }
+        out.push_str(word);
+        at += len;
+    }
+    out.push('\n');
+}
+
+/// HTML as text for [`import::digest`] only. Digests are stored: another
+/// text here makes every synced draft look changed.
 pub(crate) fn html_to_text(html: &str, width: usize) -> Result<String, html2text::Error> {
     html2text::config::plain_no_decorate()
         .link_footnotes(true)

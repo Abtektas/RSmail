@@ -1,7 +1,9 @@
 //! Drafts started from an existing message: reply, reply all, forward.
 
 use super::{Draft, DraftKind};
+use crate::render::strip_remote_css;
 use std::borrow::Cow;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Starts the quoted part of a reply or forward, so a reopened draft can
@@ -28,7 +30,7 @@ pub struct Original {
     pub date: i64,
     pub message_id: Option<String>,
     pub references: Option<String>,
-    /// Sanitized HTML body, as the reader shows it.
+    /// HTML body from [`clean_quoted`] or [`clean_with_cids`].
     pub html: Option<String>,
     pub text: Option<String>,
 }
@@ -189,15 +191,187 @@ pub fn on_line(orig: &Original, tz_offset_secs: i32) -> String {
     )
 }
 
-/// `html` sanitized for a forward, keeping `cid:` images, and the
+/// Attributes a quoted mail keeps for its look. Without `id` and `class`: its
+/// `<style>` elements are gone, as they would also restyle the user's text.
+const QUOTED_ATTRS: [&str; 14] = [
+    "style",
+    "align",
+    "valign",
+    "width",
+    "height",
+    "bgcolor",
+    "border",
+    "cellpadding",
+    "cellspacing",
+    "dir",
+    "color",
+    "face",
+    "size",
+    "background",
+];
+
+/// CSS a quoted mail keeps. Nothing that takes an element out of its place
+/// (`position`, `transform`): it could cover what the user wrote above.
+/// What hides text stays, so hidden text does not show up in the quote.
+const QUOTED_CSS: &[&str] = &[
+    "background",
+    "background-color",
+    "background-image",
+    "border",
+    "border-bottom",
+    "border-bottom-color",
+    "border-bottom-style",
+    "border-bottom-width",
+    "border-collapse",
+    "border-color",
+    "border-left",
+    "border-left-color",
+    "border-left-style",
+    "border-left-width",
+    "border-radius",
+    "border-right",
+    "border-right-color",
+    "border-right-style",
+    "border-right-width",
+    "border-spacing",
+    "border-style",
+    "border-top",
+    "border-top-color",
+    "border-top-style",
+    "border-top-width",
+    "border-width",
+    "box-sizing",
+    "clear",
+    "color",
+    "direction",
+    "display",
+    "float",
+    "font",
+    "font-family",
+    "font-size",
+    "font-style",
+    "font-variant",
+    "font-weight",
+    "height",
+    "letter-spacing",
+    "line-height",
+    "list-style",
+    "list-style-type",
+    "margin",
+    "margin-bottom",
+    "margin-left",
+    "margin-right",
+    "margin-top",
+    "max-height",
+    "max-width",
+    "min-height",
+    "min-width",
+    "mso-hide",
+    "opacity",
+    "overflow",
+    "overflow-wrap",
+    "padding",
+    "padding-bottom",
+    "padding-left",
+    "padding-right",
+    "padding-top",
+    "table-layout",
+    "text-align",
+    "text-decoration",
+    "text-transform",
+    "vertical-align",
+    "visibility",
+    "white-space",
+    "width",
+    "word-break",
+    "word-wrap",
+];
+
+/// `html` sanitized for a quote: it keeps its colours and layout, but no CSS
+/// that loads something and no `cid:` images.
+pub fn clean_quoted(html: &str) -> String {
+    readable(|mut builder, lost| {
+        builder
+            .attribute_filter(move |_, attr, val| quoted_attr(attr, val, &lost))
+            .clean(html)
+            .to_string()
+    })
+}
+
+/// [`clean_quoted`] for a forward, keeping `cid:` images, and the
 /// Content-IDs it shows. The caller must attach the parts they name.
 pub fn clean_with_cids(html: &str) -> (String, Vec<String>) {
-    clean_with(ammonia::Builder::default(), html)
+    readable(|builder, lost| {
+        clean_with(builder, html, move |attr, val| {
+            quoted_attr(attr, val, &lost)
+        })
+    })
+}
+
+/// Runs `clean` with the builder for a quote. If it sets the flag, as a
+/// background picture without a colour behind it is gone, runs it again
+/// without colours: white text would be left on white.
+fn readable<T>(clean: impl Fn(ammonia::Builder<'static>, Arc<AtomicBool>) -> T) -> T {
+    let lost = Arc::new(AtomicBool::new(false));
+    let cleaned = clean(quoted_builder(true), lost.clone());
+    if lost.load(Ordering::Relaxed) {
+        clean(quoted_builder(false), lost)
+    } else {
+        cleaned
+    }
+}
+
+fn quoted_builder(colours: bool) -> ammonia::Builder<'static> {
+    let kept = |name: &&str| colours || !(*name == "color" || is_background(name));
+    let mut b = ammonia::Builder::default();
+    b.add_tags(["font", "center"])
+        .add_generic_attributes(QUOTED_ATTRS.into_iter().filter(kept))
+        .filter_style_properties(QUOTED_CSS.iter().copied().filter(kept).collect());
+    b
+}
+
+fn is_background(name: &str) -> bool {
+    name == "bgcolor" || name.starts_with("background")
+}
+
+/// The value of an attribute in a quote. Sets `lost` if a background picture
+/// is removed and no colour takes its place.
+fn quoted_attr<'v>(attr: &str, val: &'v str, lost: &AtomicBool) -> Option<Cow<'v, str>> {
+    if attr == "background" {
+        lost.store(true, Ordering::Relaxed);
+        return None;
+    }
+    if attr != "style" {
+        return Some(Cow::Borrowed(val));
+    }
+    let (css, removed) = strip_remote_css(val);
+    // A comment could hide a declaration from the split below.
+    if css.contains("/*") {
+        return Some(Cow::Borrowed(""));
+    }
+    let lower = css.to_ascii_lowercase();
+    let coloured = lower.split(';').any(|d| {
+        is_background(d.trim_start()) && ["#", "rgb", "-color"].iter().any(|c| d.contains(c))
+    });
+    if removed > 0 && !coloured {
+        lost.store(true, Ordering::Relaxed);
+    }
+    // A negative margin moves an element over what is above it.
+    let moves = |d: &str| {
+        d.to_ascii_lowercase().contains("margin")
+            && d.rsplit(':').next().is_some_and(|v| v.contains('-'))
+    };
+    let kept: Vec<&str> = css.split(';').filter(|d| !moves(d)).collect();
+    Some(Cow::Owned(kept.join(";")))
 }
 
 /// Runs `builder` on `html`, also allowing `cid:` images; returns the
-/// Content-IDs they show.
-pub(super) fn clean_with(mut builder: ammonia::Builder<'_>, html: &str) -> (String, Vec<String>) {
+/// Content-IDs they show. `value` may change an attribute.
+pub(super) fn clean_with(
+    mut builder: ammonia::Builder<'_>,
+    html: &str,
+    value: impl for<'v> Fn(&str, &'v str) -> Option<Cow<'v, str>> + Send + Sync + 'static,
+) -> (String, Vec<String>) {
     let cids = Arc::new(Mutex::new(Vec::new()));
     let found = cids.clone();
     builder
@@ -210,7 +384,7 @@ pub(super) fn clean_with(mut builder: ammonia::Builder<'_>, html: &str) -> (Stri
             {
                 found.lock().unwrap().push(percent_decode(cid.trim()));
             }
-            Some(Cow::Borrowed(val))
+            value(attr, val)
         });
     let clean = builder.clean(html).to_string();
     let cids = std::mem::take(&mut *cids.lock().unwrap());
