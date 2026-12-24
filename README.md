@@ -48,7 +48,7 @@ As of 2026-12-24. This list is kept by hand; correct it when something changes.
 | Core, app and window code | Automated tests with made-up mail, in CI on every pull request. Tests that need WebKit, the Keychain or a real account are run by hand |
 | Sync, search, reading | In use with a real mailbox of about 50,000 mails |
 | Archive, delete, spam, undo | By hand on a real account, when they were built |
-| Sending, with undo | By hand on a real account, when it was built (2026-12-14). Not repeated since |
+| Sending, with undo | By hand on a real account: undo when it was built (2026-12-14); a mail to the own address with an undo time of 30 seconds, from the installed app, on 2026-12-24 |
 | Uploading, replacing and removing a draft | Once on a real account. The later fixes have automated tests only |
 | Sign-in with an app password | Real account, also after a restart |
 | Notifications | Real account, before the app was renamed. Not since |
@@ -57,8 +57,7 @@ As of 2026-12-24. This list is kept by hand; correct it when something changes.
 
 ### Not tested
 
-- Sending with an undo time other than 10 seconds, sending after a sign-in with
-  an app password, a mail sent to yourself, and forwarding a mail with inline
+- Sending after a sign-in with an app password, and forwarding a mail with inline
   images.
 - Dropping a file on the composer, and "Sign in again" with a real account.
 - Editing a synced draft on a phone.
