@@ -439,6 +439,25 @@ impl Run {
 }
 
 #[tokio::test(start_paused = true)]
+async fn delete_forever_also_deletes_the_file() {
+    let mut fake = mailbox(1);
+    fake.set_raw(1, b"Subject: a\r\n\r\nsecret".to_vec());
+    fake.move_to(1, SpecialUse::Trash);
+    let r = start(fake, None);
+    tokio::time::sleep(MIN).await;
+    let mut store = Store::open(&r.db).unwrap();
+    let blobs = BlobStore::open_readonly(r.db.with_file_name("blobs"));
+    let file = store.raw_blob(1, 1).unwrap().expect("downloaded");
+    assert!(blobs.exists(&file));
+    store
+        .apply_action(1, 1, Scope::Trash, Action::DeleteForever)
+        .unwrap();
+    r.ops_queued.notify_one();
+    tokio::time::sleep(MIN).await;
+    assert!(!blobs.exists(&file));
+}
+
+#[tokio::test(start_paused = true)]
 async fn queued_op_reaches_server_within_one_pass() {
     let mut r = start(mailbox(3), None);
     tokio::time::sleep(MIN).await;

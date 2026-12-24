@@ -1,7 +1,7 @@
 mod common;
 
 use common::{fixture, meta};
-use roligmail_core::search::normalize;
+use roligmail_core::search::{normalize, parse_query};
 use roligmail_core::store::Flags;
 
 #[test]
@@ -40,6 +40,43 @@ fn query_syntax_is_not_interpreted() {
         .unwrap();
     // Quotes, parentheses and operators must not cause an FTS syntax error.
     assert!(f.store.search(f.acct, "\"subject( OR NEAR", 10).is_ok());
+}
+
+#[test]
+fn spam_and_trash_are_left_out_unless_the_query_names_them() {
+    let mut f = fixture();
+    let junk = f.store.ensure_special_folder(f.acct, "\\Junk").unwrap();
+    let trash = f.store.ensure_special_folder(f.acct, "\\Trash").unwrap();
+    // Mail 3 is in the thread of mail 2, and newer.
+    for (id, thread, folder) in [(1, 1, junk), (2, 2, f.all_mail), (3, 2, trash)] {
+        let mut m = meta(id, thread, id as i64, Flags::empty(), &[]);
+        m.subject = "offer".into();
+        f.store.upsert_messages(f.acct, folder, &[m]).unwrap();
+        f.store
+            .mark_attachments_for_uids(folder, &[id as u32])
+            .unwrap();
+    }
+    for text in ["offer", "has:attachment"] {
+        let found = |place: &str| {
+            let q = parse_query(&format!("{place} {text}"));
+            let mut ids: Vec<u64> = f
+                .store
+                .search_local(f.acct, &q, 10)
+                .unwrap()
+                .iter()
+                .map(|h| h.gm_msgid)
+                .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(found(""), [2], "{text}");
+        assert_eq!(found("in:spam"), [1], "{text}");
+        assert_eq!(found("IN:Trash"), [3], "{text}");
+        assert_eq!(found("in:anywhere").len(), 2, "one hit per thread: {text}");
+    }
+    let all_trash = f.store.search_local(f.acct, &parse_query("in:trash"), 10);
+    assert_eq!(all_trash.unwrap().len(), 1);
+    assert!(parse_query("in:inbox offer").server_only);
 }
 
 mod query {

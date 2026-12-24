@@ -15,10 +15,10 @@ pub use ops::*;
 pub use outbox::{OutboxId, OutboxRow};
 pub use threads::{Category, InboxMessage, ThreadCursor, ThreadSummary, View};
 
-use crate::blobs::BlobHash;
+use crate::blobs::{BlobHash, BlobStore};
 use crate::gmail::FlagUpdate;
 use crate::mime::{Disposition, ParsedMessage, PartInfo};
-use crate::search::{Query, SearchHit, highlight, normalize, parse_query};
+use crate::search::{Place, Query, SearchHit, highlight, normalize, parse_query};
 use crate::{AccountId, CoreError, FolderId, Result};
 use bitflags::bitflags;
 use rusqlite::types::Value;
@@ -519,6 +519,44 @@ impl Store {
         index_fts(&tx, id, text.as_deref())?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Deletes the files of raw mails that no message has any more, because
+    /// they were deleted forever or changed. Returns how many. One that a
+    /// draft or a waiting send still needs stays until a later call.
+    pub fn remove_unused_blobs(&mut self, blobs: &BlobStore) -> Result<u32> {
+        // Most calls end here, without the write lock.
+        if !self
+            .conn
+            .prepare_cached("SELECT 1 FROM blobs WHERE refcount <= 0")?
+            .exists([])?
+        {
+            return Ok(0);
+        }
+        // Held while the files go, so nothing starts to use one meanwhile.
+        let tx = write_tx(&mut self.conn)?;
+        let unused: Vec<String> = tx
+            .prepare(
+                "SELECT hash FROM blobs WHERE refcount <= 0
+                   AND hash NOT IN (SELECT raw_blob FROM messages WHERE raw_blob IS NOT NULL)
+                   AND NOT EXISTS (SELECT 1 FROM outbox WHERE raw_blob = hash
+                                     AND state IN ('scheduled', 'sending'))
+                   AND NOT EXISTS (SELECT 1 FROM drafts WHERE instr(attachments_json, hash))",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        let mut removed = 0;
+        for hash in unused {
+            let hash = BlobHash(hash);
+            if let Err(e) = blobs.remove(&hash) {
+                tracing::warn!(class = e.class(), "a mail file was not deleted");
+                continue;
+            }
+            tx.execute("DELETE FROM blobs WHERE hash = ?1", [&hash.0])?;
+            removed += 1;
+        }
+        tx.commit()?;
+        Ok(removed)
     }
 
     pub fn raw_blob(&self, acct: AccountId, gm_msgid: u64) -> Result<Option<BlobHash>> {
@@ -1079,6 +1117,21 @@ impl Store {
         } else {
             ""
         };
+        // Inside the search for the best message of a thread: one in Trash
+        // must not hide another that matches.
+        let place = match q.place {
+            Place::Mail => {
+                r"AND m.folder_id NOT IN
+                    (SELECT id FROM folders WHERE special_use IN ('\Junk', '\Trash'))"
+            }
+            Place::Spam => {
+                r"AND m.folder_id IN (SELECT id FROM folders WHERE special_use = '\Junk')"
+            }
+            Place::Trash => {
+                r"AND m.folder_id IN (SELECT id FROM folders WHERE special_use = '\Trash')"
+            }
+            Place::Anywhere => "",
+        };
         let (sql, args): (String, Vec<Value>) = match q.fts() {
             Some(fts) => (
                 format!(
@@ -1086,7 +1139,7 @@ impl Store {
                        SELECT m.*, f.rank AS rk,
                               row_number() OVER (PARTITION BY m.gm_thrid ORDER BY f.rank) AS rn
                        FROM messages_fts f JOIN messages m ON m.id = f.rowid
-                       WHERE messages_fts MATCH ?1 AND m.account_id = ?2 {att}) m
+                       WHERE messages_fts MATCH ?1 AND m.account_id = ?2 {att} {place}) m
                      WHERE rn = 1 ORDER BY rk LIMIT ?3"
                 ),
                 vec![
@@ -1100,7 +1153,7 @@ impl Store {
                     "SELECT {HIT_COLS} FROM (
                        SELECT m.*, row_number() OVER (PARTITION BY m.gm_thrid
                                                       ORDER BY m.internal_date DESC) AS rn
-                       FROM messages m WHERE m.account_id = ?1 {att}) m
+                       FROM messages m WHERE m.account_id = ?1 {att} {place}) m
                      WHERE rn = 1 ORDER BY m.internal_date DESC LIMIT ?2"
                 ),
                 vec![Value::Integer(acct), Value::Integer(limit.into())],
@@ -1449,8 +1502,19 @@ fn index_fts(tx: &Transaction, id: i64, body: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// Deletes one message row with its FTS entry and releases its raw blob.
+/// Deletes one message row with its FTS entry and releases its raw blob, and
+/// the copy that was kept to send it. [`Store::remove_unused_blobs`] deletes
+/// the files.
 fn delete_message_row(tx: &Transaction, id: i64) -> Result<()> {
+    tx.execute(
+        "INSERT INTO blobs (hash, size, refcount)
+         SELECT DISTINCT o.raw_blob, 0, 0 FROM outbox o JOIN messages m
+           ON m.account_id = o.account_id
+          AND trim(m.message_id_hdr, '<>') = trim(o.message_id, '<>')
+         WHERE m.id = ?1
+         ON CONFLICT (hash) DO NOTHING",
+        [id],
+    )?;
     tx.execute(
         "UPDATE blobs SET refcount = refcount - 1
          WHERE hash = (SELECT raw_blob FROM messages WHERE id = ?1)",

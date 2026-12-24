@@ -71,6 +71,63 @@ fn spam_and_trash_are_left_out_unless_asked() {
 }
 
 #[test]
+fn a_match_in_trash_does_not_hide_another_one() {
+    let mut f = fixture();
+    f.add(f.trash, meta(1, 1, "offer"));
+    f.add(
+        f.all,
+        meta(2, 1, "offer and a longer subject, so a worse match"),
+    );
+    let mail = Mailbox::new(f.dir.path());
+    let hits = mail.search("offer", None, 0, false).unwrap();
+    assert_eq!(items(&hits)[0]["message_id"], "2");
+
+    assert!(mail.search("in:trash offer", None, 0, false).is_err());
+    let trashed = mail.search("in:trash offer", None, 0, true).unwrap();
+    assert_eq!(items(&trashed)[0]["message_id"], "1");
+}
+
+#[test]
+fn text_that_the_html_does_not_have_is_named() {
+    let both = |text: &str, html: &str| {
+        format!(
+            "MIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=b\r\n\r\n\
+             --b\r\nContent-Type: text/plain\r\n\r\n{text}\r\n\
+             --b\r\nContent-Type: text/html\r\n\r\n{html}\r\n--b--\r\n"
+        )
+    };
+    let mut f = fixture();
+    for id in 1..=3 {
+        f.add(f.all, meta(id, 1, "invoice"));
+    }
+    f.body(
+        1,
+        &both(
+            "Pay to account 456 456, see https://evil.example/x",
+            "<p>Pay to <b>account</b> 123, see <a href='https://shop.example'>this</a></p>",
+        ),
+    );
+    f.body(
+        2,
+        &both(
+            "PAY to account 123: https://shop.example/a?b",
+            "<p>Pay to <b>account</b> <a href='https://shop.example/c'>123</a></p>",
+        ),
+    );
+    f.body(3, "Content-Type: text/html\r\n\r\n<p>Only HTML</p>");
+    let t = Mailbox::new(f.dir.path())
+        .read_thread("1", None, 0, 0, false)
+        .unwrap();
+    let differs = &items(&t)[0]["differs_from_html"];
+    assert_eq!(differs["first_words"], json!(["456", "evil.example"]));
+    assert_eq!(differs["word_count"], 2);
+    for same in &items(&t)[1..] {
+        assert_eq!(same["body_status"], "ok");
+        assert_eq!(same.get("differs_from_html"), None, "{same}");
+    }
+}
+
+#[test]
 fn thread_pages_messages_and_long_bodies() {
     let mut f = fixture();
     for id in 1..=12 {

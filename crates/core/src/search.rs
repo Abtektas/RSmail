@@ -92,6 +92,18 @@ const SERVER_OPS: &[&str] = &[
     "has",
 ];
 
+/// Where a local search looks. Gmail's own search leaves out Spam and Trash
+/// too, unless the query asks for them with `in:`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Place {
+    /// Everything but Spam and Trash.
+    #[default]
+    Mail,
+    Spam,
+    Trash,
+    Anywhere,
+}
+
 /// A parsed search box query. Every term is folded (see `fold_char`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Query {
@@ -102,6 +114,8 @@ pub struct Query {
     pub to: Vec<String>,
     pub subject: Vec<String>,
     pub has_attachment: bool,
+    /// From `in:spam`, `in:trash` or `in:anywhere`.
+    pub place: Place,
     /// Contains an operator only Gmail understands: skip local search.
     pub server_only: bool,
 }
@@ -171,11 +185,23 @@ pub fn parse_query(q: &str) -> Query {
             Some((op, val)) if op == "has" && val.eq_ignore_ascii_case("attachment") => {
                 out.has_attachment = true
             }
+            Some((op, val)) if op == "in" && place(val).is_some() => {
+                out.place = place(val).unwrap_or_default()
+            }
             Some((op, _)) if SERVER_OPS.contains(&op.as_str()) => out.server_only = true,
             _ => out.words.extend(words(&tok)),
         }
     }
     out
+}
+
+fn place(name: &str) -> Option<Place> {
+    match name.to_ascii_lowercase().as_str() {
+        "spam" => Some(Place::Spam),
+        "trash" => Some(Place::Trash),
+        "anywhere" => Some(Place::Anywhere),
+        _ => None,
+    }
 }
 
 fn quote(s: &str) -> String {
@@ -190,6 +216,7 @@ impl Query {
             && self.to.is_empty()
             && self.subject.is_empty()
             && !self.has_attachment
+            && matches!(self.place, Place::Mail | Place::Anywhere)
             && !self.server_only
     }
 

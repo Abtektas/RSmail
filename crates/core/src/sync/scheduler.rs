@@ -420,6 +420,7 @@ where
         self.publish(&report)?;
         let report = incremental::shallow(conn, &mut self.store, self.acct).await?;
         self.publish(&report)?;
+        self.store.remove_unused_blobs(&self.blobs)?;
         let mut more_drafts = false;
         if initial_done {
             more_drafts = self.sync_drafts(conn).await?;

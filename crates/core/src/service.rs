@@ -407,6 +407,7 @@ where
                 incremental::shallow(conn, &mut store, self.acct).await
             })
             .await?;
+        store.remove_unused_blobs(&self.blobs)?;
         store.kv_set(LAST_SYNC_KEY, &unix_now().to_string())?;
         Ok(report)
     }
@@ -515,7 +516,12 @@ where
             )
         };
         if let (BodyState::Ready | BodyState::Failed, Some(h)) = (state, &blob) {
-            return Ok(mime::parse(&self.blobs.get(h)?));
+            match self.blobs.get(h) {
+                Ok(raw) => return Ok(mime::parse(&raw)),
+                // The file is gone: Gmail still has the mail.
+                Err(CoreError::NotFound) => {}
+                Err(e) => return Err(e),
+            }
         }
         let (folder, uid) = location.ok_or(CoreError::NotFound)?;
         let special = self

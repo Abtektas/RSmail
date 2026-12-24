@@ -17,12 +17,13 @@ Ids are decimal strings, because they do not fit a JSON number.
 | Tool | Arguments | Returns |
 |---|---|---|
 | `search_mail` | `query`, `limit`, `offset`, `include_spam_trash` | One hit per thread: thread id, message id, date, sender, subject, snippet |
-| `read_thread` | `thread_id`, `limit`, `offset`, `body_offset`, `include_spam_trash` | Messages, oldest first, with plain-text bodies |
+| `read_thread` | `thread_id`, `limit`, `offset`, `body_offset`, `include_spam_trash` | Messages, oldest first, with plain-text bodies, and the words of a body that the HTML version does not have |
 | `list_attachments` | `thread_id`, `limit`, `offset`, `include_spam_trash` | File name, type, size, message id. Never the content |
 
 The query syntax is the local search of the app: words, `"phrases"`, `from:`,
 `to:`, `subject:`, `has:attachment`. Operators that only Gmail understands are
-an error, not an empty result.
+an error, not an empty result. With `include_spam_trash`, `in:spam` and
+`in:trash` search that folder alone.
 
 ## Limits (defaults chosen here)
 
@@ -50,6 +51,7 @@ Mail is written by strangers and can carry text that tries to steer the model
 | Instructions inside a mail | Every mail value sits under `untrusted_mail`, next to a notice; tool descriptions and server instructions say the same |
 | Mail text faking the structure of a result | The result is one JSON document, so mail text stays inside a string |
 | Hidden text (zero-width, bidi, Unicode tags) and terminal controls | Removed from every mail value |
+| Text part that says something else than the HTML the user sees | `differs_from_html` gives a warning, the number of words that only the text part has, and the first 20 |
 | Active HTML | Only plain text is returned, never the HTML body |
 | Forged sender address | `address` comes only from the structured sender field; a display name is never parsed for one |
 | Junk and deleted mail | Left out unless `include_spam_trash` is true |
@@ -63,9 +65,9 @@ the model provider of the client.
 
 ## Known limits
 
-- Search picks the best message of each thread first and filters Spam and Trash
-  after, so a thread whose best match is trashed is left out even if another
-  message of it matches.
+- `differs_from_html` compares words, not their order, and does not notice
+  text that the HTML has but hides with CSS. Harmless mail often has such words
+  too, for example "view this mail in your browser".
 - Removing invisible characters also splits some emoji sequences and drops the
   zero-width non-joiner that some scripts use.
 - One account, like the app today.
