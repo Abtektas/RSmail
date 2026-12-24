@@ -51,6 +51,8 @@
   let quotes = $state<Record<string, boolean>>({});
   /** What the frame of a mail showed first. */
   let texts = $state<Record<string, string>>({});
+  /** Whether a mail holds text that its reader does not see; unset is not known. */
+  let hides = $state<Record<string, boolean>>({});
   /** Makes the summary of a mail, where the user has to ask for it. */
   let offers = $state<Record<string, (() => void) | null>>({});
   let translated = $state<Record<string, Shown | null>>({});
@@ -127,6 +129,7 @@
     quotes = {};
     translated = {};
     texts = {};
+    hides = {};
     offers = {};
     confirmLink = null;
     untrack(() => scroller && (scroller.scrollTop = 0));
@@ -305,7 +308,11 @@
                   lang={shown?.lang}
                   {onlink}
                   onquotes={() => (quotes[m.msgid] = true)}
-                  ontext={(t) => (texts[m.msgid] ??= t)}
+                  ontext={(t, hidden) => {
+                    texts[m.msgid] ??= t;
+                    // The plain view does not show what a reply quotes.
+                    if (!show.plain) hides[m.msgid] = hidden;
+                  }}
                 />
                 {#if body.info.attachments.length}
                   <Attachments msgid={m.msgid} items={body.info.attachments} />
@@ -323,7 +330,12 @@
         {/each}
         {#if reply && answered}
           {#key reply.n}
-            <ReplyBox msgid={answered.msgid} mode={reply.mode} onclose={() => (reply = null)} />
+            <ReplyBox
+              msgid={answered.msgid}
+              mode={reply.mode}
+              check={hides[answered.msgid] !== false}
+              onclose={() => (reply = null)}
+            />
           {/key}
         {/if}
       {/if}

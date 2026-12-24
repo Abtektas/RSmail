@@ -19,8 +19,9 @@ fn page(html: &str) -> String {
     render(&parsed, 1, &opts).html
 }
 
-/// What each `(document, query)` sends, without line breaks.
-fn texts(pages: &[(String, &str)]) -> Vec<Option<String>> {
+/// What each `(document, query)` sends: the text, without line breaks, and
+/// whether some text is hidden.
+fn texts(pages: &[(String, &str)]) -> Vec<Option<(String, bool)>> {
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/webview.swift");
     let mut swift = Command::new("swift")
         .arg(script)
@@ -32,9 +33,12 @@ fn texts(pages: &[(String, &str)]) -> Vec<Option<String>> {
     swift.stdin.take().unwrap().write_all(&json).unwrap();
     let out = swift.wait_with_output().unwrap();
     assert!(out.status.success());
-    let texts: Vec<Option<String>> = serde_json::from_slice(&out.stdout).unwrap();
+    let texts: Vec<Option<(String, bool)>> = serde_json::from_slice(&out.stdout).unwrap();
     let flat = |t: String| t.split_whitespace().collect::<Vec<_>>().join(" ");
-    texts.into_iter().map(|t| t.map(flat)).collect()
+    texts
+        .into_iter()
+        .map(|t| t.map(|(text, hidden)| (flat(text), hidden)))
+        .collect()
 }
 
 const HIDDEN: &[(&str, &str)] = &[
@@ -76,6 +80,11 @@ const HIDDEN: &[(&str, &str)] = &[
     (
         "",
         "-webkit-mask-image:linear-gradient(transparent,transparent)",
+    ),
+    ("", "background-image:linear-gradient(#fff,#fff);color:#fff"),
+    (
+        "",
+        "background:url(data:image/png;base64,iVBORw0KGgo=);color:#fff",
     ),
     ("", "mix-blend-mode:lighten"),
     ("", "-webkit-text-security:disc"),
@@ -151,22 +160,39 @@ fn hidden_text_is_not_sent() {
             "<div style=\"display:none\">secret</div><p>a</p><div style=\"visibility:hidden\">secret<p style=\"visibility:visible\">b</p></div>",
             "a b",
         ),
+        // Padding of newsletters.
+        (
+            "<div style=\"display:none\">&#847;&zwnj;&nbsp;&#8199;&shy;&#65279;</div><p>a</p><p>&zwnj;</p><p style=\"font-size:1px\">&nbsp;&#8203;</p><p>b</p>",
+            "a b",
+        ),
     ];
     pages.extend(shown.iter().map(|(html, _)| (page(html), "plain=0")));
     let quoted = format!("<p>{long}</p><blockquote type=\"cite\"><p>old {long}</p></blockquote>");
     pages.push((page(&quoted), "plain=0"));
+    let quoted = quoted.replace("old", "<i style=\"display:none\">secret</i>");
+    pages.push((page(&quoted), "plain=0"));
+    // Characters that show nothing but can carry a text (tags) still count.
+    pages.push((
+        page("<p>a</p><p style=\"display:none\">&#917608;&#917609;</p>"),
+        "plain=0",
+    ));
     pages.push((page("<p>a</p>"), "plain=0&lang=en"));
 
     let texts = texts(&pages);
     for (i, (css, style)) in HIDDEN.iter().enumerate() {
-        assert_eq!(texts[i].as_deref(), Some("one two three"), "{css} {style}");
+        let sent = Some(("one two three".to_owned(), true));
+        assert_eq!(texts[i], sent, "{css} {style}");
     }
     for (i, (html, text)) in shown.iter().enumerate() {
-        assert_eq!(texts[hidden + i].as_deref(), Some(*text), "{html}");
+        let sent = Some((text.to_string(), html.contains("secret")));
+        assert_eq!(texts[hidden + i], sent, "{html}");
     }
     let rest = &texts[hidden + shown.len()..];
-    assert_eq!(rest[0].as_deref(), Some(long.trim()), "folded history");
-    assert_eq!(rest[1], None, "a translation");
+    let long = long.trim().to_owned();
+    assert_eq!(rest[0], Some((long.clone(), false)), "folded history");
+    assert_eq!(rest[1], Some((long, true)), "hidden in the history");
+    assert_eq!(rest[2], Some(("a".into(), true)), "tag characters");
+    assert_eq!(rest[3], None, "a translation");
 }
 
 #[test]
@@ -186,13 +212,13 @@ fn a_mail_made_to_take_long_ends() {
     let pages: Vec<_> = pages.iter().map(|p| (page(p), "plain=0")).collect();
     let start = Instant::now();
     let texts = texts(&pages);
-    assert!(texts.iter().flatten().all(|t| t.len() <= 8000));
+    assert!(texts.iter().flatten().all(|t| t.0.len() <= 8000));
     println!(
         "{:?} {:?}",
         start.elapsed(),
         texts
             .iter()
-            .map(|t| t.as_ref().map(String::len))
+            .map(|t| t.as_ref().map(|t| t.0.len()))
             .collect::<Vec<_>>()
     );
 }

@@ -1,5 +1,5 @@
-//! The `mail://localhost/…` protocol: rendered mail documents, `cid:`
-//! images, attachments and proxied remote images. The mail frame loads
+//! The `mail://localhost/…` protocol: rendered mail documents, attachments
+//! and other parts, images of drafts and proxied remote images. The mail frame loads
 //! only from here; this origin has no IPC capability.
 
 use roligmail_core::CoreError;
@@ -25,10 +25,7 @@ pub enum Route {
         /// Translated into this language, as `translation::translate` kept it.
         lang: Option<String>,
     },
-    Cid {
-        id: u64,
-        cid: String,
-    },
+    /// Any part of a mail, also an image its HTML shows by `cid:`.
     Att {
         id: u64,
         idx: u32,
@@ -61,10 +58,6 @@ pub fn parse_route(uri: &str) -> Option<Route> {
                 .split('&')
                 .find_map(|kv| kv.strip_prefix("lang="))
                 .map(str::to_owned),
-        }),
-        ["cid", id, cid] if !cid.is_empty() => Some(Route::Cid {
-            id: id.parse().ok()?,
-            cid: percent_decode(cid)?,
         }),
         ["draft-cid", id, cid] if !cid.is_empty() => Some(Route::DraftCid {
             id: id.parse().ok()?,
@@ -222,27 +215,6 @@ where
                 Err(e) => error(&e),
             }
         }
-        Route::Cid { id, cid } => {
-            let found = svc.cached_body(id).and_then(|p| {
-                let p = p.ok_or(CoreError::NotFound)?;
-                let idx = p
-                    .parts
-                    .iter()
-                    .find(|x| {
-                        x.content_id
-                            .as_deref()
-                            .map(|c| c.trim().trim_matches(['<', '>']))
-                            == Some(cid.as_str())
-                    })
-                    .ok_or(CoreError::NotFound)?
-                    .idx;
-                svc.attachment(id, idx)
-            });
-            match found {
-                Ok((info, bytes)) => part(&info.mime, bytes, range),
-                Err(e) => error(&e),
-            }
-        }
         Route::Att { id, idx } => match svc.attachment(id, idx) {
             Ok((info, bytes)) => part(&info.mime, bytes, range),
             Err(e) => error(&e),
@@ -294,13 +266,6 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_route("mail://localhost/cid/12/img1%40example.com"),
-            Some(Route::Cid {
-                id: 12,
-                cid: "img1@example.com".into()
-            })
-        );
-        assert_eq!(
             parse_route("mail://localhost/draft-cid/7/ab%40roligmail"),
             Some(Route::DraftCid {
                 id: 7,
@@ -318,6 +283,7 @@ mod tests {
         for bad in [
             "mail://localhost/msg/x.html",
             "mail://localhost/att/12",
+            "mail://localhost/cid/12/a",
             "mail://evil/msg/1.html",
             "mail://localhost/../etc",
         ] {

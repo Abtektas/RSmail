@@ -5,8 +5,9 @@ A fast, quiet Gmail desktop client for macOS, written in Rust.
 No ads, no clutter: mail is synced over IMAP into a local SQLite database,
 so reading, searching and moving between messages never waits on the network.
 
-> **Status:** early development. A desktop app for reading and triaging mail
-> works; composing and sending are not on `main` yet.
+> **Status:** early development, used by one person on one Mac. Reading,
+> triaging, writing and sending work. There is no download yet. What is tested,
+> missing and known to be wrong: [Status](#status).
 
 ## Features
 
@@ -19,17 +20,78 @@ so reading, searching and moving between messages never waits on the network.
 - Open and save attachments, with a warning for executable files.
 - Search on this Mac with highlighting, and Gmail server search.
 - Archive, delete, spam, restore, delete forever and read/unread, with undo.
+- Write, reply and forward with formatting, attachments and inline images; undo
+  a send for 5 to 30 seconds. Drafts sync with Gmail.
+- Notifications for new mail, a menu bar icon with the unread count, and start
+  at login.
 - Keyboard navigation in lists (`j`/`k`, arrows, Enter).
 - Translation of a mail on the Mac itself, with the translator of macOS 26 or
   later; the text is never sent anywhere.
 - A summary in one or two sentences over a longer mail in English, Norwegian or
   Turkish, made on the Mac with Apple Intelligence. It can be wrong, and can be
   turned off.
+- Settings with every option in one place.
 - A list of commands (⇧⌘P), your own programs and Apple Shortcuts as commands,
   and your own colours: [docs/customising.md](docs/customising.md).
 - `mailctl`, a command-line interface to the core.
 - `roligmail-mcp`, a read-only MCP server, so Claude can search and read the
   synced mail.
+
+## Status
+
+As of 2026-12-24. This list is kept by hand; correct it when something changes.
+
+### Tested
+
+| What | How |
+|---|---|
+| Core, app and window code | Automated tests with made-up mail, in CI on every pull request. Tests that need WebKit, the Keychain or a real account are run by hand |
+| Sync, search, reading | In use with a real mailbox of about 50,000 mails |
+| Archive, delete, spam, undo | By hand on a real account, when they were built |
+| Sending, with undo | By hand on a real account, when it was built (2026-12-14). Not repeated since |
+| Uploading, replacing and removing a draft | Once on a real account. The later fixes have automated tests only |
+| Sign-in with an app password | Real account, also after a restart |
+| Notifications | Real account, before the app was renamed. Not since |
+| Translation | Turkish to English in the built app |
+| Summaries | 45 real mails: 40 had the right sender and main point, 5 had a wrong fact |
+
+### Not tested
+
+- Sending with an undo time other than 10 seconds, sending after a sign-in with
+  an app password, a mail sent to yourself, and forwarding a mail with inline
+  images.
+- Dropping a file on the composer, and "Sign in again" with a real account.
+- Editing a synced draft on a phone.
+- Translation from Norwegian, and an Apple Shortcut as a command.
+- Notifications and "Open at login" since the app was renamed, and waking after
+  a long sleep.
+- The MCP server while the app is syncing.
+- Another person's Mac or account, an Intel Mac, and macOS versions other than
+  the developer's.
+
+### Missing
+
+- A signed and notarised download.
+- More than one account.
+- Stars, labels and filters.
+- Linux and Windows.
+- A one-week trial without Gmail in the browser, the exit criterion of F4 in the
+  [roadmap](docs/roadmap.md).
+- A complete security review. The less severe results of an automated scan are
+  not checked yet. Please report problems as [SECURITY.md](SECURITY.md) says.
+
+### Known problems
+
+- Quitting the app can lose the last 2 seconds of typing.
+- Every replaced version of a synced draft stays in Gmail's Trash for 30 days.
+- The notice that a quoted mail can hold text you did not see also appears for
+  harmless mail, such as a newsletter with a hidden preview line. It does not
+  come back when a saved draft is opened again.
+- A summary leaves out text over a background picture, so it can be incomplete.
+- `search_mail` of the MCP server leaves out a thread whose best match is in
+  Spam or Trash, even if another mail of it matches.
+- A newer version upgrades the database, and older versions cannot open it then.
+  Roligmail keeps a copy from before the upgrade as `mail.db.bak`.
 
 ## Design
 

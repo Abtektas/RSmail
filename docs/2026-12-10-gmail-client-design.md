@@ -223,7 +223,7 @@ User "archive"      → [one transaction: local state updated + row added to ops
 
 ```
 raw message ─ mail-parser ─► body choice (html > text) ─► ammonia sanitising
-  ─► cid: → mail://localhost/cid/<id>/<cid>     remote URL → placeholder (unless allowed)
+  ─► cid: → mail://localhost/att/<id>/<part>    remote URL → placeholder (unless allowed)
   ─► quote detection (gmail_quote, blockquote[type=cite], Outlook) → collapsed block
   ─► mail://localhost/msg/<id>.html  (response headers: strict CSP, nosniff)
   ─► <iframe sandbox="" src=...>  (no scripts, null origin)

@@ -99,10 +99,10 @@
     gap: 8px;
     font-size: 13px;
   }
+  /* Never cut: the end of the name says what the file is. */
   .name {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
+    min-width: 0;
     color: var(--ink);
   }
   .size {

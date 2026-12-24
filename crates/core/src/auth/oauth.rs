@@ -93,12 +93,13 @@ struct ClientFile {
     installed: InstalledClient,
 }
 
+const AUTH_URI: &str = "https://accounts.google.com/o/oauth2/auth";
+const TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
+
 #[derive(Deserialize)]
 struct InstalledClient {
     client_id: String,
     client_secret: String,
-    auth_uri: String,
-    token_uri: String,
 }
 
 #[derive(Deserialize)]
@@ -139,11 +140,11 @@ impl OAuthClient {
         let f: ClientFile = serde_json::from_slice(&raw).map_err(|_| {
             CoreError::Parse("client secret file is not a Google \"installed\" client".into())
         })?;
-        let url =
-            |s: &str| Url::parse(s).map_err(|e| CoreError::Parse(format!("bad OAuth URL: {e}")));
         Ok(OAuthClient {
-            auth_uri: url(&f.installed.auth_uri)?,
-            token_uri: url(&f.installed.token_uri)?,
+            // Not those of the file: they get the user's code and tokens, and
+            // someone else may have written the file.
+            auth_uri: Url::parse(AUTH_URI).expect("a valid URL"),
+            token_uri: Url::parse(TOKEN_URI).expect("a valid URL"),
             client_id: f.installed.client_id,
             client_secret: f.installed.client_secret,
             http: reqwest::Client::builder()
@@ -151,6 +152,13 @@ impl OAuthClient {
                 .build()
                 .map_err(net_err)?,
         })
+    }
+
+    /// Talks to a test server instead of Google.
+    #[cfg(feature = "testing")]
+    pub fn with_token_uri(mut self, uri: &str) -> OAuthClient {
+        self.token_uri = Url::parse(uri).unwrap();
+        self
     }
 
     /// Browser sign-in: opens the consent page via `open_browser`, waits on

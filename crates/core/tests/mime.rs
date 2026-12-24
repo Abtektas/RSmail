@@ -199,3 +199,61 @@ fn sender_not_authenticated_by_spoofed_mail() {
     );
     assert!(!mime::sender_authenticated(&quoted, shop));
 }
+
+fn html_mail(html: &str) -> Vec<u8> {
+    format!("From: a@example.com\r\nContent-Type: text/html\r\n\r\n{html}").into_bytes()
+}
+
+#[test]
+fn html_made_to_hang_the_parser_is_shown_as_text() {
+    let formats: String = (0..900).map(|i| format!("<font size={i}>")).collect();
+    for html in [
+        format!("Hello{}", "<div>".repeat(200_000)),
+        // The end tags are in a comment, or name something else.
+        format!("Hello{}", "<div><!--</div>--></b>".repeat(50_000)),
+        format!("Hello{}", "<svg><desc><div>".repeat(20_000)),
+        // Every paragraph repeats the open formatting elements.
+        format!("Hello<p>{formats}{}", "<p>x".repeat(50_000)),
+        format!("Hello{}", "<br>".repeat(300_000)),
+    ] {
+        let start = std::time::Instant::now();
+        let p = mime::parse(&html_mail(&html));
+        assert!(p.html.is_none(), "{}", &html[..40]);
+        assert!(p.text.unwrap().contains("Hello"));
+        assert_eq!(p.warnings, ["html too deep or too large"]);
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+    }
+}
+
+#[test]
+fn large_real_html_stays() {
+    // A long thread, and a long table without end tags.
+    let quote = "<div class=\"gmail_quote\"><blockquote><div>";
+    for html in [
+        format!(
+            "{}a{}",
+            quote.repeat(150),
+            "</div></blockquote></div>".repeat(150)
+        ),
+        format!("<table>{}</table>", "<tr><td>a<td><p>b<p>c".repeat(10_000)),
+    ] {
+        let p = mime::parse(&html_mail(&html));
+        assert!(p.html.is_some() && p.warnings.is_empty());
+    }
+}
+
+#[test]
+fn a_file_name_cannot_hide_its_ending() {
+    for (sent, shown) in [
+        ("Invoice_\u{202e}fdp.docm", "Invoice__fdp.docm"),
+        ("a.pdf\u{3000}\u{a0}            .docm", "a.pdf .docm"),
+        ("\u{200b}şubat ödeme.pdf", "_şubat ödeme.pdf"),
+        ("👨\u{200d}👩.png", "👨\u{200d}👩.png"),
+    ] {
+        let raw = format!(
+            "From: a@example.com\r\nMIME-Version: 1.0\r\nContent-Type: application/zip\r\nContent-Disposition: attachment; filename=\"{sent}\"\r\n\r\nx"
+        );
+        let p = mime::parse(raw.as_bytes());
+        assert_eq!(p.parts[0].filename.as_deref(), Some(shown));
+    }
+}

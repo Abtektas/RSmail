@@ -144,3 +144,19 @@ test('a_failed_reply_can_be_tried_again', async () => {
   expect(screen.queryByText('offline')).toBeNull();
   expect(screen.getByText('Ali <ali@x.com>')).toBeTruthy();
 });
+
+test('a_quote_with_unseen_text_is_open_and_can_be_left_out', async () => {
+  vi.spyOn(api, 'newReply').mockResolvedValue(pre({}));
+  const save = vi.spyOn(api, 'saveDraft').mockImplementation(async (x: DraftDto) => ({ ...x, id: '3' }));
+  const { unmount } = render(ReplyBox, { msgid: '42', mode: 'reply', check: true, onclose: vi.fn() });
+  await flush();
+  expect(screen.getByText(strings.checkQuote)).toBeTruthy();
+  expect(document.querySelector('.quote')?.textContent).toBe('On Mon, 14 Dec 2026 at 12:15, Ali wrote:\norig text');
+  await fireEvent.click(screen.getByRole('button', { name: strings.dropQuote }));
+  expect(screen.queryByText(strings.checkQuote)).toBeNull();
+  expect(screen.queryByText(/orig text/)).toBeNull();
+  unmount();
+  await flush();
+  expect(save).toHaveBeenCalled();
+  expect(save.mock.lastCall?.[0].html).toBe('<p></p>');
+});

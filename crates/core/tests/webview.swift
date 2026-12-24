@@ -1,7 +1,7 @@
 // Loads mail documents in WebKit, one after the other, and prints the text
 // that each sends (render/frame.js). Used by frame_text.rs.
-// stdin: a JSON array of [html, query]; stdout: a JSON array of strings, or
-// null for a document that sent none.
+// stdin: a JSON array of [html, query]; stdout: a JSON array of [text, whether
+// some text is hidden], or null for a document that sent none.
 import WebKit
 
 final class Loader: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
@@ -14,7 +14,7 @@ final class Loader: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         view = WKWebView(frame: CGRect(x: 0, y: 0, width: 640, height: 120))
         super.init()
         view.appearance = NSAppearance(named: .aqua)
-        let listen = "addEventListener('message', e => { webkit.messageHandlers.text.postMessage(e.data.text ?? e.data.h) })"
+        let listen = "addEventListener('message', e => { webkit.messageHandlers.text.postMessage(e.data.h ?? [e.data.text, e.data.hidden]) })"
         view.configuration.userContentController.addUserScript(
             WKUserScript(source: listen, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         view.configuration.userContentController.add(self, name: "text")

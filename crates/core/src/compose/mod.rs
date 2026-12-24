@@ -115,7 +115,8 @@ impl Draft {
     /// characters, for draft lists.
     pub fn preview(&self, max: usize) -> String {
         let text = if self.text.trim().is_empty() {
-            html_to_text(&self.html, 10_000).unwrap_or_default()
+            // Not `html_to_text`: it lays out tables, which can take seconds.
+            mail_parser::decoders::html::html_to_text(&self.html)
         } else {
             self.text.clone()
         };

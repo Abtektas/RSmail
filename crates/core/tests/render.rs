@@ -171,12 +171,45 @@ const ALLOW: RenderOpts = RenderOpts {
 fn cid_images_point_to_mail_scheme() {
     let r = render(&corpus("apple-inline-image.eml"), 42, &BLOCK);
     assert!(
-        r.html
-            .contains("src=\"mail://localhost/cid/42/img1%40example.com\""),
+        r.html.contains("src=\"mail://localhost/att/42/"),
         "{}",
         r.html
     );
     assert!(!r.html.contains("cid:"));
+}
+
+#[test]
+fn a_mail_cannot_ask_for_its_own_images_without_end() {
+    let mut p = corpus("apple-inline-image.eml");
+    p.html = Some("<img src=\"cid:img1@example.com\">".repeat(5_000) + "<img src=cid:none>");
+    let html = render(&p, 42, &BLOCK).html;
+    assert_eq!(html.matches("mail://localhost/att/42/").count(), 200);
+    assert!(!html.contains("none\">"), "no such part");
+}
+
+#[test]
+fn long_css_is_cleaned_in_time() {
+    for piece in [
+        "url(data:",
+        "url(x)",
+        "url(",
+        "@import a;",
+        "image-set(",
+        "a",
+    ] {
+        let html = format!("<style>{}</style><p>a</p>", piece.repeat(200_000));
+        let start = std::time::Instant::now();
+        let p = mime::ParsedMessage {
+            html: Some(html),
+            ..Default::default()
+        };
+        render(&p, 1, &BLOCK);
+        assert!(
+            start.elapsed().as_secs() < 10,
+            "{piece}: {:?}",
+            start.elapsed()
+        );
+    }
 }
 
 #[test]

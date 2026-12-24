@@ -14,12 +14,15 @@ fn client_for(server: &MockServer, dir: &tempfile::TempDir) -> OAuthClient {
         "installed": {
             "client_id": "test-client",
             "client_secret": "test-secret",
+            // Never used, whoever wrote the file.
             "auth_uri": "https://accounts.example.test/auth",
-            "token_uri": format!("{}/token", server.uri()),
+            "token_uri": "http://accounts.example.test/token",
         }
     });
     std::fs::write(&file, json.to_string()).unwrap();
-    OAuthClient::from_file(&file).unwrap()
+    OAuthClient::from_file(&file)
+        .unwrap()
+        .with_token_uri(&format!("{}/token", server.uri()))
 }
 
 fn token_response(access: &str, expires_in: u64) -> ResponseTemplate {
