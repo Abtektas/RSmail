@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         Issues are public. Remove email addresses, message content, tokens and client secrets from text, logs and screenshots.
-        Report security vulnerabilities [privately](https://github.com/Abtektas/RSmail/security/advisories/new) instead.
+        Report security vulnerabilities [privately](https://github.com/Abtektas/Roligmail/security/advisories/new) instead.
   - type: dropdown
     id: component
     attributes:

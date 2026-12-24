@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Check the [roadmap](https://github.com/Abtektas/RSmail/blob/main/docs/roadmap.md) and existing issues first.
+        Check the [roadmap](https://github.com/Abtektas/Roligmail/blob/main/docs/roadmap.md) and existing issues first.
         Issues are public, so leave out personal data and message content.
   - type: textarea
     id: problem

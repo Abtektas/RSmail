@@ -255,7 +255,7 @@ export const strings = {
     note: 'commands.toml and theme.toml in the folder of Roligmail',
     folder: 'Show folder',
     help: 'How it works',
-    url: 'https://github.com/Abtektas/RSmail/blob/main/docs/customising.md',
+    url: 'https://github.com/Abtektas/Roligmail/blob/main/docs/customising.md',
     count: (n: number) => (n === 1 ? '1 command' : `${n} commands`),
   },
   back: 'Back',
