@@ -30,6 +30,8 @@
   function near(a, b) {
     return Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]) < MIN_CONTRAST;
   }
+  // Newsletters pad with characters that show nothing anywhere.
+  function blank(t) { return /^[\s\u00ad\u034f\u200b-\u200f\u2060]*$/.test(t) }
   function inside(r, box) {
     return r.left >= box.left - SLACK && r.top >= box.top - SLACK && r.right <= box.right + SLACK && r.bottom <= box.bottom + SLACK;
   }
@@ -85,7 +87,7 @@
       if (n.tagName === 'SUMMARY' && n.parentNode.className === 'q') return 2;
       var up = looks.get(n.parentNode), l = look(n, up, true);
       if (l) l.quoted = up.quoted || n === history;
-      else if (n.textContent.trim()) hidden = true;
+      else if (!blank(n.textContent)) hidden = true;
       looks.set(n, l);
       return l ? 1 : 2;
     });
@@ -95,7 +97,7 @@
         if (out.length < MAX_TEXT) out = '';
         break;
       }
-      if (n.nodeType !== 3 || !n.data.trim()) continue;
+      if (n.nodeType !== 3 || blank(n.data)) continue;
       range.selectNodeContents(n);
       var lines = range.getClientRects(), l = looks.get(n.parentNode);
       if (!lines.length || !shows(l, range.getBoundingClientRect(), lines[0])) {

@@ -160,12 +160,22 @@ fn hidden_text_is_not_sent() {
             "<div style=\"display:none\">secret</div><p>a</p><div style=\"visibility:hidden\">secret<p style=\"visibility:visible\">b</p></div>",
             "a b",
         ),
+        // Padding of newsletters.
+        (
+            "<div style=\"display:none\">&#847;&zwnj;&nbsp;&#8199;&shy;&#65279;</div><p>a</p><p>&zwnj;</p><p style=\"font-size:1px\">&nbsp;&#8203;</p><p>b</p>",
+            "a b",
+        ),
     ];
     pages.extend(shown.iter().map(|(html, _)| (page(html), "plain=0")));
     let quoted = format!("<p>{long}</p><blockquote type=\"cite\"><p>old {long}</p></blockquote>");
     pages.push((page(&quoted), "plain=0"));
     let quoted = quoted.replace("old", "<i style=\"display:none\">secret</i>");
     pages.push((page(&quoted), "plain=0"));
+    // Characters that show nothing but can carry a text (tags) still count.
+    pages.push((
+        page("<p>a</p><p style=\"display:none\">&#917608;&#917609;</p>"),
+        "plain=0",
+    ));
     pages.push((page("<p>a</p>"), "plain=0&lang=en"));
 
     let texts = texts(&pages);
@@ -181,7 +191,8 @@ fn hidden_text_is_not_sent() {
     let long = long.trim().to_owned();
     assert_eq!(rest[0], Some((long.clone(), false)), "folded history");
     assert_eq!(rest[1], Some((long, true)), "hidden in the history");
-    assert_eq!(rest[2], None, "a translation");
+    assert_eq!(rest[2], Some(("a".into(), true)), "tag characters");
+    assert_eq!(rest[3], None, "a translation");
 }
 
 #[test]
