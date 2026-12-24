@@ -206,6 +206,7 @@ pub async fn load_body(state: State<'_, AppState>, msgid: String) -> CmdResult<d
                 name: part_name(p),
                 mime: p.mime.clone(),
                 size: p.size,
+                risky: is_risky(&part_name(p)),
             })
             .collect(),
     })
@@ -242,6 +243,30 @@ fn link_allowed(url: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn only_known_harmless_files_open_at_once() {
+        for name in ["a.pdf", "Foto.JPG", "b.docx", "c.tar.zip"] {
+            assert!(!is_risky(name), "{name}");
+        }
+        for ending in [
+            "app",
+            "dmg",
+            "iso",
+            "html",
+            "svg",
+            "docm",
+            "vncloc",
+            "mobileconfig",
+            "pdf.command",
+            "",
+        ] {
+            assert!(is_risky(&format!("a.{ending}")), "{ending}");
+        }
+        assert!(is_risky("pdf"));
+    }
+
     #[test]
     fn webview_has_no_opener_permission() {
         // The webview must not open URLs around the link confirmation.
@@ -297,18 +322,39 @@ fn part_name(p: &PartInfo) -> String {
     sanitize_filename(p.filename.as_deref().unwrap_or("attachment"))
 }
 
+/// Endings of files that only show something. A list of the dangerous ones
+/// would never be complete: macOS and installed apps add more.
+const PASSIVE: &[&str] = &[
+    "aac", "avif", "bmp", "csv", "doc", "docx", "eml", "epub", "flac", "gif", "heic", "heif",
+    "ics", "jpeg", "jpg", "key", "log", "m4a", "m4v", "md", "mov", "mp3", "mp4", "numbers", "odp",
+    "ods", "odt", "ogg", "pages", "pdf", "png", "ppt", "pptx", "rtf", "tif", "tiff", "tsv", "txt",
+    "vcf", "wav", "webp", "xls", "xlsx", "zip",
+];
+
+/// Whether a file of this name may do more than show something: run a
+/// program, change a setting or open a website.
+fn is_risky(name: &str) -> bool {
+    let ending = name.rsplit_once('.').map(|(_, e)| e.trim().to_lowercase());
+    !ending.is_some_and(|e| PASSIVE.contains(&e.as_str()))
+}
+
 /// Writes the part under the app cache (quarantined) and opens it: images
-/// and PDFs in Quick Look, the rest with the default app. Off the main
-/// thread: decoding and writing a large file would freeze the window.
+/// and PDFs in Quick Look, the rest with the default app. A risky one only
+/// when the user `confirmed` it. Off the main thread: decoding and writing a
+/// large file would freeze the window.
 #[tauri::command(async)]
 pub fn open_attachment(
     app: AppHandle,
     state: State<'_, AppState>,
     msgid: String,
     idx: u32,
+    confirmed: bool,
 ) -> CmdResult<()> {
     let id = dto::parse_id(&msgid)?;
     let (info, bytes) = svc(&state)?.attachment(id, idx).map_err(err)?;
+    if is_risky(&part_name(&info)) && !confirmed {
+        return Err("This file needs a confirmation.".into());
+    }
     let dir = app
         .path()
         .app_cache_dir()

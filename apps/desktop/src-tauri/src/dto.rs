@@ -380,6 +380,8 @@ pub struct Attachment {
     pub name: String,
     pub mime: String,
     pub size: u64,
+    /// Opening it needs a confirmation.
+    pub risky: bool,
 }
 
 pub fn parse_id(s: &str) -> Result<u64, String> {

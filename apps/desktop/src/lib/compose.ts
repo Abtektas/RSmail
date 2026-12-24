@@ -35,6 +35,13 @@ export function isAddress(s: string): boolean {
   return /^[^\s@<>,]+@[^\s@<>,.]+(\.[^\s@<>,.]+)+$/.test(email);
 }
 
+/** The name and the address of `Name <a@x.com>`, to show apart: a name could pose as the address. */
+export function addressParts(s: string): { name: string; address: string } {
+  const t = s.trim();
+  const at = t.endsWith('>') ? t.lastIndexOf('<') : -1;
+  return at < 0 ? { name: '', address: t } : { name: t.slice(0, at).trim(), address: t.slice(at + 1, -1) };
+}
+
 /**
  * Encoded size estimate: base64 attachments plus the body. An inline image
  * the text no longer shows is not sent.

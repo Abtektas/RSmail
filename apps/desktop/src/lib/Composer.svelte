@@ -5,7 +5,7 @@
   import AddressInput from './AddressInput.svelte';
   import { DraftSession, losesFormatting, validate } from './compose';
   import { actionError } from './actions';
-  import { panels } from './composeStore';
+  import { panels, takesDrop } from './composeStore';
   import { confirm } from './ConfirmDialog.svelte';
   import { createEditor } from './editor';
   import { formatSize } from './format';
@@ -119,7 +119,9 @@
       else if (caret === undefined && draft.to.length > 0) editor.commands.focus('start');
     }
     api
-      .onFileDrop((paths) => track(attachPaths(paths)))
+      .onFileDrop((paths) => {
+        if (takesDrop(panel)) track(attachPaths(paths));
+      })
       .then((un) => (closed ? un() : (unlistenDrop = un)))
       .catch(() => {});
     panels.add(panel);
@@ -128,7 +130,8 @@
       .catch(() => {});
   });
 
-  const panel = { id: () => session.draft.id, focus: () => void editor?.commands.focus(), discard: drop };
+  const focused = () => !!root?.contains(document.activeElement);
+  const panel = { id: () => session.draft.id, focus: () => void editor?.commands.focus(), focused, discard: drop };
 
   async function tellSplit(old: Id) {
     // Not known counts as still there.

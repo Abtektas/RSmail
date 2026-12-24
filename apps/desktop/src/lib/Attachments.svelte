@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api, type Attachment } from './api';
-  import { formatSize, isExecutable } from './format';
+  import { formatSize } from './format';
   import { strings } from './strings';
 
   let { msgid, items }: { msgid: string; items: Attachment[] } = $props();
@@ -9,8 +9,8 @@
   let note = $state<string | null>(null);
 
   function open(a: Attachment) {
-    if (isExecutable(a.name)) warn = a;
-    else api.openAttachment(msgid, a.idx).catch((e) => (note = String(e)));
+    if (a.risky) warn = a;
+    else api.openAttachment(msgid, a.idx, false).catch((e) => (note = String(e)));
   }
 
   async function save(a: Attachment) {
@@ -47,14 +47,14 @@
 {#if warn}
   <div class="scrim" role="presentation" onclick={() => (warn = null)}>
     <div class="dialog" role="alertdialog" aria-modal="true" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={() => {}}>
-      <h2>{strings.executableTitle}</h2>
-      <p>{strings.executableBody(warn.name)}</p>
+      <h2>{strings.riskyTitle}</h2>
+      <p>{strings.riskyBody(warn.name)}</p>
       <div class="actions">
         <button onclick={() => (warn = null)}>{strings.cancel}</button>
         <button
           class="danger"
           onclick={() => {
-            api.openAttachment(msgid, warn!.idx).catch((e) => (note = String(e)));
+            api.openAttachment(msgid, warn!.idx, true).catch((e) => (note = String(e)));
             warn = null;
           }}>{strings.openAnyway}</button
         >

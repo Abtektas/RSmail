@@ -1,4 +1,6 @@
 import type { Sender } from './api';
+import { shownAddress, visible } from './linkTarget';
+
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 const dayStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
@@ -57,9 +59,12 @@ export function senderNames(list: string): string {
   return names.join(', ');
 }
 
-/** Display name, else the address, else the `From:` text as sent. */
+/**
+ * Display name, else the address, else the `From:` text as sent. The last one
+ * stands alone, without a checked address, so what could disguise it shows.
+ */
 export function senderName(s: Sender): string {
-  return s.name || s.address || s.raw;
+  return s.name || shownAddress(s.address ?? '') || visible(s.raw);
 }
 
 export function formatSize(bytes: number): string {
@@ -67,11 +72,4 @@ export function formatSize(bytes: number): string {
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
   if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
   return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
-}
-
-const EXECUTABLE = /\.(app|pkg|mpkg|command|sh|dmg|tool|terminal|workflow|scpt|jar|webloc|inetloc|fileloc|url)$/i;
-
-/** Files that can run code, or open a link nobody saw: warn first. */
-export function isExecutable(name: string): boolean {
-  return EXECUTABLE.test(name.trim());
 }

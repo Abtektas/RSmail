@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api } from './api';
-  import { isAddress } from './compose';
+  import { addressParts, isAddress } from './compose';
+  import { shownAddress } from './linkTarget';
 
   let {
     label,
@@ -91,12 +92,18 @@
   }
 </script>
 
+<!-- bdi: a bidi control in the name must not reorder the address. -->
+{#snippet who(a: string)}
+  {@const { name, address } = addressParts(a)}
+  {#if name}<bdi>{name}</bdi>{' '}<bdi>&lt;{shownAddress(address)}&gt;</bdi>{:else}<bdi>{shownAddress(address)}</bdi>{/if}
+{/snippet}
+
 <div class="field">
   <label for={id}>{label}</label>
   <ul class="chips">
     {#each value as a, i (a + i)}
       <li class="chip" class:bad={!isAddress(a)}>
-        <span>{a}</span>
+        <span>{@render who(a)}</span>
         <button type="button" aria-label={`Remove ${a}`} onclick={() => remove(i)}>×</button>
       </li>
     {/each}
@@ -121,7 +128,7 @@
           aria-selected={i === active}
           class:active={i === active}
           onmousedown={(e) => e.preventDefault()}
-          onclick={() => commit(s)}>{s}</button
+          onclick={() => commit(s)}>{@render who(s)}</button
         >
       {/each}
     </div>

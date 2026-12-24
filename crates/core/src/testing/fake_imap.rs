@@ -291,8 +291,9 @@ impl FakeImap {
         self.lock().fail_next = Some(e);
     }
 
-    /// The next `cmd` write command fails once with `e`. Names: `APPEND`, `MOVE`,
-    /// `STORE_LABELS`, `STORE_FLAGS`, `EXPUNGE`, `SEARCH_MSGID`, `SEARCH_RAW`.
+    /// The next `cmd` command fails once with `e`. Names: `APPEND`, `MOVE`,
+    /// `STORE_LABELS`, `STORE_FLAGS`, `EXPUNGE`, `SEARCH_MSGID`, `SEARCH_RAW`,
+    /// `FETCH_RAW`.
     pub fn fail_command(&mut self, cmd: &str, e: CoreError) {
         self.lock().command_failures.insert(cmd.into(), e);
     }
@@ -575,6 +576,9 @@ impl ImapOps for FakeImap {
         let mut s = self.lock();
         s.tick()?;
         s.fetch_raw_calls.push(uid);
+        if let Some(e) = s.command_failures.remove("FETCH_RAW") {
+            return Err(e);
+        }
         if !s.folders[&name].msgs.contains_key(&uid) {
             return Err(CoreError::NotFound);
         }

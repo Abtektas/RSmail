@@ -18,7 +18,11 @@ export function openComposer(draft: DraftDto, caret?: number | null) {
 }
 
 /** Every open compose panel, also a reply box in a thread. */
-export const panels = new Set<{ id: () => Id | null; focus: () => void; discard: () => Promise<void> }>();
+export const panels = new Set<Panel>();
+type Panel = { id: () => Id | null; focus: () => void; focused: () => boolean; discard: () => Promise<void> };
+
+/** Whether files dropped on the window go to this panel: one only, the one in use or else the newest. */
+export const takesDrop = (p: Panel) => p === ([...panels].find((q) => q.focused()) ?? [...panels].at(-1));
 
 export const panelOf = (id: Id | null) => [...panels].find((p) => p.id() === id);
 

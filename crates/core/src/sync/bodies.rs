@@ -9,6 +9,8 @@ use crate::{AccountId, CoreError, Result};
 pub const DEFAULT_DAILY_BYTES: u64 = 2_000_000_000;
 
 const BATCH: u32 = 50;
+/// Mails Gmail may refuse in one run before it counts as trouble with Gmail.
+const MAX_REFUSED: u32 = 3;
 const KV_KEY: &str = "body_budget";
 
 /// Bytes we may still download today. The day's usage is kept in the
@@ -86,6 +88,7 @@ pub async fn run_slice(
 ) -> Result<Vec<u64>> {
     budget.load(store)?;
     let mut downloaded = Vec::new();
+    let mut refused = 0;
     for folder in SpecialUse::SYNCED {
         let id = store.ensure_special_folder(acct, folder.attr())?;
         if store.folder_state(id)?.uidvalidity == 0 {
@@ -110,6 +113,15 @@ pub async fn run_slice(
                     Err(CoreError::NotFound) => {
                         // Gone since the last sync; the next sync removes the
                         // row. Do not try it again meanwhile.
+                        store.set_body_state(acct, msgid, BodyState::Failed)?;
+                        continue;
+                    }
+                    // One mail that Gmail will not give out must not stop
+                    // the older ones. Opening it asks for it again. A lost
+                    // connection is another error, and ends the run.
+                    Err(CoreError::Rejected(_)) if refused < MAX_REFUSED => {
+                        refused += 1;
+                        tracing::warn!("a body was refused");
                         store.set_body_state(acct, msgid, BodyState::Failed)?;
                         continue;
                     }

@@ -280,9 +280,9 @@ export const strings = {
   open: 'Open',
   save: 'Save',
   saved: (path: string) => `Saved to ${path}`,
-  executableTitle: 'This file can run programs or open a website',
-  executableBody: (name: string) =>
-    `${name} can change your Mac. Open it only if you expected it from this sender.`,
+  riskyTitle: 'Open this file?',
+  riskyBody: (name: string) =>
+    `${name} is not a common document or picture. It may run a program, change a setting or open a website. Open it only if you expected it from this sender.`,
   toasts: {
     archive: 'Conversation archived.',
     trash: 'Conversation moved to Trash.',

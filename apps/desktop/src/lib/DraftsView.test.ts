@@ -80,7 +80,7 @@ test('drafts_view_empty', async () => {
 test('draft_that_is_open_already_is_not_opened_again', async () => {
   vi.spyOn(api, 'listDrafts').mockResolvedValue([row('1', 'mine', 1)]);
   vi.spyOn(api, 'getDraft').mockResolvedValue({ ...emptyDraft(), id: '1' });
-  const open = { id: () => '1', focus: vi.fn(), discard: vi.fn() };
+  const open = { id: () => '1', focus: vi.fn(), focused: () => false, discard: vi.fn() };
   panels.add(open);
   render(DraftsView);
   await flush();
@@ -94,7 +94,7 @@ test('draft_that_is_open_already_is_not_opened_again', async () => {
 test('discard_goes_through_the_open_panel', async () => {
   vi.spyOn(api, 'listDrafts').mockResolvedValue([row('1', 'mine', 1)]);
   const direct = vi.spyOn(api, 'discardDraft').mockResolvedValue();
-  const open = { id: () => '1', focus: vi.fn(), discard: vi.fn().mockResolvedValue(undefined) };
+  const open = { id: () => '1', focus: vi.fn(), focused: () => false, discard: vi.fn().mockResolvedValue(undefined) };
   panels.add(open);
   render(ConfirmDialog);
   render(DraftsView);
@@ -110,7 +110,7 @@ test('discard_goes_through_the_open_panel', async () => {
 
 test('discard_goes_to_the_panel_that_was_open_at_the_click', async () => {
   vi.spyOn(api, 'listDrafts').mockResolvedValue([row('1', 'one', 1)]);
-  const panel = () => ({ id: () => '1', focus: vi.fn(), discard: vi.fn(async () => {}) });
+  const panel = () => ({ id: () => '1', focus: vi.fn(), focused: () => false, discard: vi.fn(async () => {}) });
   const [seen, fresh] = [panel(), panel()];
   panels.add(seen);
   render(ConfirmDialog);

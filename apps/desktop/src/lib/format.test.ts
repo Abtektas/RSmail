@@ -28,18 +28,13 @@ test('formats_participants', () => {
   expect(performance.now() - start).toBeLessThan(2000);
 });
 
-import { isExecutable } from './format';
-
-test('flags_executable_attachments', () => {
-  for (const n of ['Setup.app', 'x.PKG', 'run.command', 'a.sh', 'disk.dmg', 'invoice.webloc', 'a.url']) expect(isExecutable(n)).toBe(true);
-  for (const n of ['a.pdf', 'photo.jpg', 'app.txt']) expect(isExecutable(n)).toBe(false);
-});
-
 test('sender_name_never_parses_the_raw_text', () => {
   const raw = 'PayPal <service@paypal.com> <x@evil.example>';
   expect(senderName({ name: 'Ann', address: 'a@x.com', raw: '' })).toBe('Ann');
   expect(senderName({ name: null, address: 'a@x.com', raw: '' })).toBe('a@x.com');
   expect(senderName({ name: null, address: null, raw })).toBe(raw);
+  expect(senderName({ name: null, address: null, raw: 'moc.knab\u202e@x' })).toBe('moc.knab[U+202E]@x');
+  expect(senderName({ name: null, address: 'a@b\u0430nk.example', raw: '' })).toBe('a@xn--bnk-6cd.example');
 });
 
 test('row_dates_show_the_time_for_today_and_yesterday', () => {

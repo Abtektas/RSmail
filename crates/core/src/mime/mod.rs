@@ -377,12 +377,31 @@ fn tag_end(attrs: &str) -> Option<usize> {
 
 /// The decoded bytes of part `idx` (as listed in [`ParsedMessage::parts`]).
 pub fn part_bytes(raw: &[u8], idx: u32) -> Option<Vec<u8>> {
+    parts_bytes(raw, &[idx])?.pop()
+}
+
+/// [`part_bytes`] of several parts, for the cost of one. `None` if one of
+/// them is missing.
+pub fn parts_bytes(raw: &[u8], idxs: &[u32]) -> Option<Vec<Vec<u8>>> {
     catch_unwind(AssertUnwindSafe(|| {
         let msg = MessageParser::default().parse(raw)?;
-        Some(msg.part(idx)?.decoded().into_owned())
+        idxs.iter()
+            .map(|idx| Some(msg.part(*idx)?.decoded().into_owned()))
+            .collect()
     }))
     .ok()
     .flatten()
+}
+
+/// `png`, `jpeg`, `gif` or `webp`, by the first bytes.
+pub fn image_type(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => Some("png"),
+        [0xff, 0xd8, 0xff, ..] => Some("jpeg"),
+        [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => Some("gif"),
+        _ if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") => Some("webp"),
+        _ => None,
+    }
 }
 
 /// Whether Gmail authenticated the domain of `from` (a `From:` value) for
