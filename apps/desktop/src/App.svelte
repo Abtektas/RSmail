@@ -21,7 +21,7 @@
   import ComposeHost from './lib/ComposeHost.svelte';
   import DraftsView from './lib/DraftsView.svelte';
   import Diagnostics from './lib/Diagnostics.svelte';
-  import { composer, openComposer } from './lib/composeStore';
+  import { composer, openComposer, saveAll } from './lib/composeStore';
   import { emptyDraft } from './lib/compose';
   import { showToast } from './lib/toast';
 
@@ -173,6 +173,7 @@
       onEvent('new-mail', refresh),
       onEvent('open-target', followTarget),
       onEvent('menu-command', menuCommand),
+      onEvent('save-now', () => void saveAll().then(api.quitReady)),
       onEvent('outbox-changed', countDrafts),
       onEvent('drafts-changed', countDrafts),
       onEvent('send-failed', countDrafts),

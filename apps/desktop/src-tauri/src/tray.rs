@@ -250,7 +250,12 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
                     let _ = app.emit("open-target", ());
                     return;
                 }
-                "quit" => return app.exit(0),
+                "quit" => {
+                    return match objc2::MainThreadMarker::new() {
+                        Some(mtm) => crate::platform::quit::quit(mtm),
+                        None => app.exit(0),
+                    };
+                }
                 "login" => {
                     if let Ok(on) = checks.login.is_checked() {
                         let _ = preferences::set_open_at_login(app.clone(), on);

@@ -10,6 +10,7 @@ vi.mock('./lib/api', async (orig) => ({
 
 import App from './App.svelte';
 import { api, type Health, type SyncProblem } from './lib/api';
+import { panels } from './lib/composeStore';
 import { strings } from './lib/strings';
 
 const health = (problem: SyncProblem | null): Health => ({
@@ -215,4 +216,27 @@ test('diagnostics_asked_for_before_the_sign_in_opens_after_it', async () => {
   await fireEvent.click(screen.getByText(strings.signInButton));
   await flush();
   expect(screen.getByRole('heading', { name: strings.diagnostics })).toBeTruthy();
+});
+
+test('before_a_quit_the_window_saves_and_then_answers', async () => {
+  vi.spyOn(api, 'health').mockResolvedValue(health(null));
+  const ready = vi.spyOn(api, 'quitReady').mockResolvedValue();
+  let saved: () => void = () => {};
+  const panel = {
+    id: () => null,
+    focus: () => {},
+    focused: () => false,
+    save: () => new Promise<void>((done) => (saved = done)),
+    discard: async () => {},
+  };
+  render(App);
+  await flush();
+  panels.add(panel);
+  send['save-now'](null);
+  await flush();
+  expect(ready).not.toHaveBeenCalled();
+  saved();
+  await flush();
+  panels.delete(panel);
+  expect(ready).toHaveBeenCalledOnce();
 });

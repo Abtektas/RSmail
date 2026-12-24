@@ -448,6 +448,12 @@ pub fn save_draft(state: State<'_, AppState>, draft: dto::DraftDto) -> CmdResult
     })
 }
 
+/// The window has saved every open draft, as `save-now` asked.
+#[tauri::command]
+pub fn quit_ready() {
+    crate::platform::quit::ready();
+}
+
 #[tauri::command]
 pub fn get_draft(state: State<'_, AppState>, id: String) -> CmdResult<Option<dto::DraftDto>> {
     Ok(svc(&state)?

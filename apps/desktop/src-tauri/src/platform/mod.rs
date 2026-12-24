@@ -2,3 +2,4 @@
 
 pub mod macos;
 pub mod notifications;
+pub mod quit;

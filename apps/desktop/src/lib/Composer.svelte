@@ -131,7 +131,14 @@
   });
 
   const focused = () => !!root?.contains(document.activeElement);
-  const panel = { id: () => session.draft.id, focus: () => void editor?.commands.focus(), focused, discard: drop };
+  const panel = {
+    id: () => session.draft.id,
+    focus: () => void editor?.commands.focus(),
+    focused,
+    /** The text first: a file on its way may take longer than a quit waits. */
+    save: () => session.close().then(settle),
+    discard: drop,
+  };
 
   async function tellSplit(old: Id) {
     // Not known counts as still there.

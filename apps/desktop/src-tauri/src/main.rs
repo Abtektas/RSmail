@@ -21,7 +21,7 @@ mod work;
 
 use roligmail_core::service::{MailService, default_data_dir};
 use state::AppState;
-use tauri::{DragDropEvent, Manager, RunEvent, WindowEvent};
+use tauri::{DragDropEvent, Emitter, Manager, RunEvent, WindowEvent};
 
 /// Process start, for the cold-start line in the log.
 pub static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -112,6 +112,10 @@ fn main() {
             });
             tray::hide_after_fullscreen(app.handle());
             window_state::watch_fullscreen(app.handle());
+            let handle = app.handle().clone();
+            platform::quit::hold(move || {
+                let _ = handle.emit_to("main", "save-now", ());
+            });
             tray::setup(app.handle())?;
             custom::menu::setup(app.handle())?;
             let settings = app.state::<settings::SettingsFile>().get();
@@ -149,6 +153,7 @@ fn main() {
             commands::list_drafts,
             commands::discard_draft,
             commands::draft_closed,
+            commands::quit_ready,
             commands::draft_of_message,
             commands::add_inline_image,
             commands::new_reply,
