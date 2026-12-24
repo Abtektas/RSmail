@@ -303,6 +303,8 @@ export const strings = {
   alreadySent: 'Already sent.',
   showQuote: 'Show quoted text',
   hideQuote: 'Hide quoted text',
+  dropQuote: 'Leave it out',
+  checkQuote: 'The quoted mail can hold text that you did not see. Read it before you send.',
   newMail: 'New mail',
   sent: 'Message sent.',
   sendFailed: (reason: string) => `Couldn't send your message: ${reason}. It is back in Drafts.`,

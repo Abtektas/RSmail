@@ -17,7 +17,8 @@
 
   // The text the reader sees, for a summary: a mail can hide text to tell a
   // model something else. In doubt a text is left out. Not found: text under
-  // something else or over a picture.
+  // something else. `hidden` says that some text was left out: a reply would
+  // quote it.
   var MAX_TEXT = 8000, MAX_NODES = 20000, MIN_SIZE = 5, MIN_CONTRAST = 48, SLACK = 6;
   function colour(css) {
     var n = (css.match(/^rgba?\(([^)]*)\)/) || ['', ''])[1].split(/[ ,\/]+/).map(Number);
@@ -53,7 +54,7 @@
     // A background is only behind the text where it is painted.
     var back = l.back;
     while (back.box && !inside(rect, back.box)) back = back.up;
-    return !back.rgb || !near(over(l.ink, back.rgb), back.rgb);
+    return !!back.rgb && !near(over(l.ink, back.rgb), back.rgb);
   }
   function visibleText() {
     var root = document.documentElement, body = document.body;
@@ -73,31 +74,46 @@
     if (top.back.rgb === page.rgb && !top.back.up) first.back.box = null;
     var looks = new Map(), range = document.createRange(), out = '', last = null, count = 0;
     looks.set(body, first);
+    // Open while this looks: folded history is not in the text, but a reply
+    // quotes it.
+    var history = document.querySelector('details.q'), open = history && history.open, hidden = false;
+    if (history) history.open = true;
     var walk = document.createTreeWalker(body, 5, function (n) {
       if (n.nodeType === 3) return 1;
       if (n.tagName === 'SCRIPT' || n.tagName === 'STYLE') return 2;
       // The label of the folded history is ours.
       if (n.tagName === 'SUMMARY' && n.parentNode.className === 'q') return 2;
-      var l = look(n, looks.get(n.parentNode), true);
+      var up = looks.get(n.parentNode), l = look(n, up, true);
+      if (l) l.quoted = up.quoted || n === history;
+      else if (n.textContent.trim()) hidden = true;
       looks.set(n, l);
       return l ? 1 : 2;
     });
-    for (var n = walk.nextNode(); n && out.length < MAX_TEXT; n = walk.nextNode()) {
-      if (++count > MAX_NODES) return '';
+    for (var n = walk.nextNode(); n; n = walk.nextNode()) {
+      if (++count > MAX_NODES) {
+        hidden = true;
+        if (out.length < MAX_TEXT) out = '';
+        break;
+      }
       if (n.nodeType !== 3 || !n.data.trim()) continue;
       range.selectNodeContents(n);
-      var lines = range.getClientRects();
-      if (!lines.length || !shows(looks.get(n.parentNode), range.getBoundingClientRect(), lines[0])) continue;
+      var lines = range.getClientRects(), l = looks.get(n.parentNode);
+      if (!lines.length || !shows(l, range.getBoundingClientRect(), lines[0])) {
+        hidden = true;
+        continue;
+      }
+      if (l.quoted || out.length >= MAX_TEXT) continue;
       if (last) out += lines[0].top >= last.bottom - 1 || lines[0].left < last.right - 1 ? '\n' : lines[0].left > last.right + 2 ? ' ' : '';
       out += n.data;
       last = lines[lines.length - 1];
     }
-    return out.slice(0, MAX_TEXT);
+    if (history) history.open = open;
+    return { text: out.slice(0, MAX_TEXT), hidden: hidden };
   }
   // Not of a translation. Later than the first height, which the window
   // applies: CSS can depend on it. A mail can break this with the names of its
   // elements; then there is no summary.
   if (!/[?&]lang=/.test(location.search)) {
-    setTimeout(function () { try { send({ text: visibleText() }) } catch (e) {} }, 400);
+    setTimeout(function () { try { send(visibleText()) } catch (e) {} }, 400);
   }
 })()

@@ -11,12 +11,13 @@ mod translate;
 pub use translate::{Texts, Translate};
 
 use crate::Result;
-use crate::mime::ParsedMessage;
+use crate::mime::{ParsedMessage, PartInfo};
 use crate::translate::Outcome;
 use base64::Engine;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// The only script a mail document may run: it reports the document
@@ -129,7 +130,7 @@ struct Body {
 fn body(parsed: &ParsedMessage, gm_msgid: u64, opts: &RenderOpts) -> Body {
     match (&parsed.html, opts.plain) {
         (Some(html), false) => {
-            let s = sanitize(html, gm_msgid, opts.remote);
+            let s = sanitize(html, &parsed.parts, gm_msgid, opts.remote);
             let (styles, css_removed) = style_blocks(html);
             Body {
                 html: s.html,
@@ -222,7 +223,19 @@ fn is_data(url: &str) -> bool {
 /// Grey box shown in place of a blocked image; keeps its size attributes.
 const BLOCKED_IMG: &str = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'%3E%3Crect width='16' height='16' fill='%23d8d8d8'/%3E%3C/svg%3E";
 
-fn sanitize(html: &str, gm_msgid: u64, policy: RemotePolicy) -> Sanitized {
+/// Each image of a mail makes the app read the whole mail again.
+const MAX_OWN_IMAGES: usize = 200;
+
+fn sanitize(html: &str, parts: &[PartInfo], gm_msgid: u64, policy: RemotePolicy) -> Sanitized {
+    let own: HashMap<String, u32> = parts
+        .iter()
+        .rev()
+        .filter_map(|p| {
+            let id = p.content_id.as_deref()?.trim().trim_matches(['<', '>']);
+            Some((id.to_owned(), p.idx))
+        })
+        .collect();
+    let own_shown = AtomicUsize::new(0);
     let removed = Arc::new(Mutex::new(0u32));
     let proxied = Arc::new(Mutex::new(Vec::<String>::new()));
     let (r, p) = (removed.clone(), proxied.clone());
@@ -233,12 +246,16 @@ fn sanitize(html: &str, gm_msgid: u64, policy: RemotePolicy) -> Sanitized {
             *r.lock().unwrap() += n;
             Some(Cow::Owned(css))
         }
+        // The class of our folded history, see `fold_quotes`.
+        "class" if el == "details" => None,
         "src" if val.trim_start().to_ascii_lowercase().starts_with("cid:") => {
             let cid = val.trim_start()[4..].trim();
-            Some(Cow::Owned(format!(
-                "mail://localhost/cid/{gm_msgid}/{}",
-                percent_encode(cid)
-            )))
+            match own.get(cid) {
+                Some(idx) if own_shown.fetch_add(1, Ordering::Relaxed) < MAX_OWN_IMAGES => {
+                    Some(Cow::Owned(format!("mail://localhost/att/{gm_msgid}/{idx}")))
+                }
+                _ => Some(Cow::Borrowed(BLOCKED_IMG)),
+            }
         }
         // Only inline data: a relative value would resolve against the mail's
         // own `mail://` address and could request it with `images=1`.
@@ -330,53 +347,75 @@ fn is_data_value(css: &str) -> bool {
 fn strip_remote_css(css: &str) -> (String, u32) {
     let css = drop_css_escapes(css);
     let css = css.as_ref();
+    // Same length as `css`, so a position counts for both.
+    let lower = css.to_ascii_lowercase();
+    let mut url = Finder::new(&lower, "url(");
+    let mut import = Finder::new(&lower, "@import");
+    let mut set = Finder::new(&lower, "image-set(");
     let mut out = String::with_capacity(css.len());
     let mut n = 0;
-    let mut rest = css;
+    let mut pos = 0;
     loop {
-        let lower = rest.to_ascii_lowercase();
-        let next_url = lower.find("url(");
-        let next_imp = lower.find("@import");
-        let next_set = lower.find("image-set(");
-        let Some(first) = [next_url, next_imp, next_set].into_iter().flatten().min() else {
-            out.push_str(rest);
+        let next = [url.from(pos), import.from(pos), set.from(pos)];
+        let Some(at) = next.into_iter().flatten().min() else {
+            out.push_str(&css[pos..]);
             break;
         };
-        match first {
+        if next[2] == Some(at) {
             // An unknown function makes the browser drop the declaration.
-            s if next_set == Some(s) => {
-                out.push_str(&rest[..s]);
-                out.push_str("blocked(");
-                rest = &rest[s + "image-set(".len()..];
+            out.push_str(&css[pos..at]);
+            out.push_str("blocked(");
+            pos = at + "image-set(".len();
+        } else if next[0] == Some(at) {
+            let value = at + "url(".len();
+            if is_data_value(&css[value..]) {
+                out.push_str(&css[pos..value]);
+                pos = value;
+                continue;
             }
-            u if next_url == Some(u) && is_data_value(&rest[u + 4..]) => {
-                out.push_str(&rest[..u + 4]);
-                rest = &rest[u + 4..];
-            }
-            u if next_url == Some(u) => {
-                let end = rest[u..].find(')').map_or(rest.len(), |e| u + e + 1);
-                let inner = rest[u + 4..end.saturating_sub(1).max(u + 4)]
-                    .trim()
-                    .trim_matches(|c| c == '"' || c == '\'');
-                out.push_str(&rest[..u]);
-                // `mail:` and relative URLs too: CSS must never reach the
-                // remote-image route or reload the mail with images on.
-                out.push_str("none");
-                n += u32::from(is_remote(inner) || inner.to_ascii_lowercase().starts_with("mail:"));
-                rest = &rest[end..];
-            }
-            i => {
-                let end = rest[i..].find(';').map_or(rest.len(), |e| i + e + 1);
-                out.push_str(&rest[..i]);
-                // Keeps the two sides apart: joined, they could form a `url(`
-                // that this scan has already passed.
-                out.push(' ');
-                n += 1;
-                rest = &rest[end..];
-            }
+            let close = css[at..].find(')').map(|e| at + e);
+            let inner = css[value..close.unwrap_or(css.len())]
+                .trim()
+                .trim_matches(|c| c == '"' || c == '\'');
+            out.push_str(&css[pos..at]);
+            // `mail:` and relative URLs too: CSS must never reach the
+            // remote-image route or reload the mail with images on.
+            out.push_str("none");
+            n += u32::from(is_remote(inner) || inner.to_ascii_lowercase().starts_with("mail:"));
+            pos = close.map_or(css.len(), |e| e + 1);
+        } else {
+            out.push_str(&css[pos..at]);
+            // Keeps the two sides apart: joined, they could form a `url(`
+            // that this scan has already passed.
+            out.push(' ');
+            n += 1;
+            pos = css[at..].find(';').map_or(css.len(), |e| at + e + 1);
         }
     }
     (out, n)
+}
+
+/// Finds `word` in a text that is read from front to back, and looks at each
+/// part of the text only once.
+struct Finder<'a> {
+    text: &'a str,
+    word: &'static str,
+    next: Option<usize>,
+}
+
+impl<'a> Finder<'a> {
+    fn new(text: &'a str, word: &'static str) -> Self {
+        let next = text.find(word);
+        Finder { text, word, next }
+    }
+
+    /// The first `word` at or after `pos`, which never goes back.
+    fn from(&mut self, pos: usize) -> Option<usize> {
+        if self.next.is_some_and(|n| n < pos) {
+            self.next = self.text[pos..].find(self.word).map(|i| pos + i);
+        }
+        self.next
+    }
 }
 
 /// The text of every `<style>` element, cleaned, safe to put inside one
@@ -411,21 +450,9 @@ fn style_blocks(html: &str) -> (String, u32) {
 /// [`RemotePolicy::Allow`], in `n` order.
 pub fn remote_urls(parsed: &ParsedMessage) -> Vec<String> {
     match &parsed.html {
-        Some(html) => sanitize(html, 0, RemotePolicy::Allow).proxied,
+        Some(html) => sanitize(html, &parsed.parts, 0, RemotePolicy::Allow).proxied,
         None => Vec::new(),
     }
-}
-
-fn percent_encode(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
 }
 
 /// Whether a (sanitised) start tag opens quoted history: Gmail's

@@ -706,6 +706,50 @@ async fn reply_uses_original_headers() {
 }
 
 #[tokio::test]
+async fn a_stranger_cannot_lead_the_address_suggestions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fake = FakeImap::new();
+    let mut add = |id: u64, label: &str, from: &str, to: Vec<String>| {
+        let mut m = meta(id, id, id as i64, Flags::empty(), &[label]);
+        m.from = from.into();
+        m.to = to;
+        fake.add(m);
+    };
+    let me = || vec!["user@example.com".to_string()];
+    let anna = "Anna Hansen <anna@company.example>";
+    add(1, "\\Sent", "user@example.com", vec![anna.into()]);
+    add(2, "\\Inbox", anna, me());
+    // Many times in one mail, and in many mails.
+    let fake_anna = "Anna Hansen <anna@evil.example>".to_string();
+    add(
+        3,
+        "\\Inbox",
+        "x@evil.example",
+        vec![fake_anna.clone(); 1000],
+    );
+    for id in 4..20 {
+        add(id, "\\Inbox", &fake_anna, me());
+    }
+    // The name is a real address, but mail would go to the other one.
+    add(
+        20,
+        "\\Inbox",
+        "Anna <anna@company.example>, <y@evil.example>",
+        me(),
+    );
+    let svc = service(&dir, &fake);
+    svc.sync_once().await.unwrap();
+    assert_eq!(
+        svc.address_suggestions("anna", 10).unwrap(),
+        [anna, fake_anna.as_str()]
+    );
+    assert_eq!(
+        svc.address_suggestions("y@", 10).unwrap(),
+        ["y@evil.example"]
+    );
+}
+
+#[tokio::test]
 async fn address_suggestions_rank_by_use() {
     let dir = tempfile::tempdir().unwrap();
     let mut fake = FakeImap::new();

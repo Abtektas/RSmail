@@ -44,11 +44,14 @@
   let {
     msgid,
     mode = 'reply',
+    check = false,
     onclose,
     onSent = showSendToast,
   }: {
     msgid: Id;
     mode?: Mode;
+    /** The mail can hold text that its reader did not see. */
+    check?: boolean;
     onclose: () => void;
     onSent?: (sending: Sending, draftId: Id) => void;
   } = $props();
@@ -122,6 +125,7 @@
         inline
         draft={current.draft}
         quote={current.quote}
+        {check}
         unsaved={current.unsaved}
         caret={current.caret}
         onreload={reload}

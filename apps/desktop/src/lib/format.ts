@@ -41,9 +41,10 @@ export function senderNames(list: string): string {
     const a = cur.trim();
     cur = '';
     if (!a) return;
-    const m = a.match(/^(.*?)\s*<([^>]*)>\s*$/);
-    const name = (m ? m[1] : a).trim().replace(/^"(.*)"$/, '$1').trim();
-    names.push(name || (m ? m[2].trim() : a));
+    // No regular expression: a long run of spaces makes it try for seconds.
+    const at = a.endsWith('>') ? a.indexOf('<', a.lastIndexOf('>', a.length - 2) + 1) : -1;
+    const name = (at < 0 ? a : a.slice(0, at)).trim().replace(/^"(.*)"$/, '$1').trim();
+    names.push(name || (at < 0 ? a : a.slice(at + 1, -1).trim()));
   };
   for (const ch of list) {
     if (ch === '"' && !angle) quoted = !quoted;

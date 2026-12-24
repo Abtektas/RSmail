@@ -20,6 +20,12 @@ test('formats_participants', () => {
   expect(senderNames('<a@x.com>')).toBe('a@x.com');
   expect(senderNames('Ann <a@x.com>, Bob <b@y.com>')).toBe('Ann, Bob');
   expect(senderNames('')).toBe('');
+  expect(senderNames('Ann <x> <a@x.com>')).toBe('Ann <x>');
+  expect(senderNames('Ann>')).toBe('Ann>');
+  const gap = ' '.repeat(300_000);
+  const start = performance.now();
+  expect(senderNames(`a${gap}b <a@x.com>`)).toBe(`a${gap}b`);
+  expect(performance.now() - start).toBeLessThan(2000);
 });
 
 import { isExecutable } from './format';

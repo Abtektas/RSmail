@@ -3,6 +3,8 @@
 //! Parsing never panics and never fails outright: what cannot be read is
 //! reported in `warnings`, and the raw message is always kept.
 
+mod limits;
+
 use mail_parser::decoders::html::html_to_text;
 use mail_parser::{MessageParser, MessagePart, PartKind};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -71,7 +73,13 @@ fn parse_inner(raw: &[u8]) -> ParsedMessage {
     let html: Vec<String> = msg.html_bodies().map(|s| s.into_owned()).collect();
     let text: Vec<String> = msg.text_bodies().map(|s| s.into_owned()).collect();
     if !html.is_empty() && msg.html_body().any(|p| matches!(p.kind(), PartKind::Html)) {
-        out.html = Some(html.join("\n"));
+        let html = html.join("\n");
+        if limits::is_workable(&html) {
+            out.html = Some(html);
+        } else {
+            // The text of the mail is shown instead.
+            out.warnings.push("html too deep or too large".into());
+        }
     }
     if !text.is_empty() {
         out.text = Some(text.join("\n"));
@@ -147,11 +155,27 @@ fn part_info(part: &MessagePart<'_>) -> Option<PartInfo> {
     Some(PartInfo {
         idx: part.id(),
         mime,
-        filename: part.attachment_name().map(str::to_owned),
+        filename: part.attachment_name().map(plain_name),
         size: part.decoded_len() as u64,
         content_id: part.content_id().map(str::to_owned),
         disposition,
     })
+}
+
+/// Characters that show nothing or change how the text around them looks. The
+/// two joiners are not among them: emoji and some scripts need them.
+pub fn is_deceptive(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{200b}' | '\u{200e}'
+            | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}'
+            | '\u{3164}' | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e007f}')
+}
+
+/// A file name that cannot hide its real ending behind [`is_deceptive`]
+/// characters or a long gap.
+fn plain_name(name: &str) -> String {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    words.join(" ").replace(is_deceptive, "_")
 }
 
 /// Names that make a `<...>` markup in [`readable_text`].

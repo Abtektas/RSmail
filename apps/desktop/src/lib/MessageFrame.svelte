@@ -21,8 +21,8 @@
     onlink: (url: string) => void;
     /** The reader opened the quoted history. */
     onquotes?: () => void;
-    /** What the reader sees of the mail, not of a translation. */
-    ontext?: (text: string) => void;
+    /** What the reader sees of the mail, not of a translation, and whether the mail holds text that is not seen. */
+    ontext?: (text: string, hidden: boolean) => void;
   } = $props();
 
   let frame = $state<HTMLIFrameElement | null>(null);
@@ -37,7 +37,7 @@
     if (!m) return;
     if ('h' in m) height = Math.ceil(m.h);
     else if ('quotes' in m) onquotes();
-    else if ('text' in m) ontext(m.text);
+    else if ('text' in m) ontext(m.text, m.hidden);
     else onlink(m.open);
   }
 </script>

@@ -16,7 +16,8 @@
     draft,
     onClose,
     onSent,
-    quote = '',
+    quote: original = '',
+    check = false,
     inline = false,
     unsaved = false,
     onreload,
@@ -28,6 +29,8 @@
     onSent?: (sending: Sending, draftId: Id) => void;
     /** The quoted original at the end of `draft.html`: kept out of the editor so its HTML goes out unchanged. */
     quote?: string;
+    /** The quote can hold text the user did not see: it is open, with a word on it. */
+    check?: boolean;
     /** In the thread (reply box) instead of the bottom-right panel. */
     inline?: boolean;
     /** Save soon even if the user types nothing (e.g. after a reply mode switch). */
@@ -56,13 +59,23 @@
   let closed = false;
   /** Sent, discarded or closed: nothing left to save on destroy. */
   let done = false;
-  let showQuote = $state(false);
+  /** The text of `html`, one line for each block. */
+  function blockText(html: string): string {
+    const lines = html.replace(/<br>|<\/(?:p|div|blockquote|tr|li|h[1-6])>/g, '$&\n');
+    const text = new DOMParser().parseFromString(lines, 'text/html').body.textContent ?? '';
+    return text.replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  /** Empty once the user leaves it out. */
+  // svelte-ignore state_referenced_locally
+  let quote = $state(original);
+  /** Unset until the user opens or closes it. */
+  let quoteOpen = $state<boolean | null>(null);
+  const showQuote = $derived(quoteOpen ?? check);
   // svelte-ignore state_referenced_locally
   const userHtml = quote && draft.html.endsWith(quote) ? draft.html.slice(0, -quote.length) : draft.html;
   // svelte-ignore state_referenced_locally
-  const quoteText = quote
-    ? (new DOMParser().parseFromString(quote, 'text/html').body.textContent ?? '')
-    : '';
+  const quoteText = blockText(original);
 
   /** Files being picked, read or stored. Nothing may close, send or replace the panel's text before they are in it. */
   const jobs = new Set<Promise<void>>();
@@ -77,6 +90,13 @@
   const problem = $derived(validate(d));
   /** Pictures in the text are not listed as files. */
   const files = $derived(d.attachments.filter((a) => !a.contentId));
+
+  function dropQuote() {
+    const html = d.html.endsWith(quote) ? d.html.slice(0, -quote.length) : d.html;
+    quote = '';
+    patch({ html, text: editor?.getText() ?? '' });
+    editor?.commands.focus();
+  }
 
   function patch(p: Partial<DraftDto>) {
     session.update(p);
@@ -462,9 +482,17 @@
   <div class="body" bind:this={editorEl}></div>
 
   {#if quote}
-    <button class="link quote-toggle" onclick={() => (showQuote = !showQuote)}
-      >{showQuote ? strings.hideQuote : strings.showQuote}</button
-    >
+    {#if check}
+      <p class="notice">{strings.checkQuote}</p>
+    {/if}
+    <div class="quote-acts">
+      <button class="link" onclick={() => (quoteOpen = !showQuote)}
+        >{showQuote ? strings.hideQuote : strings.showQuote}</button
+      >
+      {#if showQuote}
+        <button class="link" onclick={dropQuote}>{strings.dropQuote}</button>
+      {/if}
+    </div>
     {#if showQuote}
       <div class="quote">{quoteText}</div>
     {/if}
@@ -528,9 +556,10 @@
   .composer.inline .body {
     min-height: 120px;
   }
-  .quote-toggle {
-    align-self: flex-start;
-    margin: 0 12px;
+  .quote-acts {
+    display: flex;
+    gap: 12px;
+    margin: 4px 12px 0;
   }
   .quote {
     max-height: 160px;

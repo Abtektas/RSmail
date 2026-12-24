@@ -201,6 +201,15 @@ fn text_part_has_no_emphasis_markers() {
     assert!(text.contains("https://x.com/"), "link target kept: {text}");
     assert!(text.contains("> old"), "{text}");
     assert_eq!(d.preview(14), "bold strong em");
+    let table =
+        "<table>".to_owned() + &"<tr><td>a".repeat(50_000) + "<tr><td>" + &"b ".repeat(5_000);
+    let start = std::time::Instant::now();
+    let d = Draft {
+        html: table,
+        ..Default::default()
+    };
+    assert_eq!(d.preview(3), "a a");
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
 }
 
 #[test]

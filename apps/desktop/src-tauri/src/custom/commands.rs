@@ -1,6 +1,7 @@
 //! `commands.toml`: the user's own programs and Apple Shortcuts.
 
 use super::files;
+use roligmail_core::mime::is_deceptive;
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path};
 
@@ -117,7 +118,7 @@ fn check(entry: toml::Value, good: &[Command]) -> Result<Command, String> {
     if [&c.title, &c.program]
         .into_iter()
         .chain(&c.args)
-        .any(|s| s.contains(hidden))
+        .any(|s| s.contains(is_deceptive))
     {
         return Err("title, program and args must not hold line breaks, control characters or invisible characters".into());
     }
@@ -136,15 +137,6 @@ fn check(entry: toml::Value, good: &[Command]) -> Result<Command, String> {
         c.key = Some(key);
     }
     Ok(c)
-}
-
-/// Characters that make the consent dialog show something else than what
-/// runs. The two joiners stay: emoji and some scripts need them.
-fn hidden(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
-            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
-            | '\u{e0000}'..='\u{e007f}')
 }
 
 /// Keys that already do something. ⌘, and ⌘Enter need no line: a command
