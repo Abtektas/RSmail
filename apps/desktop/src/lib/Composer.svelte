@@ -8,6 +8,7 @@
   import { panels, takesDrop } from './composeStore';
   import { confirm } from './ConfirmDialog.svelte';
   import { createEditor } from './editor';
+  import Icon from './Icon.svelte';
   import { formatSize } from './format';
   import { strings } from './strings';
   import { showToast } from './toast';
@@ -408,7 +409,7 @@
 >
   <header>
     <span class="title">{inline ? '' : d.subject || strings.newMessage}</span>
-    <button class="icon" aria-label={strings.closeComposer} title={strings.closeComposer} onclick={close}>×</button>
+    <button class="icon" aria-label={strings.closeComposer} title={strings.closeComposer} onclick={close}><Icon name="close" /></button>
   </header>
 
   <div class="fields">
@@ -440,28 +441,28 @@
 
   <div class="toolbar" role="toolbar" aria-label="Formatting">
     <button aria-label={strings.bold} title={strings.bold} onclick={() => editor?.chain().focus().toggleBold().run()}
-      ><b>B</b></button
+      ><Icon name="bold" /></button
     >
     <button
       aria-label={strings.italic}
       title={strings.italic}
-      onclick={() => editor?.chain().focus().toggleItalic().run()}><i>I</i></button
+      onclick={() => editor?.chain().focus().toggleItalic().run()}><Icon name="italic" /></button
     >
     <button
       aria-label={strings.bulletList}
       title={strings.bulletList}
-      onclick={() => editor?.chain().focus().toggleBulletList().run()}>•</button
+      onclick={() => editor?.chain().focus().toggleBulletList().run()}><Icon name="bullets" /></button
     >
     <button
       aria-label={strings.numberedList}
       title={strings.numberedList}
-      onclick={() => editor?.chain().focus().toggleOrderedList().run()}>1.</button
+      onclick={() => editor?.chain().focus().toggleOrderedList().run()}><Icon name="numbers" /></button
     >
-    <button aria-label={strings.link} title={strings.link} onclick={() => (linkOpen = !linkOpen)}>🔗</button>
+    <button aria-label={strings.link} title={strings.link} onclick={() => (linkOpen = !linkOpen)}><Icon name="link" /></button>
     <button
       aria-label={strings.quote}
       title={strings.quote}
-      onclick={() => editor?.chain().focus().toggleBlockquote().run()}>❝</button
+      onclick={() => editor?.chain().focus().toggleBlockquote().run()}><Icon name="quote" /></button
     >
     {#if linkOpen}
       <input
@@ -517,7 +518,7 @@
           <button
             class="icon"
             aria-label={strings.removeAttachment(a.name)}
-            onclick={() => removeAttachment(a)}>×</button
+            onclick={() => removeAttachment(a)}><Icon name="close" /></button
           >
         </li>
       {/each}
@@ -525,10 +526,10 @@
   {/if}
 
   <footer>
-    <button class="send" disabled={problem !== null || busy} onclick={send}>{strings.send}</button>
-    <button class="icon" aria-label={strings.attach} title={strings.attach} onclick={() => track(pick())}>📎</button>
+    <button class="send" disabled={problem !== null || busy} onclick={send}><Icon name="send" />{strings.send}</button>
+    <button class="icon" aria-label={strings.attach} title={strings.attach} onclick={() => track(pick())}><Icon name="attach" /></button>
     <span class="msg" class:warn={error !== null}>{error ?? problem ?? ''}</span>
-    <button class="icon" aria-label={strings.discardDraft} title={strings.discardDraft} onclick={discard}>🗑</button>
+    <button class="icon" aria-label={strings.discardDraft} title={strings.discardDraft} onclick={discard}><Icon name="trash" /></button>
   </footer>
 </div>
 
@@ -626,7 +627,10 @@
   }
   .toolbar button,
   .icon {
-    min-width: 28px;
+    display: grid;
+    place-items: center;
+    min-width: 32px;
+    height: 30px;
     border: 0;
     border-radius: 6px;
     background: none;
@@ -708,10 +712,23 @@
     padding: 8px 12px;
     border-top: 1px solid var(--line);
   }
+  .files .icon {
+    min-width: 24px;
+    height: 22px;
+    padding: 0;
+  }
+  .files :global(svg) {
+    width: 12px;
+    height: 12px;
+  }
   .send {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 36px;
     border: 0;
-    border-radius: 16px;
-    padding: 6px 18px;
+    border-radius: 18px;
+    padding: 0 18px;
     background: var(--acc);
     color: var(--onacc);
     font: inherit;
