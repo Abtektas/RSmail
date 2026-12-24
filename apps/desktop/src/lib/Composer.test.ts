@@ -5,6 +5,7 @@ import { api, type DraftDto, type EventName } from './api';
 import * as events from '@tauri-apps/api/event';
 import { emptyDraft } from './compose';
 import Composer from './Composer.svelte';
+import { saveAll } from './composeStore';
 import ConfirmDialog from './ConfirmDialog.svelte';
 import { strings } from './strings';
 
@@ -518,4 +519,32 @@ test('discard_does_not_take_a_newer_gmail_version', async () => {
   expect(discard).toHaveBeenCalledWith('9', 3);
   expect(onreload).toHaveBeenCalledWith(fresh, null);
   expect(onClose).not.toHaveBeenCalled();
+});
+
+test('a_quit_saves_what_was_typed_a_moment_ago', async () => {
+  render(Composer, { draft: emptyDraft(), onClose: vi.fn() });
+  await flush();
+  await fireEvent.input(screen.getByPlaceholderText(strings.subject), { target: { value: 'typed just now' } });
+  const to = screen.getByLabelText('To');
+  to.focus();
+  await fireEvent.input(to, { target: { value: 'a@example.com' } });
+  expect(api.saveDraft).not.toHaveBeenCalled();
+  await saveAll();
+  expect(vi.mocked(api.saveDraft).mock.lastCall?.[0]).toMatchObject({ subject: 'typed just now', to: ['a@example.com'] });
+});
+
+test('a_quit_saves_the_text_before_it_waits_for_a_file', async () => {
+  let drop: (paths: string[]) => void = () => {};
+  vi.spyOn(api, 'onFileDrop').mockImplementation(async (cb) => {
+    drop = cb;
+    return () => {};
+  });
+  vi.spyOn(api, 'attachFiles').mockReturnValue(new Promise(() => {}));
+  render(Composer, { draft: emptyDraft(), onClose: vi.fn() });
+  await flush();
+  drop(['/tmp/large.zip']);
+  await fireEvent.input(screen.getByPlaceholderText(strings.subject), { target: { value: 'typed just now' } });
+  void saveAll();
+  await flush();
+  expect(vi.mocked(api.saveDraft).mock.lastCall?.[0]).toMatchObject({ subject: 'typed just now' });
 });

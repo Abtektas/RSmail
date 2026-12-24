@@ -82,7 +82,8 @@ As of 2026-12-24. This list is kept by hand; correct it when something changes.
 
 ### Known problems
 
-- Quitting the app can lose the last 2 seconds of typing.
+- A crash, a force quit or a power cut can lose the last 2 seconds of typing. A
+  normal quit saves them first.
 - Every replaced version of a synced draft stays in Gmail's Trash for 30 days.
 - The notice that a quoted mail can hold text you did not see also appears for
   harmless mail, such as a newsletter with a hidden preview line. It does not

@@ -12,7 +12,7 @@ Design: [main design](2026-12-10-gmail-client-design.md) §2, §5.2, §11, §15.
 | 2 | A notification shows sender and subject, never the body or snippet | Enough to decide whether to open it |
 | 3 | More than 3 new messages at once become one "N new messages" notification | Catch-up after sleep must not flood |
 | 4 | Notification sound on (system default) | Missing mail counts as failure |
-| 5 | Closing the window hides it; Cmd+Q and the tray's Quit end the app | Sync must survive Cmd+W; Quit stays a real quit |
+| 5 | Closing the window hides it; Cmd+Q and the tray's Quit end the app | Sync must survive Cmd+W; Quit stays a real quit. It waits up to 3 seconds for the window to save open drafts |
 | 6 | The Dock icon stays | A menu bar item can be hidden behind the notch |
 | 7 | Tray title and Dock badge show unread Primary threads; nothing at 0 | Same number as the sidebar |
 | 8 | "Open at login" is off until the user turns it on; a login start shows no window | An app should not add login items by itself |

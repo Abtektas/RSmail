@@ -336,7 +336,8 @@ export type EventName =
   | 'drafts-changed'
   | 'open-target'
   | 'settings-changed'
-  | 'menu-command';
+  | 'menu-command'
+  | 'save-now';
 
 /** The window's offset from UTC in seconds, for quote lines. */
 const tzOffset = () => -new Date().getTimezoneOffset() * 60;
@@ -368,6 +369,8 @@ export const api = {
   saveDraft: (draft: DraftDto) => invoke<DraftDto>('save_draft', { draft }),
   getDraft: (id: Id) => invoke<DraftDto | null>('get_draft', { id }),
   listDrafts: () => invoke<DraftSummary[]>('list_drafts'),
+  /** Every open draft is saved, as `save-now` asked: the app may quit. */
+  quitReady: () => invoke<void>('quit_ready'),
   /** The compose panel closed: the draft goes to Gmail now. */
   draftClosed: (id: Id) => invoke<void>('draft_closed', { id }),
   /** The draft behind a message with `draft` set; `null` if it was not read yet. */
