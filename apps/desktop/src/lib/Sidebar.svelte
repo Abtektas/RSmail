@@ -2,6 +2,7 @@
   import type { Counts, Health, Page, View } from './api';
   import { strings } from './strings';
   import { healthStatus } from './healthStatus';
+  import { STAR } from './actionIcons';
 
   let {
     view,
@@ -33,6 +34,7 @@
   const ICONS = {
     compose: ['M12 20h9', 'M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z'],
     inbox: ['M3 13h5l2 3h4l2-3h5', 'M5 5h14l2 8v6H3v-6Z'],
+    starred: [STAR],
     drafts: ['M14 3H6v18h12V7Z', 'M14 3v4h4', 'M9 13h6', 'M9 17h4'],
     sent: ['M21 3 10 14', 'm21 3-7 18-4-7-7-4Z'],
     all: ['M3 6h18v12H3Z', 'm3 7 9 7 9-7'],
@@ -58,6 +60,7 @@
     <span class="label">{strings.newMail}</span>
   </button>
   {@render item('inbox', strings.views.inbox, page === 'list' && inInbox, () => onselect('primary'), counts?.primary)}
+  {@render item('starred', strings.views.starred, page === 'list' && view === 'starred', () => onselect('starred'))}
   {@render item('drafts', strings.drafts, page === 'drafts', ondrafts, draftCount)}
   {@render item('sent', strings.views.sent, page === 'list' && view === 'sent', () => onselect('sent'))}
   {@render item('all', strings.views.all, page === 'list' && view === 'all', () => onselect('all'))}

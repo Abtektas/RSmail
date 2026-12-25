@@ -166,6 +166,12 @@ pub fn act(
     Ok(token.0.iter().map(i64::to_string).collect())
 }
 
+/// Puts a star on one message or takes it off.
+#[tauri::command]
+pub fn star(state: State<'_, AppState>, msgid: String, on: bool) -> CmdResult<()> {
+    svc(&state)?.star(dto::parse_id(&msgid)?, on).map_err(err)
+}
+
 #[tauri::command]
 pub fn undo(state: State<'_, AppState>, token: Vec<String>) -> CmdResult<()> {
     let ops = token

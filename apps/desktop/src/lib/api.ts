@@ -26,7 +26,7 @@ export interface Health {
 /** Why the last sync attempt failed; `null` once one succeeds. */
 export type SyncProblem = { kind: 'signed_out' } | { kind: 'keychain'; detail: string } | { kind: 'failed'; detail: string };
 
-export type View = 'primary' | 'promotions' | 'sent' | 'all' | 'spam' | 'trash';
+export type View = 'primary' | 'promotions' | 'starred' | 'sent' | 'all' | 'spam' | 'trash';
 
 /** What the main area shows: the threads of a view, or a page of its own. */
 export type Page = 'list' | 'drafts' | 'diagnostics' | 'settings';
@@ -161,7 +161,9 @@ export type ActionName =
   | 'restore'
   | 'delete_forever'
   | 'mark_read'
-  | 'mark_unread';
+  | 'mark_unread'
+  | 'star'
+  | 'unstar';
 
 /** Spam and Trash views act in their own folder; every other view in All Mail. */
 export function scopeOf(view: View): Scope {
@@ -183,6 +185,7 @@ export interface Thread {
   messageCount: number;
   snippet: string | null;
   hasAttachments: boolean;
+  starred: boolean;
 }
 
 export interface Cursor {
@@ -199,6 +202,7 @@ export interface Message {
   snippet: string | null;
   hasAttachments: boolean;
   unread: boolean;
+  starred: boolean;
   /** Not sent: a draft, here or from another device. */
   draft: boolean;
 }
@@ -356,6 +360,7 @@ export const api = {
   listThreads: (view: View, cursor: Cursor | null, limit: number) =>
     invoke<Thread[]>('list_threads', { view, cursor, limit }),
   getThread: (thrid: Id) => invoke<ThreadDetail>('get_thread', { thrid }),
+  star: (msgid: Id, on: boolean) => invoke<void>('star', { msgid, on }),
   act: (thrid: Id, scope: Scope, action: ActionName) => invoke<Id[]>('act', { thrid, scope, action }),
   undo: (token: Id[]) => invoke<void>('undo', { token }),
   markRead: (thrid: Id) => invoke<void>('mark_read', { thrid }),

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/svelte';
+import { fireEvent, render, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { vi } from 'vitest';
 
@@ -24,6 +24,7 @@ const mail = (i: number): Thread => ({
   messageCount: 1,
   unread: false,
   hasAttachments: false,
+  starred: false,
 });
 
 const withMessage = (id: string) => ({
@@ -31,7 +32,7 @@ const withMessage = (id: string) => ({
   subject: `Opened ${id}`,
   scope: 'mail' as const,
   messages: [
-    { msgid: `m${id}`, from: { name: 'Writer', address: 'w@example.com', raw: '' }, to: [], cc: [], date: now, snippet: null, hasAttachments: false, unread: false, draft: false },
+    { msgid: `m${id}`, from: { name: 'Writer', address: 'w@example.com', raw: '' }, to: [], cc: [], date: now, snippet: null, hasAttachments: false, unread: false, starred: false, draft: false },
   ],
 });
 
@@ -122,6 +123,33 @@ test('enter_on_another_button_does_not_open_a_mail', async () => {
   await fireEvent.keyDown(row(2), { key: 'Enter' });
   await flush();
   expect(title()).toBe('Opened 2');
+});
+
+test('stars_in_the_list_and_the_starred_view', async () => {
+  const act = vi.spyOn(api, 'act').mockResolvedValue(['5']);
+  const undo = vi.spyOn(api, 'undo').mockResolvedValue();
+  render(App);
+  await flush();
+  const inRow = (i: number, name: string) => within(row(i).closest<HTMLElement>('.row')!).queryByRole('button', { name, hidden: true })!;
+  const { star, unstar } = strings.actionTips;
+  await fireEvent.click(inRow(2, star));
+  await flush();
+  expect(act).toHaveBeenLastCalledWith('2', 'mail', 'star');
+  expect(within(row(2)).getByRole('img', { name: strings.starred })).toBeTruthy();
+  await fireEvent.click(inRow(2, unstar));
+  await flush();
+  expect(within(row(2)).queryByRole('img', { name: strings.starred })).toBeNull();
+
+  vi.mocked(api.listThreads).mockResolvedValue([1, 2].map((i) => ({ ...mail(i), starred: true })));
+  await fireEvent.click(screen.getByRole('button', { name: strings.views.starred }));
+  await flush();
+  expect(api.listThreads).toHaveBeenLastCalledWith('starred', null, 100);
+  await fireEvent.click(inRow(1, unstar));
+  await flush();
+  expect(screen.queryByText('Sender 1')).toBeNull();
+  expect(row(2)).toBeTruthy();
+  await fireEvent.click(screen.getByRole('button', { name: strings.undo }));
+  expect(undo).toHaveBeenLastCalledWith(['5']);
 });
 
 test('a_narrow_window_covers_the_list_and_search_uncovers_it', async () => {

@@ -54,7 +54,10 @@ test('removes_row_for_moves_not_flags', () => {
     expect(removesRow(v, 'spam')).toBe(true);
     expect(removesRow(v, 'mark_read')).toBe(false);
     expect(removesRow(v, 'mark_unread')).toBe(false);
+    expect(removesRow(v, 'unstar')).toBe(false);
   }
+  expect(removesRow('starred', 'unstar')).toBe(true);
+  expect(removesRow('starred', 'archive')).toBe(false);
   expect(removesRow('trash', 'restore')).toBe(true);
   expect(removesRow('spam', 'not_spam')).toBe(true);
   // Waits for `threads-changed`: the user may cancel the dialog.

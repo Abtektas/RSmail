@@ -16,7 +16,7 @@ pub const FILE: &str = "theme.toml";
 /// The colour tokens of `theme.css`, without the dashes.
 const COLOURS: &[&str] = &[
     "bg", "side", "list", "ink", "ink2", "mute", "line", "hover", "sel", "acc", "onacc", "accbg",
-    "accink", "hit", "hitink", "card", "field", "warn", "warnbg",
+    "accink", "hit", "hitink", "card", "field", "warn", "warnbg", "star",
 ];
 
 /// Sizes in pixels: token, smallest, largest.

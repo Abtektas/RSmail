@@ -139,6 +139,7 @@ fn main() {
             commands::list_threads,
             commands::get_thread,
             commands::act,
+            commands::star,
             commands::undo,
             commands::mark_read,
             commands::load_body,

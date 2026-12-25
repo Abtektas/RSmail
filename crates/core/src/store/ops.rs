@@ -43,6 +43,7 @@ pub enum OpKind {
     NotSpam,
     DeleteForever,
     SetSeen(bool),
+    SetStarred(bool),
 }
 
 impl OpKind {
@@ -57,6 +58,8 @@ impl OpKind {
             OpKind::DeleteForever => "delete_forever",
             OpKind::SetSeen(true) => "seen",
             OpKind::SetSeen(false) => "unseen",
+            OpKind::SetStarred(true) => "star",
+            OpKind::SetStarred(false) => "unstar",
         }
     }
 
@@ -71,6 +74,8 @@ impl OpKind {
             "delete_forever" => OpKind::DeleteForever,
             "seen" => OpKind::SetSeen(true),
             "unseen" => OpKind::SetSeen(false),
+            "star" => OpKind::SetStarred(true),
+            "unstar" => OpKind::SetStarred(false),
             other => return Err(CoreError::Parse(format!("unknown op kind {other:?}"))),
         })
     }
@@ -409,6 +414,10 @@ pub enum Action {
     DeleteForever,
     MarkRead,
     MarkUnread,
+    /// Stars the newest message of the conversation, as Gmail does.
+    Star,
+    /// Takes the star off every message of the conversation.
+    Unstar,
 }
 
 impl Action {
@@ -422,6 +431,8 @@ impl Action {
             Action::DeleteForever => OpKind::DeleteForever,
             Action::MarkRead => OpKind::SetSeen(true),
             Action::MarkUnread => OpKind::SetSeen(false),
+            Action::Star => OpKind::SetStarred(true),
+            Action::Unstar => OpKind::SetStarred(false),
         }
     }
 }
@@ -455,6 +466,7 @@ fn inverse(kind: OpKind) -> Option<OpKind> {
         OpKind::Spam => OpKind::NotSpam,
         OpKind::NotSpam => OpKind::Spam,
         OpKind::SetSeen(b) => OpKind::SetSeen(!b),
+        OpKind::SetStarred(b) => OpKind::SetStarred(!b),
         OpKind::DeleteForever => return None,
     })
 }
@@ -501,18 +513,49 @@ fn pick_in_folder(
     Ok(out)
 }
 
+/// The newest message of the thread in `folder`; a draft only if there is
+/// nothing else.
+fn pick_newest(
+    tx: &Transaction,
+    acct: AccountId,
+    thrid: u64,
+    folder: FolderId,
+) -> Result<Option<Picked>> {
+    let mut stmt = tx.prepare_cached(&format!(
+        "{PICK} WHERE m.account_id = ?1 AND m.gm_thrid = ?2 AND m.folder_id = ?3
+         ORDER BY EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id
+                          WHERE ml.message_id = m.id AND l.name = '\\Draft'),
+                  m.internal_date DESC, m.id DESC
+         LIMIT 1"
+    ))?;
+    let mut rows = stmt.query(params![acct, thrid as i64, folder])?;
+    rows.next()?.map(|r| picked_from_row(tx, r)).transpose()
+}
+
+fn pick_by_msgid(tx: &Transaction, acct: AccountId, gm_msgid: u64) -> Result<Option<Picked>> {
+    let mut stmt = tx.prepare_cached(&format!(
+        "{PICK} WHERE m.account_id = ?1 AND m.gm_msgid = ?2"
+    ))?;
+    let mut rows = stmt.query(params![acct, gm_msgid as i64])?;
+    rows.next()?.map(|r| picked_from_row(tx, r)).transpose()
+}
+
 fn pick_by_msgids(tx: &Transaction, acct: AccountId, priors: &[Prior]) -> Result<Vec<Picked>> {
     let mut out = Vec::new();
     for p in priors {
-        let mut stmt = tx.prepare_cached(&format!(
-            "{PICK} WHERE m.account_id = ?1 AND m.gm_msgid = ?2"
-        ))?;
-        let mut rows = stmt.query(params![acct, p.gm_msgid as i64])?;
-        if let Some(r) = rows.next()? {
-            out.push(picked_from_row(tx, r)?);
-        }
+        out.extend(pick_by_msgid(tx, acct, p.gm_msgid)?);
     }
     Ok(out)
+}
+
+/// Drops the messages whose flag is already as `kind` wants it.
+fn keep_changing(picked: &mut Vec<Picked>, kind: OpKind) {
+    let (flag, on) = match kind {
+        OpKind::SetSeen(on) => (Flags::SEEN, on),
+        OpKind::SetStarred(on) => (Flags::FLAGGED, on),
+        _ => return,
+    };
+    picked.retain(|p| p.prior.flags.contains(flag) != on);
 }
 
 fn pick_unread_in_thread(tx: &Transaction, acct: AccountId, thrid: u64) -> Result<Vec<Picked>> {
@@ -558,6 +601,23 @@ fn add_label(tx: &Transaction, acct: AccountId, row: i64, name: &str) -> Result<
     Ok(())
 }
 
+fn remove_label(tx: &Transaction, acct: AccountId, row: i64, name: &str) -> Result<()> {
+    let labels: Vec<String> = labels_of(tx, row)?
+        .into_iter()
+        .filter(|l| l != name)
+        .collect();
+    set_labels(tx, acct, row, &labels)
+}
+
+fn set_flag(tx: &Transaction, row: i64, flag: Flags, on: bool) -> Result<()> {
+    tx.execute(
+        "UPDATE messages SET flags = CASE WHEN ?2 THEN flags | ?3 ELSE flags & ~?3 END
+         WHERE id = ?1",
+        params![row, on, flag.bits()],
+    )?;
+    Ok(())
+}
+
 /// Changes the picked rows the way `kind` will change them in Gmail.
 ///
 /// `exact` (set by Undo) holds the messages' state before the undone
@@ -576,11 +636,7 @@ fn apply_local(
         let had_inbox = |o: &Prior| o.labels.iter().any(|l| l == "\\Inbox");
         match kind {
             OpKind::Archive => {
-                let labels: Vec<String> = labels_of(tx, row)?
-                    .into_iter()
-                    .filter(|l| l != "\\Inbox")
-                    .collect();
-                set_labels(tx, acct, row, &labels)?;
+                remove_label(tx, acct, row, "\\Inbox")?;
             }
             OpKind::Unarchive => {
                 if original.is_none_or(had_inbox) {
@@ -600,11 +656,7 @@ fn apply_local(
                 )?;
                 // Gmail drops \Inbox on the move; the Inbox view lists by
                 // label, so drop it here too. Undo restores it from the prior.
-                let labels: Vec<String> = labels_of(tx, row)?
-                    .into_iter()
-                    .filter(|l| l != "\\Inbox")
-                    .collect();
-                set_labels(tx, acct, row, &labels)?;
+                remove_label(tx, acct, row, "\\Inbox")?;
             }
             OpKind::Restore | OpKind::NotSpam => {
                 let folder = match original {
@@ -620,13 +672,15 @@ fn apply_local(
                 }
             }
             OpKind::DeleteForever => delete_message_row(tx, row)?,
-            OpKind::SetSeen(seen) => {
-                let bit = Flags::SEEN.bits();
-                tx.execute(
-                    "UPDATE messages SET flags = CASE WHEN ?2 THEN flags | ?3 ELSE flags & ~?3 END
-                     WHERE id = ?1",
-                    params![row, seen, bit],
-                )?;
+            OpKind::SetSeen(seen) => set_flag(tx, row, Flags::SEEN, seen)?,
+            OpKind::SetStarred(starred) => {
+                set_flag(tx, row, Flags::FLAGGED, starred)?;
+                // Gmail shows the flag as a label too, and sync stores both.
+                if starred {
+                    add_label(tx, acct, row, "\\Starred")?;
+                } else {
+                    remove_label(tx, acct, row, "\\Starred")?;
+                }
             }
         }
     }
@@ -657,8 +711,8 @@ fn refresh_all(tx: &Transaction, acct: AccountId, thrids: &BTreeSet<i64>) -> Res
 
 impl Store {
     /// Applies a user action to the thread's messages in `scope`'s folder
-    /// and queues the op, all in one transaction. For read and unread only
-    /// messages whose `\Seen` flag would change are picked. No messages
+    /// and queues the op, all in one transaction. For read, unread and the
+    /// star only messages whose flag would change are picked. No messages
     /// picked: nothing changes and no op is queued.
     pub fn apply_action(
         &mut self,
@@ -684,10 +738,11 @@ impl Store {
         let Some(folder) = folder else {
             return Ok(Applied::default());
         };
-        let mut picked = pick_in_folder(&tx, acct, thrid, folder)?;
-        if let OpKind::SetSeen(seen) = kind {
-            picked.retain(|p| p.prior.flags.contains(Flags::SEEN) != seen);
-        }
+        let mut picked = match action {
+            Action::Star => pick_newest(&tx, acct, thrid, folder)?.into_iter().collect(),
+            _ => pick_in_folder(&tx, acct, thrid, folder)?,
+        };
+        keep_changing(&mut picked, kind);
         let applied = queue_local(&tx, acct, kind, thrid, &picked, None)?;
         tx.commit()?;
         self.remember(applied.1);
@@ -700,6 +755,22 @@ impl Store {
         let tx = write_tx(&mut self.conn)?;
         let picked = pick_unread_in_thread(&tx, acct, thrid)?;
         let applied = queue_local(&tx, acct, OpKind::SetSeen(true), thrid, &picked, None)?;
+        tx.commit()?;
+        self.remember(applied.1);
+        Ok(applied.0)
+    }
+
+    /// Puts a star on one message or takes it off.
+    pub fn apply_star(&mut self, acct: AccountId, gm_msgid: u64, on: bool) -> Result<Applied> {
+        let kind = OpKind::SetStarred(on);
+        let tx = write_tx(&mut self.conn)?;
+        let mut picked: Vec<Picked> = pick_by_msgid(&tx, acct, gm_msgid)?.into_iter().collect();
+        keep_changing(&mut picked, kind);
+        let thrid = match picked.first() {
+            Some(p) => thread_of(&tx, p.row)? as u64,
+            None => return Ok(Applied::default()),
+        };
+        let applied = queue_local(&tx, acct, kind, thrid, &picked, None)?;
         tx.commit()?;
         self.remember(applied.1);
         Ok(applied.0)

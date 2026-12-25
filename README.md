@@ -60,6 +60,7 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
 
 ### Not tested
 
+- Stars, with a real account.
 - Sending after a sign-in with an app password.
 - Dropping a file on the composer, and "Sign in again" with a real account.
 - Editing a synced draft on a phone.
@@ -72,7 +73,7 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
 
 - A signed and notarised download.
 - More than one account.
-- Stars, labels and filters.
+- Labels and filters.
 - Linux and Windows.
 - A one-week trial without Gmail in the browser, the exit criterion of F4 in the
   [roadmap](docs/roadmap.md).

@@ -62,7 +62,7 @@ beforeEach(async () => {
   vi.spyOn(api, 'userCommands').mockResolvedValue([[{ id: 'count', title: 'Count words', key: 'cmd+shift+u' }], []]);
   vi.spyOn(api, 'userTheme').mockResolvedValue({ light: [], dark: [], sizes: [] });
   const from = { name: 'Ann', address: 'ann@x.no', raw: '' };
-  const m = { from, to: [], cc: [], date: 1, snippet: null, hasAttachments: false, unread: false };
+  const m = { from, to: [], cc: [], date: 1, snippet: null, hasAttachments: false, unread: false, starred: false };
   vi.spyOn(api, 'getThread').mockResolvedValue({
     thrid: '7',
     subject: 'S',
@@ -101,6 +101,17 @@ test('the_list_finds_a_command_and_runs_it_on_the_open_mail', async () => {
   await flush();
   expect(screen.queryByText('<b>42</b>')).toBeNull();
   expect(screen.getByRole('heading', { name: 'S' })).toBeTruthy();
+});
+
+test('the_list_stars_the_open_mail_not_the_draft_under_it', async () => {
+  await open({ kind: 'thread', thrid: '7' });
+  const star = vi.spyOn(api, 'star').mockResolvedValue();
+  await menu(null);
+  await fireEvent.click(screen.getByRole('option', { name: new RegExp(`^${strings.actionTips.star}\\b`) }));
+  await flush();
+  expect(star).toHaveBeenCalledExactlyOnceWith('1', true);
+  await menu(null);
+  expect(screen.getByRole('option', { name: new RegExp(`^${strings.actionTips.unstar}\\b`) })).toBeTruthy();
 });
 
 test('without_an_open_mail_nothing_runs_on_one', async () => {

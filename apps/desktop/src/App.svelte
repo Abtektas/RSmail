@@ -108,7 +108,7 @@
       })),
       { id: 'new', title: strings.newMail, run: () => openComposer(emptyDraft()) },
       { id: 'sync', title: strings.diag.syncNow, run: () => void api.syncNow().catch(() => show('diagnostics')) },
-      ...(['primary', 'promotions'] as const).map(folder),
+      ...(['primary', 'promotions', 'starred'] as const).map(folder),
       go('drafts', strings.drafts, () => show('drafts')),
       ...(['sent', 'all', 'spam', 'trash'] as const).map(folder),
       go('settings', strings.settings, () => show('settings')),

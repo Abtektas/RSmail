@@ -4,14 +4,14 @@ import { confirmDelete } from './ConfirmDialog.svelte';
 import { strings } from './strings';
 import { showToast } from './toast';
 
-export function rowActions(scope: Scope, unread: boolean): ActionName[] {
+export function rowActions(scope: Scope, unread: boolean, starred: boolean): ActionName[] {
   if (scope === 'trash') return ['restore', 'delete_forever'];
   if (scope === 'spam') return ['not_spam', 'delete_forever'];
-  return ['archive', 'trash', unread ? 'mark_read' : 'mark_unread'];
+  return [starred ? 'unstar' : 'star', 'archive', 'trash', unread ? 'mark_read' : 'mark_unread'];
 }
 
-export function menuActions(scope: Scope, unread: boolean): ActionName[] {
-  const rows = rowActions(scope, unread);
+export function menuActions(scope: Scope, unread: boolean, starred: boolean): ActionName[] {
+  const rows = rowActions(scope, unread, starred);
   return scope === 'mail' ? [...rows, 'spam'] : rows;
 }
 
@@ -22,7 +22,7 @@ export function toolbarActions(scope: Scope): ActionName[] {
 }
 
 export function undoable(a: ActionName): boolean {
-  return a === 'archive' || a === 'trash' || a === 'spam' || a === 'restore' || a === 'not_spam';
+  return a === 'archive' || a === 'trash' || a === 'spam' || a === 'restore' || a === 'not_spam' || a === 'unstar';
 }
 
 /**

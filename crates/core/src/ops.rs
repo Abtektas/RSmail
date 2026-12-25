@@ -299,6 +299,8 @@ fn kind_name(kind: OpKind) -> &'static str {
         OpKind::DeleteForever => "delete_forever",
         OpKind::SetSeen(true) => "seen",
         OpKind::SetSeen(false) => "unseen",
+        OpKind::SetStarred(true) => "star",
+        OpKind::SetStarred(false) => "unstar",
     }
 }
 
@@ -365,7 +367,7 @@ async fn run_op(
             uidvalidity: info.uidvalidity,
         };
         match op.kind {
-            OpKind::Archive | OpKind::Unarchive | OpKind::SetSeen(_) => {
+            OpKind::Archive | OpKind::Unarchive | OpKind::SetSeen(_) | OpKind::SetStarred(_) => {
                 run_store(imap, op, &group, &mut out).await?
             }
             OpKind::DeleteForever => run_delete(imap, &group).await?,
@@ -395,6 +397,7 @@ async fn store_step(imap: &mut impl ImapOps, kind: OpKind, uids: &[u32]) -> Resu
         OpKind::Archive => imap.store_labels(uids, false, &[INBOX]).await,
         OpKind::Unarchive => imap.store_labels(uids, true, &[INBOX]).await,
         OpKind::SetSeen(seen) => imap.store_flags(uids, seen, Flags::SEEN).await,
+        OpKind::SetStarred(on) => imap.store_flags(uids, on, Flags::FLAGGED).await,
         _ => Ok(Vec::new()),
     }
 }

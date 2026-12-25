@@ -9,6 +9,7 @@
   import Avatar from './Avatar.svelte';
   import { groupByDay } from './dayGroups';
   import { formatRowDate, senderName } from './format';
+  import Icon from './Icon.svelte';
   import RowMenu from './RowMenu.svelte';
   import { soon } from './soon';
   import { isInboxView, isNavKey, nextAfterRemoval, nextIndex, removesRow, reselect } from './listNav';
@@ -216,6 +217,8 @@
     if (t.thrid === openId && (action === 'delete_forever' || removesRow(view, action))) onclosed();
     if (action === 'mark_read' || action === 'mark_unread') {
       rows = rows.map((r) => (r.thrid === t.thrid ? { ...r, unread: action === 'mark_unread' } : r));
+    } else if (action === 'star' || (action === 'unstar' && !removesRow(view, action))) {
+      rows = rows.map((r) => (r.thrid === t.thrid ? { ...r, starred: action === 'star' } : r));
     } else if (removesRow(view, action)) {
       const keep = rows[selected]?.thrid;
       const next = nextAfterRemoval(rows, t.thrid, selected);
@@ -292,14 +295,15 @@
                 </span>
                 <span class="line">
                   <span class="s">{t.subject || strings.noSubject}</span>
+                  {#if t.starred}<span class="starred" role="img" aria-label={strings.starred}><Icon name="star" /></span>{/if}
                   {#if t.unread}<span class="dot" role="img" aria-label={strings.unread}></span>{/if}
                 </span>
                 {#if !compact}<span class="snip">{t.snippet ?? ''}</span>{/if}
               </span>
             </button>
             <div class="acts">
-              {#each rowActions(scope, t.unread) as a (a)}
-                <button class="ic" title={strings.actionTips[a]} aria-label={strings.actionTips[a]} onclick={() => act(t, a)}>
+              {#each rowActions(scope, t.unread, t.starred) as a (a)}
+                <button class="ic" class:starred={a === 'unstar'} title={strings.actionTips[a]} aria-label={strings.actionTips[a]} onclick={() => act(t, a)}>
                   <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">{#each ACTION_ICONS[a] as d}<path {d} />{/each}</svg>
                 </button>
               {/each}
@@ -316,7 +320,7 @@
   <RowMenu
     x={m.x}
     y={m.y}
-    actions={menuActions(scope, m.thread.unread)}
+    actions={menuActions(scope, m.thread.unread, m.thread.starred)}
     onpick={(a) => act(m.thread, a)}
     onclose={() => (menu = null)}
   />
@@ -470,6 +474,14 @@
     color: var(--ink);
     font-weight: 650;
   }
+  .line .starred {
+    flex: none;
+    display: flex;
+  }
+  .line .starred :global(.icon) {
+    width: 14px;
+    height: 14px;
+  }
   .dot {
     flex: none;
     width: 8px;
@@ -518,5 +530,8 @@
   .ic:hover {
     background: var(--field);
     color: var(--ink);
+  }
+  .ic.starred {
+    color: var(--star);
   }
 </style>

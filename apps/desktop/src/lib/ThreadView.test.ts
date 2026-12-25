@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { vi } from 'vitest';
 
-const { getThread, loadBody, markRead, act, openLink, draftOfMessage, newReply, summaries, ...translation } = vi.hoisted(() => ({
+const { getThread, loadBody, markRead, act, star, openLink, draftOfMessage, newReply, summaries, ...translation } = vi.hoisted(() => ({
   summaries: {
     summary: vi.fn(async (_id: string, _text: string | null): Promise<unknown> => ({ kind: 'none' })),
     summarize: vi.fn(),
@@ -20,10 +20,11 @@ const { getThread, loadBody, markRead, act, openLink, draftOfMessage, newReply, 
   loadBody: vi.fn(),
   markRead: vi.fn(),
   act: vi.fn(),
+  star: vi.fn(),
 }));
 vi.mock('./api', async (orig) => ({
   ...(await orig<typeof import('./api')>()),
-  api: { getThread, loadBody, markRead, act, allowSender: vi.fn(), openLink, draftOfMessage, newReply, ...summaries, ...translation },
+  api: { getThread, loadBody, markRead, act, star, allowSender: vi.fn(), openLink, draftOfMessage, newReply, ...summaries, ...translation },
 }));
 
 import { get } from 'svelte/store';
@@ -122,6 +123,42 @@ test('archive_closes_view', async () => {
   await flush();
   expect(act).toHaveBeenCalledWith('3', 'mail', 'archive');
   expect(onclose).toHaveBeenCalledTimes(1);
+});
+
+test('a_star_goes_on_and_off_one_mail', async () => {
+  star.mockReset().mockResolvedValue(undefined);
+  loadBody.mockReset().mockResolvedValue({ remoteCount: 0, spam: false, attachments: [] });
+  const t = thread('1', false);
+  const older = { ...t.messages[0], msgid: 'old', starred: true };
+  getThread.mockResolvedValue({ ...t, messages: [older, { ...t.messages[0], starred: false }] });
+  render(ThreadView, { thrid: '1', onclose: () => {} });
+  await flush();
+  // The folded mail only shows its star.
+  expect(screen.getAllByRole('img', { name: strings.starred })).toHaveLength(1);
+  await fireEvent.click(screen.getByRole('button', { name: strings.actionTips.star }));
+  await flush();
+  expect(star.mock.calls).toEqual([['1m', true]]);
+  // Not kept: it stays as it was.
+  star.mockRejectedValue('x');
+  await fireEvent.click(screen.getByRole('button', { name: strings.actionTips.unstar }));
+  await flush();
+  expect(star).toHaveBeenLastCalledWith('1m', false);
+  expect(screen.getByRole('button', { name: strings.actionTips.unstar })).toBeTruthy();
+});
+
+test('no_star_in_trash_or_on_a_draft', async () => {
+  loadBody.mockReset().mockResolvedValue({ remoteCount: 0, spam: false, attachments: [] });
+  const none = () => expect(screen.queryByRole('button', { name: strings.actionTips.star })).toBeNull();
+  getThread.mockResolvedValue(thread('1', false));
+  const { unmount } = render(ThreadView, { thrid: '1', scope: 'trash', onclose: () => {} });
+  await flush();
+  none();
+  unmount();
+  const t = thread('2', false);
+  getThread.mockResolvedValue({ ...t, messages: [{ ...t.messages[0], draft: true }] });
+  render(ThreadView, { thrid: '2', onclose: () => {} });
+  await flush();
+  none();
 });
 
 test('full_width_follows_the_setting_at_once', async () => {

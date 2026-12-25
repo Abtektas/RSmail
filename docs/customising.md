@@ -121,6 +121,7 @@ accepted. Leave out what you do not want to change.
 | `acc`, `onacc`, `accbg`, `accink` | Accent, text on it, its pale background and the text on that |
 | `hit`, `hitink` | Search hits and the text in them |
 | `warn`, `warnbg` | Warnings and their background |
+| `star` | The star of a mail |
 
 | Size in pixels | From | To |
 |---|---|---|
