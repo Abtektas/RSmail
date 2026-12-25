@@ -17,6 +17,7 @@ test('dates_times_and_amounts_are_facts', () => {
   const text = 'He wants 1,250.50 € by 25 March 2026 at 07:45, or 10% less for 2 people.';
   expect(of(text, 'fact')).toEqual(['1,250.50 €', '25 March 2026', '07:45', '10%', '2']);
   expect(of('Toplantı 3 Ocak 2027 saat 14.30’da, ücret 400 TL.', 'fact')).toEqual(['3 Ocak 2027', '14.30', '400 TL']);
+  expect(of('It comes every 7th day, 10km from here.', 'fact')).toEqual(['7th', '10km']);
 });
 
 test('no_text_is_lost_or_changed', () => {

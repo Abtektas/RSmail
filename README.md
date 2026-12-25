@@ -39,7 +39,7 @@ so reading, searching and moving between messages never waits on the network.
 
 ## Status
 
-As of 2026-12-24. This list is kept by hand; correct it when something changes.
+As of 2026-12-25. This list is kept by hand; correct it when something changes.
 
 ### Tested
 
@@ -53,7 +53,8 @@ As of 2026-12-24. This list is kept by hand; correct it when something changes.
 | Uploading, replacing and removing a draft | Once on a real account. The later fixes have automated tests only |
 | Sign-in with an app password | Real account, also after a restart |
 | Notifications | Real account, before the app was renamed. Not since |
-| Translation | Turkish to English in the built app |
+| Translation | Turkish and Norwegian to English in the built app |
+| MCP server while the app is syncing | About 850 calls on a real mailbox during a full sync of 37 seconds, on 2026-12-25: no errors |
 | Summaries | 45 real mails: 40 had the right sender and main point, 5 had a wrong fact |
 
 ### Not tested
@@ -61,10 +62,9 @@ As of 2026-12-24. This list is kept by hand; correct it when something changes.
 - Sending after a sign-in with an app password.
 - Dropping a file on the composer, and "Sign in again" with a real account.
 - Editing a synced draft on a phone.
-- Translation from Norwegian, and an Apple Shortcut as a command.
+- An Apple Shortcut as a command.
 - Notifications and "Open at login" since the app was renamed, and waking after
   a long sleep.
-- The MCP server while the app is syncing.
 - Another person's Mac or account, an Intel Mac, and macOS versions other than
   the developer's.
 
@@ -94,10 +94,12 @@ As of 2026-12-24. This list is kept by hand; correct it when something changes.
   come back when a saved draft is opened again.
 - A summary leaves out text over a background picture, so it can be incomplete.
 - "Delete forever" also deletes the mail's file on this Mac, at the next sync.
-  Files that you attached to a draft stay on the disk, and `mail.db.bak` can
+  A file that you attached to a draft goes about a day after the draft was sent
+  or deleted; copies left by versions before 2026-12-25 stay. `mail.db.bak` can
   still hold the subject and first words of a mail that was deleted later.
-- The MCP server warns when the text part of a mail has words that the HTML
-  does not have. It does not notice text that the HTML hides.
+- The MCP server warns when the body it gives has words that the HTML does not
+  have or hides. It knows the usual ways to hide text, not all of them: tiny
+  letters and letters in the colour of the background are not noticed.
 - A newer version upgrades the database, and older versions cannot open it then.
   Roligmail keeps a copy from before the upgrade as `mail.db.bak`.
 

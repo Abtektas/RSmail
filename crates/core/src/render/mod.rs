@@ -6,14 +6,16 @@
 //! (or, once allowed, pointed at the `mail://` proxy); the document CSP only
 //! lets `mail:` and `data:` images and the one pinned [`FRAME_SCRIPT`] run.
 
+mod shown;
 mod translate;
 
 pub use translate::{Texts, Translate};
 
 use crate::Result;
-use crate::mime::{ParsedMessage, PartInfo};
+use crate::mime::{self, ParsedMessage, PartInfo};
 use crate::translate::Outcome;
 use base64::Engine;
+use mail_parser::decoders::html::html_to_text;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -101,6 +103,32 @@ pub(crate) fn reading_text(parsed: &ParsedMessage) -> String {
         remote: RemotePolicy::Block,
     };
     translate::reading_text(&body(parsed, 0, &opts).html)
+}
+
+/// The words of a mail's text that its HTML has only in elements it hides,
+/// each once, in order: the user does not see them, a reader of the text
+/// does. Finds the usual ways to hide, not all of them.
+pub fn words_hidden_in_html(parsed: &ParsedMessage) -> Vec<String> {
+    let (Some(text), Some(_)) = (&parsed.text, &parsed.html) else {
+        return Vec::new();
+    };
+    let opts = RenderOpts {
+        plain: false,
+        remote: RemotePolicy::Block,
+    };
+    let body = body(parsed, 0, &opts);
+    let shown = shown::shown_html(&body.html, &body.styles);
+    if shown.len() == body.html.len() {
+        return Vec::new();
+    }
+    let words = |html: &str| mime::words(&html_to_text(html)).collect::<HashSet<_>>();
+    let mut shown = words(&shown);
+    let all = words(&body.html);
+    text.split_whitespace()
+        .filter(|token| !token.contains("://"))
+        .flat_map(mime::words)
+        .filter(|w| all.contains(w) && shown.insert(w.clone()))
+        .collect()
 }
 
 /// `text`, which a mail document sent, without addresses, quoted lines and

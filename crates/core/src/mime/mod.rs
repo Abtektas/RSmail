@@ -376,21 +376,23 @@ fn tag_end(attrs: &str) -> Option<usize> {
     }
 }
 
+/// The words of `s` in lower case, without punctuation.
+pub(crate) fn words(s: &str) -> impl Iterator<Item = String> + '_ {
+    s.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+}
+
 /// The words of the text part that the HTML of the same mail does not have,
 /// each once, in order. The window shows the HTML, so a reader of the text
 /// part can get something the user never saw. An address of a website counts
-/// by its host. Text that the HTML has but hides is not found here.
+/// by its host. For text that the HTML has but hides, see
+/// [`crate::render::words_hidden_in_html`].
 pub fn words_not_in_html(m: &ParsedMessage) -> Vec<String> {
     let (Some(text), Some(html)) = (&m.text, &m.html) else {
         return Vec::new();
     };
-    let words = |s: &str| -> Vec<String> {
-        s.split(|c: char| !c.is_alphanumeric())
-            .filter(|w| !w.is_empty())
-            .map(str::to_lowercase)
-            .collect()
-    };
-    let mut known: HashSet<String> = words(&html_to_text(html)).into_iter().collect();
+    let mut known: HashSet<String> = words(&html_to_text(html)).collect();
     let source = html.to_lowercase();
     let mut out = Vec::new();
     for token in text.split_whitespace() {
@@ -403,7 +405,7 @@ pub fn words_not_in_html(m: &ParsedMessage) -> Vec<String> {
                 }
                 vec![host]
             }
-            None => words(token),
+            None => words(token).collect(),
         };
         out.extend(found.into_iter().filter(|w| known.insert(w.clone())));
     }
@@ -427,6 +429,9 @@ pub fn parts_bytes(raw: &[u8], idxs: &[u32]) -> Option<Vec<Vec<u8>>> {
     .ok()
     .flatten()
 }
+
+/// How many first bytes [`image_type`] looks at, at most.
+pub const IMAGE_TYPE_BYTES: usize = 12;
 
 /// `png`, `jpeg`, `gif` or `webp`, by the first bytes.
 pub fn image_type(bytes: &[u8]) -> Option<&'static str> {

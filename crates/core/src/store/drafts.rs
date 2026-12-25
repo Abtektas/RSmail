@@ -108,8 +108,34 @@ pub(super) fn insert(tx: &Connection, acct: AccountId, d: &Draft) -> Result<Draf
     Ok(id)
 }
 
+/// Marks the files that draft `id` attaches and `kept` (the new list, as JSON)
+/// does not name. [`Store::remove_unused_blobs`] deletes them later, unless
+/// something else needs them.
+pub(super) fn release_files(tx: &Connection, id: DraftId, kept: &str) -> Result<()> {
+    tx.execute(
+        "INSERT INTO blobs (hash, size, refcount)
+         SELECT DISTINCT value ->> '$.blob', 0, ?3 FROM drafts, json_each(attachments_json)
+         WHERE drafts.id = ?1 AND instr(?2, value ->> '$.blob') = 0
+         ON CONFLICT (hash) DO NOTHING",
+        params![id.0, kept, super::DRAFT_FILE],
+    )?;
+    Ok(())
+}
+
+/// Deletes a draft's row and releases its files.
+pub(super) fn delete_row(tx: &Connection, acct: AccountId, id: DraftId) -> Result<()> {
+    release_files(tx, id, "")?;
+    tx.execute(
+        "DELETE FROM drafts WHERE id = ?1 AND account_id = ?2",
+        params![id.0, acct],
+    )?;
+    Ok(())
+}
+
 pub(super) fn write_content(tx: &Connection, id: DraftId, d: &Draft) -> Result<()> {
     let json = |list: &Vec<String>| serde_json::to_string(list).map_err(bad);
+    let attachments = serde_json::to_string(&d.attachments).map_err(bad)?;
+    release_files(tx, id, &attachments)?;
     tx.execute(
         "UPDATE drafts SET kind = ?2, to_json = ?3, cc_json = ?4, bcc_json = ?5,
              subject = ?6, html = ?7, text = ?8, in_reply_to = ?9,
@@ -128,7 +154,7 @@ pub(super) fn write_content(tx: &Connection, id: DraftId, d: &Draft) -> Result<(
             d.in_reply_to,
             d.references,
             d.forward_of.map(|v| v as i64),
-            serde_json::to_string(&d.attachments).map_err(bad)?,
+            attachments,
             d.updated_at,
             d.from
         ],
@@ -221,10 +247,7 @@ impl Store {
             return Err(ComposeError::Changed.into());
         }
         super::draft_sync::trash_copies(&tx, acct, id)?;
-        tx.execute(
-            "DELETE FROM drafts WHERE id = ?1 AND account_id = ?2",
-            params![id.0, acct],
-        )?;
+        delete_row(&tx, acct, id)?;
         tx.commit()?;
         Ok(())
     }

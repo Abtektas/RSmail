@@ -111,6 +111,45 @@ async fn rejects_non_image_and_caps_size() {
 }
 
 #[tokio::test]
+async fn an_image_with_a_wrong_type_is_known_by_its_bytes() {
+    let png = b"\x89PNG\r\n\x1a\n0000".to_vec();
+    let srv = MockServer::start().await;
+    let serve = |at: &'static str, mime: Option<&'static str>, body: Vec<u8>| {
+        let mut r = ResponseTemplate::new(200);
+        if let Some(mime) = mime {
+            r = r.insert_header("content-type", mime);
+        }
+        Mock::given(path(at))
+            .respond_with(r.set_body_bytes(body))
+            .mount(&srv)
+    };
+    let octets = Some("application/octet-stream");
+    serve("/png", octets, png.clone()).await;
+    serve("/gif", None, b"GIF89a".to_vec()).await;
+    serve("/page", octets, b"<!DOCTYPE html><p>hello".to_vec()).await;
+    serve(
+        "/svg",
+        octets,
+        b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec(),
+    )
+    .await;
+    serve("/short", octets, b"\x89P".to_vec()).await;
+    serve("/empty", octets, Vec::new()).await;
+
+    let f = RemoteFetcher::allowing_loopback();
+    let get = |at: &str| {
+        let url = format!("{}{at}", srv.uri());
+        let f = &f;
+        async move { f.fetch_image(&url).await }
+    };
+    assert_eq!(get("/png").await.unwrap(), ("image/png".into(), png));
+    assert_eq!(get("/gif").await.unwrap().0, "image/gif");
+    for at in ["/page", "/svg", "/short", "/empty"] {
+        assert!(matches!(get(at).await, Err(CoreError::Refused(_))), "{at}");
+    }
+}
+
+#[tokio::test]
 async fn refuses_loopback_by_default() {
     let srv = MockServer::start().await;
     Mock::given(path("/a.png"))

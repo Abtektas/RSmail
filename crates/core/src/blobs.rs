@@ -9,6 +9,7 @@ use crate::{CoreError, Result};
 use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 const ZSTD_LEVEL: i32 = 3;
 
@@ -42,7 +43,8 @@ impl BlobStore {
     pub fn put(&self, bytes: &[u8]) -> Result<BlobHash> {
         let hash = BlobHash(hex(&Sha256::digest(bytes)));
         let path = self.path(&hash)?;
-        if path.is_file() {
+        // Used again: `unused_for` counts from now.
+        if std::fs::File::open(&path).is_ok_and(|f| f.set_modified(SystemTime::now()).is_ok()) {
             return Ok(hash);
         }
         let compressed = zstd::bulk::compress(bytes, ZSTD_LEVEL)?;
@@ -68,6 +70,13 @@ impl BlobStore {
 
     pub fn exists(&self, h: &BlobHash) -> bool {
         self.path(h).is_ok_and(|p| p.is_file())
+    }
+
+    /// How long ago a blob was last [`put`](Self::put). Zero if that is not
+    /// known, and for a clock that went back.
+    pub fn unused_for(&self, h: &BlobHash) -> Duration {
+        let put = self.path(h).and_then(|p| Ok(p.metadata()?.modified()?));
+        put.ok().and_then(|t| t.elapsed().ok()).unwrap_or_default()
     }
 
     /// Deletes a blob. One that is already gone is not an error.

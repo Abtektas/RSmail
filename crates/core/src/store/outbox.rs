@@ -148,11 +148,7 @@ impl Store {
                 r.get(0)
             })?;
         super::draft_sync::trash_copies(&tx, acct, DraftId(draft))?;
-        tx.execute(
-            "DELETE FROM drafts WHERE account_id = ?1
-               AND id = (SELECT draft_id FROM outbox WHERE id = ?2)",
-            params![acct, id.0],
-        )?;
+        super::drafts::delete_row(&tx, acct, DraftId(draft))?;
         tx.execute(
             "UPDATE outbox SET state = 'sent', sent_at = ?2, last_error = NULL WHERE id = ?1",
             params![id.0, now],
