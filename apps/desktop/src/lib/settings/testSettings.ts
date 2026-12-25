@@ -12,4 +12,5 @@ export const defaults: Settings = {
   alwaysShowImages: false,
   undoSendSecs: 10,
   cardLibrary: null,
+  lookForUpdates: true,
 };

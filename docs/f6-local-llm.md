@@ -1,6 +1,6 @@
 # F6: local mail summaries (feature note)
 
-Status: requested on 2026-12-22. **On the Mac: written on 2026-12-23** with Apple's own model (option A), see [the first version](#first-version-on-the-mac). On Linux and Windows, a small model inside Roligmail (option B), optional and chosen at installation; which model is decided by measurement. Background and the first model evaluation: [design §13](2026-12-10-gmail-client-design.md).
+Status: requested on 2026-12-22. **On the Mac: written on 2026-12-23** with Apple's own model (option A), see [the first version](#first-version-on-the-mac). **On Linux: planned, not started**, together with translation: see [Linux: translation and summaries](#linux-translation-and-summaries). On Windows, for which there is no Roligmail yet, a small model inside Roligmail (option B), optional and chosen at installation; which model is decided by measurement. Background and the first model evaluation: [design §13](2026-12-10-gmail-client-design.md).
 
 ## Request
 
@@ -85,11 +85,47 @@ The figures for B and D are from the evaluation of 2026-12-17, which ran both mo
 
 D stays possible as an advanced setting, since the provider is only a URL. It is not needed for the request.
 
-## Linux and Windows
+## Linux: translation and summaries
 
-Roligmail runs on macOS only today. Before any summary there, these need a version for each system: the credential store (`auth/secrets.rs` uses the macOS Keychain), the data folder (`service.rs`), and notifications and wake (`platform/`).
+Status: planned on 2026-12-25, not started. The maintainer takes it up after Microsoft 365 mail and S/MIME encryption. Pull requests are welcome before that; open an issue first, so that nobody does the work twice.
 
-**Option B for both.** One engine inside Roligmail (llama.cpp, for example through the `llama-cpp-2` crate), one model and one set of prompts for two systems.
+Roligmail runs on Linux, but macOS makes the translations and summaries, so Linux has neither. Both should come from **a model that runs on the user's own computer**. A cloud service would send mail out, which the [rules](#rules-that-stay) exclude.
+
+**Proposed start: option D**, a server the user already runs on this computer, such as Ollama. It needs an HTTP client but no engine and no model download in Roligmail, so it is the smallest first step. The user has to install the server and a model and needs enough memory, so it is off until they set it up. Option B, [below](#option-b-a-model-inside-roligmail), needs no other program and can follow behind the same interface.
+
+### Where to start in the code
+
+| Place | Today | Needed |
+|---|---|---|
+| `crates/apple-bridge/src/stand_in.rs` | Answers "unsupported" to everything on Linux | Stays the answer when no model is set up |
+| `crates/core/src/summary.rs` | `model()` and `with_macos()` go straight to the bridge | A choice of provider. `MailService::summarize_message` already takes the summariser as a closure |
+| `crates/core/src/translate.rs` | `availability()` and `with_macos()` go straight to the bridge | The same. `MailService::translate_message` takes the translator as a closure |
+| `language_of()` in `translate.rs` | Asks macOS; on Linux there is never an answer | A detector that works offline. **Do this first:** without a language, a mail gets neither a translation nor a summary |
+| `apps/desktop/src-tauri/src/summary.rs`, `translation.rs` | Call `with_macos` | Call the chosen provider |
+| `apps/desktop/src/lib/settings/Settings.svelte` | Hides both settings pages on Linux | Show them, with the address of the server and the model |
+| `apps/desktop/src/lib/strings.ts` | Texts name macOS, Apple and "this Mac" | Texts for Linux |
+
+### What it has to do
+
+- Connect to this computer only (loopback) and follow no redirect. Check this in the core, not only in the window. A model that the server itself runs in the cloud must not be used: Ollama offers such models too.
+- Without a server or a model, everything else works as today, and no error is shown over a mail.
+- A translator gets a list of texts and must return as many, in the same order. Texts with links have numbered tags (`<x1>…</x1>`) in them; `render/translate.rs` handles an answer that loses them.
+- Closing the mail stops the work (`Cancel`), and the UI never waits for the model.
+- Kept summaries and translations carry a version (`VERSION` in both files). It must also tell providers and models apart, or a change of model keeps showing the old text.
+- A mail can hold instructions for the model. The model gets no tools, and its answer is shown as text, never as markup. A summary uses only the text that the frame script (`render/frame.js`) reports as visible. Its test runs in WebKit on macOS only, so check it in WebKitGTK.
+- Logs hold no mail text and no answer of the model ([CONTRIBUTING.md](../CONTRIBUTING.md#logs)).
+
+### Not known yet
+
+- How good a local model translates: only summaries were measured. Measure Turkish, Norwegian and English before choosing a default model.
+- The 45 messages of the evaluation come from real mail and are not in the repository. A contributor needs made-up mails; the maintainer can run the evaluation.
+- Speed and memory on a usual Linux computer without a GPU.
+
+## Option B: a model inside Roligmail
+
+For Windows, and for Linux as a later step. Windows first needs a version of Roligmail itself.
+
+**One engine for both systems** inside Roligmail (llama.cpp, for example through the `llama-cpp-2` crate), with one model and one set of prompts.
 
 Gemma 4 E2B is large for a feature that only summarises, so smaller models are measured first. All of these are downloads of a Q4 file; sizes, licences and languages are from Hugging Face on 2026-12-22:
 
@@ -118,7 +154,7 @@ Looked at and not proposed as the base:
 - **Foundry Local** (Microsoft; Windows, Linux and macOS, with a Rust SDK): would save us the engine and the download code. Gemma was not confirmed in its catalogue. Compare it with llama.cpp before writing engine code.
 - **Linux** has no model of its own that an app can rely on.
 
-`core::ai` therefore gets a provider interface when the second provider is written, not before. Order: the Mac version first, then the port of Roligmail itself, then this.
+`core::ai` therefore gets a provider interface when the second provider is written, not before. The Linux work above is that second provider.
 
 ## Sources
 

@@ -37,6 +37,8 @@ pub struct Settings {
     /// The PKCS#11 library that reads the smart card; `None` looks for the
     /// one of OpenSC. It is code, so only a system dialog sets it.
     pub card_library: Option<String>,
+    /// Ask GitHub once a day for a new version of Roligmail.
+    pub look_for_updates: bool,
 }
 
 /// The same for a number.
@@ -171,6 +173,7 @@ impl Default for Settings {
             always_show_images: false,
             undo_send_secs: UNDO_SEND_SECS,
             card_library: None,
+            look_for_updates: true,
         }
     }
 }

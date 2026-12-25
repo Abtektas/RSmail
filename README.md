@@ -37,6 +37,8 @@ so reading, searching and moving between messages never waits on the network.
   Turkish, made on the Mac with Apple Intelligence. It can be wrong, and can be
   turned off.
 - Settings with every option in one place.
+- One-click updates in released versions, signed by the maintainer. There is no
+  release yet, see [Updates](#updates).
 - A list of commands (⇧⌘P), your own programs and Apple Shortcuts as commands,
   and your own colours: [docs/customising.md](docs/customising.md).
 - `mailctl`, a command-line interface to the core.
@@ -86,6 +88,9 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
 - Editing a synced draft on a phone.
 - An Apple Shortcut as a command.
 - Notifications since the app was renamed, and waking after a long sleep.
+- Updates: checking, downloading and replacing have automated tests, and the Linux
+  app found a newer version on a local test server on 2026-12-25. No installed Mac
+  app has replaced itself yet, and `scripts/release.sh` has never run.
 - Another person's Mac or account, an Intel Mac, and macOS versions other than
   the developer's.
 
@@ -103,7 +108,9 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
   again after a restart.
 - Labels, and filters like those of Gmail that sort new mail.
 - Windows, and a Linux package to download. On Linux there are no translations and
-  summaries: macOS makes them.
+  summaries: macOS makes them. A local model is
+  [planned](docs/f6-local-llm.md#linux-translation-and-summaries) for them; help is
+  welcome.
 - A one-week trial without Gmail in the browser, the exit criterion of F4 in the
   [roadmap](docs/roadmap.md).
 - An independent security review. The results of one automated scan were checked
@@ -231,6 +238,24 @@ The sign-in is kept by the Secret Service: GNOME Keyring, KWallet or another
 program that offers it. Mail data lives in `~/.local/share/mailclient/`, logs in
 `~/.local/state/Roligmail/`. Closing the window leaves Roligmail running, as on
 macOS; start it again to see the window, or press Ctrl+Q to quit.
+
+## Updates
+
+A released version asks GitHub once a day for a newer one and offers it over the
+mail list; Settings → General can turn that off or look at once. On macOS one
+click downloads it, checks it, saves open drafts and restarts Roligmail. On Linux
+the click opens the download page. The request holds nothing about you or your
+mail.
+
+Each release has a list of its files, signed with a key that only the maintainer
+has. Roligmail accepts nothing else, and never an older version. The maintainer
+makes a release with [`scripts/release.sh`](scripts/release.sh).
+
+An app that you built yourself does not look for updates.
+
+Until there is a Developer ID certificate, releases are signed without one. macOS
+then blocks the first start of a download, and may ask again for Keychain and
+notification access after each update.
 
 ## Notifications
 

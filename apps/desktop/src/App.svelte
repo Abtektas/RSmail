@@ -34,6 +34,7 @@
   import SearchField from './lib/SearchField.svelte';
   import Settings from './lib/settings/Settings.svelte';
   import Toast from './lib/Toast.svelte';
+  import UpdateBanner from './lib/UpdateBanner.svelte';
   import ConfirmDialog from './lib/ConfirmDialog.svelte';
   import PinDialog from './lib/PinDialog.svelte';
   import ComposeHost from './lib/ComposeHost.svelte';
@@ -342,6 +343,7 @@
         <Banner>{strings.syncBusy}</Banner>
       {/if}
       <Banner failures />
+      <UpdateBanner />
       {#key account.number}
         <div class="panes" class:split>
           <section class="column" class:covered>
