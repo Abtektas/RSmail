@@ -1,16 +1,19 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api } from './api';
+  import { api, type AccountNo } from './api';
   import { addressParts, isAddress } from './compose';
   import Icon from './Icon.svelte';
   import { shownAddress } from './linkTarget';
 
   let {
+    account,
     label,
     value = $bindable([]),
     onchange,
     autofocus = false,
   }: {
+    /** Whose contacts to suggest. */
+    account: AccountNo;
     label: string;
     value?: string[];
     onchange?: (v: string[]) => void;
@@ -59,7 +62,7 @@
       suggestions = [];
       return;
     }
-    const got = await api.addressSuggestions(prefix).catch(() => []);
+    const got = await api.addressSuggestions(account, prefix).catch(() => []);
     if (n === asked) suggestions = got.filter((s) => !value.includes(s));
   }
 

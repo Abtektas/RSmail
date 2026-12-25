@@ -3,14 +3,18 @@
 //! One thread handles the events in order, so a notification is not posted
 //! after the check that would withdraw it.
 
+use crate::dto::MailId;
 use crate::events::Outgoing;
 use crate::platform::notifications::{self, Note};
 use crate::settings::SettingsFile;
 use crate::state::{AppState, Service};
 use crate::tray;
+use roligmail_core::accounts::{AccountNo, InAccount};
 use roligmail_core::compose::prefill::mailbox_key;
 use roligmail_core::events::SyncProblem;
 use roligmail_core::store::{Category, InboxMessage, Sender, View};
+use std::collections::BTreeMap;
+use std::fmt::Display;
 use std::sync::mpsc;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -25,17 +29,36 @@ const PRIMARY: View = View::Inbox(Category::Primary);
 /// What the window shows after a click outside it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
-    Thread(u64),
+    Thread(MailId),
     Primary,
     /// Asked for in the tray menu, not by a notification.
     Diagnostics,
 }
 
-/// The id of a mail notification is its `gm_thrid`; the others have a name.
+/// The id of a notification: its `gm_thrid` for mail, else a name, with the
+/// number of its account in front.
+fn note_id(account: AccountNo, name: impl Display) -> String {
+    InAccount::new(account, name).to_string()
+}
+
+/// Takes [`note_id`] apart. Without a number it is from a version that had
+/// one account only.
+fn parts_of(id: &str) -> (AccountNo, &str) {
+    let numbered = || {
+        let (number, name) = id.split_once('-')?;
+        Some((AccountNo::new(number.parse().ok()?)?, name))
+    };
+    numbered().unwrap_or((AccountNo::FIRST, id))
+}
+
 fn target_of(id: &str) -> Option<Target> {
-    match id {
+    let (account, name) = parts_of(id);
+    match name {
         SUMMARY => Some(Target::Primary),
-        _ => id.parse().ok().map(Target::Thread),
+        _ => {
+            let thrid = name.parse().ok()?;
+            Some(Target::Thread(InAccount::new(account, thrid)))
+        }
     }
 }
 
@@ -46,9 +69,15 @@ fn sender_text(from: &Sender) -> String {
         .unwrap_or_else(|| from.raw.clone())
 }
 
-/// The notifications for `new` mail, oldest first. `open` is the thread the
-/// user is looking at; `show` allows sender and subject.
-fn mail_notes(new: &[InboxMessage], me: &str, open: Option<u64>, show: bool) -> Vec<Note> {
+/// The notifications for `new` mail of an account, oldest first; `me` is its
+/// address. `open` is the thread the user is looking at; `show` allows sender
+/// and subject.
+fn mail_notes(
+    new: &[InboxMessage],
+    (account, me): (AccountNo, &str),
+    open: Option<MailId>,
+    show: bool,
+) -> Vec<Note> {
     let own = |m: &InboxMessage| {
         let from = m.from.address.as_deref();
         from.is_some_and(|a| mailbox_key(a) == mailbox_key(me))
@@ -56,12 +85,12 @@ fn mail_notes(new: &[InboxMessage], me: &str, open: Option<u64>, show: bool) -> 
     let wanted: Vec<_> = new
         .iter()
         .filter(|m| m.unread && m.category == Category::Primary)
-        .filter(|m| !own(m) && open != Some(m.thrid))
+        .filter(|m| !own(m) && open != Some(InAccount::new(account, m.thrid)))
         .collect();
     // One for each thread, about its newest message.
     let mut notes: Vec<Note> = Vec::new();
     for m in &wanted {
-        let id = m.thrid.to_string();
+        let id = note_id(account, m.thrid);
         notes.retain(|n| n.id != id);
         let (title, body) = match show {
             true if m.subject.trim().is_empty() => (sender_text(&m.from), "(no subject)".into()),
@@ -72,7 +101,7 @@ fn mail_notes(new: &[InboxMessage], me: &str, open: Option<u64>, show: bool) -> 
     }
     if notes.len() > MOST_AT_ONCE {
         return vec![Note {
-            id: SUMMARY.into(),
+            id: note_id(account, SUMMARY),
             title: APP.into(),
             body: format!("{} new messages", wanted.len()),
         }];
@@ -80,17 +109,17 @@ fn mail_notes(new: &[InboxMessage], me: &str, open: Option<u64>, show: bool) -> 
     notes
 }
 
-fn send_failed_note(draft_id: i64) -> Note {
+fn send_failed_note(account: AccountNo, draft_id: i64) -> Note {
     Note {
-        id: format!("send-failed-{draft_id}"),
+        id: note_id(account, format!("send-failed-{draft_id}")),
         title: "Message not sent".into(),
         body: "Gmail refused it. The message is back in Drafts.".into(),
     }
 }
 
-fn signed_out_note() -> Note {
+fn signed_out_note(account: AccountNo) -> Note {
     Note {
-        id: SIGNED_OUT.into(),
+        id: note_id(account, SIGNED_OUT),
         title: "Sign-in expired".into(),
         body: "Sign in again to get new mail.".into(),
     }
@@ -106,7 +135,7 @@ enum Event {
 
 /// Hands events to the notification thread. Managed only when the app runs
 /// from a bundle.
-struct Notifier(mpsc::Sender<Event>);
+struct Notifier(mpsc::Sender<(AccountNo, Event)>);
 
 /// Call once, before the app runs: a click may be what launched it.
 pub fn setup(app: &AppHandle) {
@@ -127,14 +156,14 @@ pub fn setup(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         // Unknown at first: a notification of the last run may still show.
-        let mut signed_out = None;
-        for event in rx {
+        let mut signed_out = BTreeMap::new();
+        for (account, event) in rx {
             if let Event::SignedOut(now) = event
-                && signed_out.replace(now) == Some(now)
+                && signed_out.insert(account, now) == Some(now)
             {
                 continue;
             }
-            handle(&app, event);
+            handle(&app, account, event);
         }
     });
 }
@@ -146,8 +175,8 @@ pub fn ask(app: &AppHandle) {
     }
 }
 
-/// Takes an event on its way to the window.
-pub fn follow(app: &AppHandle, event: &Outgoing) {
+/// Takes an event of `account` on its way to the window.
+pub fn follow(app: &AppHandle, account: AccountNo, event: &Outgoing) {
     let Some(notifier) = app.try_state::<Notifier>() else {
         return;
     };
@@ -158,12 +187,12 @@ pub fn follow(app: &AppHandle, event: &Outgoing) {
         Outgoing::SyncStatus(h) => Event::SignedOut(h.problem == Some(SyncProblem::SignedOut)),
         _ => return,
     };
-    let _ = notifier.0.send(event);
+    let _ = notifier.0.send((account, event));
 }
 
-fn handle(app: &AppHandle, event: Event) {
+fn handle(app: &AppHandle, account: AccountNo, event: Event) {
     let settings = app.state::<SettingsFile>().get();
-    let service = app.state::<AppState>().service();
+    let service = app.state::<AppState>().service(account);
     let notes = match event {
         Event::ThreadsChanged(ids) => {
             if let Some(svc) = service {
@@ -171,10 +200,16 @@ fn handle(app: &AppHandle, event: Event) {
             }
             return;
         }
-        Event::SignedOut(false) => return notifications::withdraw(&[SIGNED_OUT.into()]),
+        Event::SignedOut(false) => {
+            let gone: Vec<String> = notifications::delivered()
+                .into_iter()
+                .filter(|id| parts_of(id) == (account, SIGNED_OUT))
+                .collect();
+            return notifications::withdraw(&gone);
+        }
         _ if !settings.notifications => return,
-        Event::SignedOut(true) => vec![signed_out_note()],
-        Event::SendFailed(draft_id) => vec![send_failed_note(draft_id)],
+        Event::SignedOut(true) => vec![signed_out_note(account)],
+        Event::SendFailed(draft_id) => vec![send_failed_note(account, draft_id)],
         Event::NewMail(ids) => {
             let Some(svc) = service else { return };
             let new = match svc.inbox_messages(&ids) {
@@ -184,7 +219,7 @@ fn handle(app: &AppHandle, event: Event) {
                 }
             };
             let show = settings.show_sender_and_subject;
-            mail_notes(&new, svc.email(), thread_in_sight(app), show)
+            mail_notes(&new, (account, svc.email()), thread_in_sight(app), show)
         }
     };
     notes
@@ -193,37 +228,41 @@ fn handle(app: &AppHandle, event: Event) {
 }
 
 /// The open thread, if the window has the focus.
-fn thread_in_sight(app: &AppHandle) -> Option<u64> {
+fn thread_in_sight(app: &AppHandle) -> Option<MailId> {
     let window = app.get_webview_window("main")?;
     let focused = window.is_focused().unwrap_or(false);
     app.state::<AppState>().open_thread().filter(|_| focused)
 }
 
+/// Those of `delivered` that are about mail of `account`: each with its
+/// thread, or `None` for the summary.
+fn mail_notes_of(account: AccountNo, delivered: Vec<String>) -> Vec<(String, Option<u64>)> {
+    let about = |id: String| {
+        let (of, name) = parts_of(&id);
+        let thread = name.parse().ok();
+        (of == account && (name == SUMMARY || thread.is_some())).then_some((id, thread))
+    };
+    delivered.into_iter().filter_map(about).collect()
+}
+
 /// Withdraws the notifications of the `changed` threads (empty: of all) that
-/// have no unread mail in Primary any more.
+/// have no unread mail in Primary any more. Those of other accounts stay.
 fn withdraw_read(svc: &Service, changed: &[u64]) {
-    let delivered = notifications::delivered();
-    let threads: Vec<u64> = delivered
-        .iter()
-        .filter_map(|id| match target_of(id) {
-            Some(Target::Thread(t)) => Some(t),
-            _ => None,
-        })
-        .filter(|t| changed.is_empty() || changed.contains(t))
-        .collect();
+    let mut notes = mail_notes_of(svc.number(), notifications::delivered());
+    notes.retain(|(_, thread)| thread.is_none_or(|t| changed.is_empty() || changed.contains(&t)));
+    let threads: Vec<u64> = notes.iter().filter_map(|(_, thread)| *thread).collect();
     // On an error the notifications stay: better one too many.
     let Ok(unread) = svc.unread_of(PRIMARY, &threads) else {
         return;
     };
-    let mut gone: Vec<String> = threads
-        .iter()
-        .filter(|t| !unread.contains(t))
-        .map(u64::to_string)
+    let gone: Vec<String> = notes
+        .into_iter()
+        .filter(|(_, thread)| match thread {
+            Some(t) => !unread.contains(t),
+            None => svc.unread_threads(PRIMARY).is_ok_and(|n| n == 0),
+        })
+        .map(|(id, _)| id)
         .collect();
-    if delivered.iter().any(|id| id == SUMMARY) && svc.unread_threads(PRIMARY).is_ok_and(|n| n == 0)
-    {
-        gone.push(SUMMARY.into());
-    }
     if !gone.is_empty() {
         notifications::withdraw(&gone);
     }
@@ -233,7 +272,11 @@ fn withdraw_read(svc: &Service, changed: &[u64]) {
 mod tests {
     use super::*;
 
-    const ME: &str = "me@example.com";
+    const ME: (AccountNo, &str) = (AccountNo::FIRST, "me@example.com");
+
+    fn second() -> AccountNo {
+        AccountNo::new(2).unwrap()
+    }
 
     fn mail(thrid: u64) -> InboxMessage {
         InboxMessage {
@@ -261,7 +304,7 @@ mod tests {
     fn shows_sender_and_subject() {
         assert_eq!(
             mail_notes(&[mail(7)], ME, None, true),
-            [note("7", "Alice", "Subject 7")]
+            [note("1-7", "Alice", "Subject 7")]
         );
     }
 
@@ -271,7 +314,7 @@ mod tests {
         m.subject = String::new();
         assert_eq!(
             mail_notes(&[m], ME, None, false),
-            [note("7", "Roligmail", "New mail")]
+            [note("1-7", "Roligmail", "New mail")]
         );
     }
 
@@ -282,7 +325,7 @@ mod tests {
         m.subject = " ".into();
         assert_eq!(
             mail_notes(std::slice::from_ref(&m), ME, None, true),
-            [note("7", "alice@example.com", "(no subject)")]
+            [note("1-7", "alice@example.com", "(no subject)")]
         );
         m.from.address = None;
         let notes = mail_notes(&[m], ME, None, true);
@@ -300,8 +343,11 @@ mod tests {
 
     #[test]
     fn skips_only_the_thread_in_sight() {
-        let notes = mail_notes(&[mail(1), mail(2)], ME, Some(1), true);
-        assert_eq!(notes, [note("2", "Alice", "Subject 2")]);
+        let notes = mail_notes(&[mail(1), mail(2)], ME, Some(InAccount::new(ME.0, 1)), true);
+        assert_eq!(notes, [note("1-2", "Alice", "Subject 2")]);
+        // The same id in another account is another thread.
+        let other = Some(InAccount::new(second(), 1));
+        assert_eq!(mail_notes(&[mail(1)], ME, other, true).len(), 1);
     }
 
     #[test]
@@ -310,7 +356,7 @@ mod tests {
         newer.subject = "Newer".into();
         assert_eq!(
             mail_notes(&[mail(1), newer], ME, None, true),
-            [note("1", "Alice", "Newer")]
+            [note("1-1", "Alice", "Newer")]
         );
     }
 
@@ -322,17 +368,43 @@ mod tests {
         let more: Vec<_> = [1, 2, 3, 4, 4].map(mail).into();
         assert_eq!(
             mail_notes(&more, ME, None, true),
-            [note("new-mail", "Roligmail", "5 new messages")]
+            [note("1-new-mail", "Roligmail", "5 new messages")]
         );
     }
 
     #[test]
     fn ids_lead_back_to_their_target() {
-        let notes = mail_notes(&[mail(u64::MAX)], ME, None, true);
-        assert_eq!(target_of(&notes[0].id), Some(Target::Thread(u64::MAX)));
-        assert_eq!(target_of(SUMMARY), Some(Target::Primary));
-        assert_eq!(target_of(&signed_out_note().id), None);
-        assert_eq!(target_of(&send_failed_note(4).id), None);
+        for account in [AccountNo::FIRST, second()] {
+            let notes = mail_notes(&[mail(u64::MAX)], (account, "me@x.no"), None, true);
+            let thread = Target::Thread(InAccount::new(account, u64::MAX));
+            assert_eq!(target_of(&notes[0].id), Some(thread));
+            assert_eq!(target_of(&note_id(account, SUMMARY)), Some(Target::Primary));
+            assert_eq!(target_of(&signed_out_note(account).id), None);
+            assert_eq!(target_of(&send_failed_note(account, 4).id), None);
+        }
+    }
+
+    #[test]
+    fn ids_of_an_older_version_are_of_the_first_account() {
+        let thread = Target::Thread(InAccount::new(AccountNo::FIRST, 7));
+        assert_eq!(target_of("7"), Some(thread));
+        for name in [SUMMARY, SIGNED_OUT, "send-failed-4"] {
+            assert_eq!(parts_of(name), (AccountNo::FIRST, name));
+        }
+    }
+
+    #[test]
+    fn reading_mail_reaches_only_the_notifications_of_its_account() {
+        let delivered = || {
+            ["7", "1-8", "2-7", "new-mail", "2-new-mail", "2-signed-out"]
+                .map(String::from)
+                .to_vec()
+        };
+        let of = |account| mail_notes_of(account, delivered());
+        let first = [("7", Some(7)), ("1-8", Some(8)), ("new-mail", None)];
+        assert_eq!(of(ME.0), first.map(|(id, t)| (id.to_owned(), t)));
+        let other = [("2-7", Some(7)), ("2-new-mail", None)];
+        assert_eq!(of(second()), other.map(|(id, t)| (id.to_owned(), t)));
     }
 
     /// `cargo test` does not run from a bundle.

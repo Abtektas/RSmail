@@ -1,16 +1,17 @@
-//! The one `MailService` of the app and its sync task.
+//! The accounts of the app: for each its `MailService` and its sync task.
 
-use crate::dto;
+use crate::dto::{self, MailId};
 use crate::events::{Outgoing, forward};
 use crate::notify::{self, Target};
 use crate::settings::SettingsFile;
 use roligmail_core::CoreError;
+use roligmail_core::accounts::{AccountNo, InAccount};
 use roligmail_core::events::{SyncHealth, SyncProblem};
 use roligmail_core::gmail::{GmailSession, Idle, ImapOps};
 use roligmail_core::service::MailService;
 use roligmail_core::sync::scheduler::SchedulerHandle;
 use serde_json::json;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -32,10 +33,10 @@ pub struct SyncEvent {
     pub health: SyncHealth,
 }
 
+/// How the sync of one account goes. It outlives a new sign-in.
 #[derive(Default)]
-pub struct AppState {
-    svc: RwLock<Option<Arc<Service>>>,
-    sync: Mutex<Option<SchedulerHandle>>,
+pub struct Sync {
+    handle: Mutex<Option<SchedulerHandle>>,
     /// The event may fire before the window listens; `health` reports it too.
     busy: AtomicBool,
     /// Why sync fails now, from the last `SyncStatus`. With no sign-in sync
@@ -44,57 +45,30 @@ pub struct AppState {
     /// The last [`HISTORY`] sync events, newest first. In memory only: the
     /// texts of errors do not go to the disk with it.
     history: Mutex<VecDeque<SyncEvent>>,
-    /// The files of the last drop on the window.
-    dropped: Mutex<Vec<PathBuf>>,
-    /// The thread the window shows, focused or not.
-    open_thread: Mutex<Option<u64>>,
-    /// What a clicked notification opens, until the window asks for it: the
-    /// click may have launched the app.
-    target: Mutex<Option<Target>>,
 }
 
-impl AppState {
-    pub fn service(&self) -> Option<Arc<Service>> {
-        self.svc.read().unwrap().clone()
-    }
-
-    pub fn sync_busy(&self) -> bool {
+impl Sync {
+    pub fn busy(&self) -> bool {
         self.busy.load(Ordering::Relaxed)
     }
 
-    pub fn sync_problem(&self) -> Option<SyncProblem> {
+    pub fn problem(&self) -> Option<SyncProblem> {
         self.problem.lock().unwrap().clone()
     }
 
     /// The last sync events, newest first.
-    pub fn sync_history(&self) -> Vec<SyncEvent> {
+    pub fn history(&self) -> Vec<SyncEvent> {
         self.history.lock().unwrap().iter().cloned().collect()
-    }
-
-    pub fn open_thread(&self) -> Option<u64> {
-        *self.open_thread.lock().unwrap()
-    }
-
-    pub fn set_open_thread(&self, thrid: Option<u64>) {
-        *self.open_thread.lock().unwrap() = thrid;
-    }
-
-    pub fn set_target(&self, target: Target) {
-        *self.target.lock().unwrap() = Some(target);
-    }
-
-    pub fn take_target(&self) -> Option<Target> {
-        self.target.lock().unwrap().take()
     }
 
     /// Syncs now, over new connections: the old ones do not survive a sleep.
     /// `false`: no sync runs in this process.
     pub fn wake(&self) -> bool {
-        let sync = self.sync.lock().unwrap();
-        if let Some(sync) = &*sync {
-            sync.wake_now();
+        let handle = self.handle.lock().unwrap();
+        if let Some(handle) = &*handle {
+            handle.wake_now();
         }
-        sync.is_some()
+        handle.is_some()
     }
 
     /// Sync could not start, so no event will say why.
@@ -119,6 +93,73 @@ impl AppState {
             });
         }
     }
+}
+
+#[derive(Default)]
+struct Account {
+    /// `None` while its sync starts.
+    svc: Option<Arc<Service>>,
+    sync: Arc<Sync>,
+}
+
+#[derive(Default)]
+pub struct AppState {
+    accounts: RwLock<BTreeMap<AccountNo, Account>>,
+    /// The files of the last drop on the window.
+    dropped: Mutex<Vec<PathBuf>>,
+    /// The thread the window shows, focused or not.
+    open_thread: Mutex<Option<MailId>>,
+    /// What a clicked notification opens, until the window asks for it: the
+    /// click may have launched the app.
+    target: Mutex<Option<Target>>,
+}
+
+impl AppState {
+    /// `None`: the account is not signed in. It never stands in for another.
+    pub fn service(&self, account: AccountNo) -> Option<Arc<Service>> {
+        self.accounts.read().unwrap().get(&account)?.svc.clone()
+    }
+
+    /// Of every account that is signed in, in order.
+    pub fn services(&self) -> Vec<Arc<Service>> {
+        let accounts = self.accounts.read().unwrap();
+        accounts.values().filter_map(|a| a.svc.clone()).collect()
+    }
+
+    pub fn sync(&self, account: AccountNo) -> Arc<Sync> {
+        let mut accounts = self.accounts.write().unwrap();
+        accounts.entry(account).or_default().sync.clone()
+    }
+
+    /// Makes `svc` the mailbox of its account; an older one goes.
+    pub fn install(&self, svc: Arc<Service>) {
+        let account = svc.number();
+        let mut accounts = self.accounts.write().unwrap();
+        accounts.entry(account).or_default().svc = Some(svc);
+    }
+
+    pub fn open_thread(&self) -> Option<MailId> {
+        *self.open_thread.lock().unwrap()
+    }
+
+    pub fn set_open_thread(&self, thrid: Option<MailId>) {
+        *self.open_thread.lock().unwrap() = thrid;
+    }
+
+    pub fn set_target(&self, target: Target) {
+        *self.target.lock().unwrap() = Some(target);
+    }
+
+    pub fn take_target(&self) -> Option<Target> {
+        self.target.lock().unwrap().take()
+    }
+
+    /// [`Sync::wake`] for every account.
+    pub fn wake(&self) {
+        for account in self.accounts.read().unwrap().values() {
+            account.sync.wake();
+        }
+    }
 
     /// Remembers what the user dropped, as the system reported it.
     pub fn set_dropped(&self, paths: Vec<PathBuf>) {
@@ -131,46 +172,48 @@ impl AppState {
         paths.iter().all(|p| dropped.contains(p))
     }
 
-    /// Installs the signed-in service, forwards its events and starts sync.
+    /// Installs a signed-in service, forwards its events and starts sync.
     pub fn start(&self, app: &AppHandle, svc: Service) {
         // Sync spawns tokio tasks; setup() runs outside the runtime.
         let _rt = tauri::async_runtime::handle().inner().enter();
         svc.always_show_images(app.state::<SettingsFile>().get().always_show_images);
+        let account = svc.number();
+        let sync = self.sync(account);
         let svc = Arc::new(svc);
         let rx = svc.subscribe();
-        let window = app.clone();
         // A new sign-in replaces the old sync, which still holds the lock.
-        drop(self.sync.lock().unwrap().take());
-        *self.problem.lock().unwrap() = None;
+        drop(sync.handle.lock().unwrap().take());
+        *sync.problem.lock().unwrap() = None;
+        let (window, status) = (app.clone(), sync.clone());
         tauri::async_runtime::spawn(forward(rx, move |o| {
-            window.state::<AppState>().remember(&o);
-            notify::follow(&window, &o);
-            emit(&window, o)
+            status.remember(&o);
+            notify::follow(&window, account, &o);
+            emit(&window, account, o)
         }));
         match svc.start_sync() {
-            Ok(h) => *self.sync.lock().unwrap() = Some(h),
+            Ok(h) => *sync.handle.lock().unwrap() = Some(h),
             Err(CoreError::SyncBusy) => {
                 // Another process (e.g. `mailctl sync`) syncs now; take
                 // over once it quits.
-                self.busy.store(true, Ordering::Relaxed);
+                sync.busy.store(true, Ordering::Relaxed);
                 tracing::warn!("another process syncs: waiting for it");
-                let _ = app.emit("sync-busy", json!({ "busy": true }));
+                let busy = move |busy| json!({ "account": account, "busy": busy });
+                let _ = app.emit("sync-busy", busy(true));
                 let (app, svc) = (app.clone(), svc.clone());
                 tauri::async_runtime::spawn(async move {
-                    let st = app.state::<AppState>();
                     match acquire_sync(&svc, SYNC_RETRY).await {
                         Ok(h) => {
-                            *st.sync.lock().unwrap() = Some(h);
-                            st.busy.store(false, Ordering::Relaxed);
+                            *sync.handle.lock().unwrap() = Some(h);
+                            sync.busy.store(false, Ordering::Relaxed);
                         }
-                        Err(e) => st.not_started(&e),
+                        Err(e) => sync.not_started(&e),
                     }
-                    let _ = app.emit("sync-busy", json!({ "busy": false }));
+                    let _ = app.emit("sync-busy", busy(false));
                 });
             }
-            Err(e) => self.not_started(&e),
+            Err(e) => sync.not_started(&e),
         }
-        *self.svc.write().unwrap() = Some(svc);
+        self.install(svc);
         notify::ask(app);
     }
 }
@@ -192,30 +235,39 @@ where
     }
 }
 
-fn emit(app: &AppHandle, o: Outgoing) {
+/// Tells the window. What names an account or an id of it says which.
+fn emit(app: &AppHandle, account: AccountNo, o: Outgoing) {
+    let ids = |v: &[u64]| json!({ "ids": dto::ids(account, v) });
+    let draft = |id: i64| InAccount::new(account, id);
     let _ = match o {
-        Outgoing::ThreadsChanged(v) => app.emit("threads-changed", json!({ "ids": dto::ids(&v) })),
-        Outgoing::NewMail(v) => app.emit("new-mail", json!({ "ids": dto::ids(&v) })),
-        Outgoing::SyncStatus(h) => app.emit("sync-status", dto::Health::from(h)),
+        Outgoing::ThreadsChanged(v) => app.emit("threads-changed", ids(&v)),
+        Outgoing::NewMail(v) => app.emit("new-mail", ids(&v)),
+        Outgoing::SyncStatus(h) => app.emit(
+            "sync-status",
+            dto::SyncStatus {
+                account,
+                health: h.into(),
+            },
+        ),
         Outgoing::OpFailed {
             thrid,
             kind,
             subject,
         } => app.emit(
             "op-failed",
-            json!({ "thrid": thrid.to_string(), "kind": kind, "subject": subject }),
+            json!({ "thrid": InAccount::new(account, thrid), "kind": kind, "subject": subject }),
         ),
-        Outgoing::Sent { draft_id } => app.emit("sent", json!({ "draftId": draft_id.to_string() })),
+        Outgoing::Sent { draft_id } => app.emit("sent", json!({ "draftId": draft(draft_id) })),
         Outgoing::SendFailed { draft_id, reason } => app.emit(
             "send-failed",
-            json!({ "draftId": draft_id.to_string(), "reason": reason }),
+            json!({ "draftId": draft(draft_id), "reason": reason }),
         ),
         Outgoing::SendRetrying { draft_id, reason } => app.emit(
             "send-retrying",
-            json!({ "draftId": draft_id.to_string(), "reason": reason }),
+            json!({ "draftId": draft(draft_id), "reason": reason }),
         ),
-        Outgoing::OutboxChanged => app.emit("outbox-changed", json!({})),
-        Outgoing::DraftsChanged => app.emit("drafts-changed", json!({})),
+        Outgoing::OutboxChanged => app.emit("outbox-changed", json!({ "account": account })),
+        Outgoing::DraftsChanged => app.emit("drafts-changed", json!({ "account": account })),
     };
 }
 
@@ -225,6 +277,10 @@ mod tests {
     use roligmail_core::AuthError;
     use roligmail_core::testing::FakeImap;
     use std::time::Duration;
+
+    fn mail(id: u64) -> MailId {
+        InAccount::new(AccountNo::FIRST, id)
+    }
 
     fn service(dir: &std::path::Path) -> MailService<FakeImap> {
         let fake = FakeImap::new();
@@ -244,8 +300,8 @@ mod tests {
             Err(CoreError::Auth(AuthError::InvalidGrant))
         })
         .unwrap();
-        let state = Arc::new(AppState::default());
-        assert_eq!(state.sync_problem(), None);
+        let state = Arc::new(Sync::default());
+        assert_eq!(state.problem(), None);
         let (rx, st) = (svc.subscribe(), state.clone());
         let (told, mut wait) = tokio::sync::mpsc::unbounded_channel();
         tokio::spawn(forward(rx, move |o| {
@@ -254,12 +310,12 @@ mod tests {
         }));
         let _sync = svc.start_sync().unwrap();
         wait.recv().await.unwrap();
-        assert_eq!(state.sync_problem(), Some(SyncProblem::SignedOut));
+        assert_eq!(state.problem(), Some(SyncProblem::SignedOut));
     }
 
     #[test]
     fn history_keeps_the_last_100_sync_events_newest_first() {
-        let state = AppState::default();
+        let state = Sync::default();
         for pending_bodies in 0..150 {
             state.remember(&Outgoing::SyncStatus(SyncHealth {
                 last_success_at: None,
@@ -273,27 +329,27 @@ mod tests {
             state.remember(&Outgoing::OutboxChanged);
         }
         let kept: Vec<u32> = state
-            .sync_history()
+            .history()
             .iter()
             .map(|e| e.health.pending_bodies)
             .collect();
         assert_eq!(kept, (50..150).rev().collect::<Vec<_>>());
-        assert!(state.sync_history()[0].at > 0);
+        assert!(state.history()[0].at > 0);
     }
 
     #[test]
     fn a_sync_that_did_not_start_says_why() {
-        let state = AppState::default();
+        let state = Sync::default();
         state.busy.store(true, Ordering::Relaxed);
         state.not_started(&CoreError::Imap("disk".into()));
-        assert!(!state.sync_busy());
+        assert!(!state.busy());
         let why = SyncProblem::Failed("imap error: disk".into());
-        assert_eq!(state.sync_problem(), Some(why));
+        assert_eq!(state.problem(), Some(why));
     }
 
     #[test]
     fn waking_without_a_sync_says_so() {
-        assert!(!AppState::default().wake());
+        assert!(!Sync::default().wake());
     }
 
     #[test]
@@ -301,8 +357,8 @@ mod tests {
         let state = AppState::default();
         assert_eq!(state.take_target(), None);
         state.set_target(Target::Primary);
-        state.set_target(Target::Thread(7));
-        assert_eq!(state.take_target(), Some(Target::Thread(7)));
+        state.set_target(Target::Thread(mail(7)));
+        assert_eq!(state.take_target(), Some(Target::Thread(mail(7))));
         assert_eq!(state.take_target(), None);
     }
 

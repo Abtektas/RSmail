@@ -1,12 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, type SignInWays } from './api';
+  import { api, type Account, type SignInWays } from './api';
   import AppPasswordForm from './AppPasswordForm.svelte';
   import { signInError } from './signInError';
   import { strings } from './strings';
 
   /** Both ways to sign in. `email`: the account to sign in to again. */
-  let { email = null, onsignedin }: { email?: string | null; onsignedin: (email: string) => void } = $props();
+  let { email = null, onsignedin }: { email?: string | null; onsignedin: (account: Account) => void } = $props();
   let checking = $state(false);
   /** Number of the Google sign-in that is waited for, or 0. It can wait for minutes, so the user may leave it. */
   let waiting = $state(0);

@@ -10,6 +10,7 @@ use crate::settings::{Appearance, Settings, SettingsFile, Summary, Translation};
 use crate::state::AppState;
 use crate::translation;
 use crate::tray;
+use roligmail_core::accounts::AccountNo;
 use roligmail_core::error::io_class;
 use roligmail_core::service::default_data_dir;
 use roligmail_core::summary::{self, Model};
@@ -65,7 +66,7 @@ pub fn change(app: &AppHandle, change: Change) -> std::io::Result<()> {
     if now.notifications && !before.notifications {
         notify::ask(app);
     }
-    if let Some(svc) = app.state::<AppState>().service() {
+    for svc in app.state::<AppState>().services() {
         svc.always_show_images(now.always_show_images);
     }
     tray::show_settings(app);
@@ -151,13 +152,17 @@ pub fn open_model_settings(app: AppHandle) -> CmdResult<()> {
 
 /// The senders whose images always show.
 #[tauri::command]
-pub fn allowed_senders(state: State<'_, AppState>) -> CmdResult<Vec<String>> {
-    svc(&state)?.allowed_senders().map_err(err)
+pub fn allowed_senders(state: State<'_, AppState>, account: AccountNo) -> CmdResult<Vec<String>> {
+    svc(&state, account)?.allowed_senders().map_err(err)
 }
 
 #[tauri::command]
-pub fn forget_sender(state: State<'_, AppState>, sender: String) -> CmdResult<()> {
-    svc(&state)?.forget_sender(&sender).map_err(err)
+pub fn forget_sender(
+    state: State<'_, AppState>,
+    account: AccountNo,
+    sender: String,
+) -> CmdResult<()> {
+    svc(&state, account)?.forget_sender(&sender).map_err(err)
 }
 
 #[derive(Serialize)]
@@ -172,8 +177,8 @@ pub struct Storage {
 }
 
 #[tauri::command]
-pub async fn storage(state: State<'_, AppState>) -> CmdResult<Storage> {
-    let svc = svc(&state)?;
+pub async fn storage(state: State<'_, AppState>, account: AccountNo) -> CmdResult<Storage> {
+    let svc = svc(&state, account)?;
     let s = spawn_blocking(move || svc.storage())
         .await
         .map_err(err)?
@@ -197,8 +202,12 @@ pub enum Kept {
 }
 
 #[tauri::command]
-pub async fn clear_kept(state: State<'_, AppState>, what: Kept) -> CmdResult<()> {
-    let svc = svc(&state)?;
+pub async fn clear_kept(
+    state: State<'_, AppState>,
+    account: AccountNo,
+    what: Kept,
+) -> CmdResult<()> {
+    let svc = svc(&state, account)?;
     spawn_blocking(move || match what {
         Kept::Images => svc.clear_images(),
         Kept::Summaries => svc.clear_summaries(),

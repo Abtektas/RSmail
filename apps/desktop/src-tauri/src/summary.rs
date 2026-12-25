@@ -1,8 +1,8 @@
 //! The summary over an open mail, made on this Mac (`roligmail_core::summary`).
 //! No summary is a normal answer: the window then shows nothing.
 
-use crate::commands::{CmdResult, err, svc};
-use crate::dto;
+use crate::commands::{CmdResult, err, of};
+use crate::dto::MailId;
 use crate::settings::{Settings, SettingsFile};
 use crate::state::{AppState, Service};
 use crate::translation;
@@ -42,10 +42,10 @@ pub async fn summary(
     state: State<'_, AppState>,
     settings: State<'_, SettingsFile>,
     summaries: State<'_, Summaries>,
-    msgid: String,
+    msgid: MailId,
     text: Option<String>,
 ) -> CmdResult<Summary> {
-    let (svc, id) = (svc(&state)?, dto::parse_id(&msgid)?);
+    let (svc, id) = of(&state, msgid)?;
     let settings = settings.get();
     if !settings.summaries {
         return Ok(Summary::None);
@@ -53,7 +53,7 @@ pub async fn summary(
     let options = settings.summary.options;
     if let Some(kept) = svc.kept_summary(id, options).map_err(err)? {
         let text = move |cancel: &Cancel| Ok(in_my_language(kept, &settings, cancel));
-        let text = summaries.0.run(id, text).await?;
+        let text = summaries.0.run(msgid, text).await?;
         return Ok(Summary::Done { text });
     }
     spawn_blocking(move || {
@@ -97,10 +97,10 @@ pub async fn summarize(
     state: State<'_, AppState>,
     settings: State<'_, SettingsFile>,
     summaries: State<'_, Summaries>,
-    msgid: String,
+    msgid: MailId,
     text: String,
 ) -> CmdResult<Option<String>> {
-    let (svc, id) = (svc(&state)?, dto::parse_id(&msgid)?);
+    let (svc, id) = of(&state, msgid)?;
     let settings = settings.get();
     if !settings.summaries {
         return Ok(None);
@@ -115,14 +115,13 @@ pub async fn summarize(
             })?;
         Ok(made.map(|text| in_my_language(text, &settings, cancel)))
     };
-    summaries.0.run(id, make).await
+    summaries.0.run(msgid, make).await
 }
 
 /// The mail was closed.
 #[tauri::command]
-pub fn stop_summary(summaries: State<'_, Summaries>, msgid: String) -> CmdResult<()> {
-    summaries.0.stop(dto::parse_id(&msgid)?);
-    Ok(())
+pub fn stop_summary(summaries: State<'_, Summaries>, msgid: MailId) {
+    summaries.0.stop(msgid);
 }
 
 /// `text` in the user's language, if they chose so and macOS can do it now;

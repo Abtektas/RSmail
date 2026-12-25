@@ -1,6 +1,6 @@
 # F7: more than one account (plan)
 
-Status: planned on 2026-12-25, nothing built yet. Phase F7 of the [roadmap](roadmap.md).
+Status: planned on 2026-12-25. Step 1 is built; steps 2 to 5 are not. Phase F7 of the [roadmap](roadmap.md).
 
 ## Goal
 
@@ -8,9 +8,11 @@ Several Gmail accounts in one window: each syncs on its own, the sidebar switche
 
 Not in this phase: providers other than Gmail, moving mail between accounts, a separate colour theme or separate settings files per account.
 
-## Where the code is tied to one account
+## Where the code was tied to one account
 
-| Place | Today |
+As it was before step 1.
+
+| Place | Before step 1 |
 |---|---|
 | `store/mod.rs` `first_account`, `service.rs` `MailService::open` | Opens the first account in the database |
 | `service.rs` `account_for`, `take_reported` | Refuse a second address with `OtherAccount` |

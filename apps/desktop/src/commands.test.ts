@@ -40,7 +40,7 @@ beforeEach(async () => {
   };
   Element.prototype.scrollTo = () => {};
   Element.prototype.scrollIntoView = () => {};
-  vi.spyOn(api, 'account').mockResolvedValue('u@example.com');
+  vi.spyOn(api, 'account').mockResolvedValue({ number: 1, email: 'u@example.com' });
   vi.spyOn(api, 'health').mockResolvedValue({
     lastSuccessAt: null,
     connected: true,

@@ -235,7 +235,7 @@
   async function addImages(pasted: File[]) {
     for (const file of pasted) {
       try {
-        const image = await api.addInlineImage(new Uint8Array(await file.arrayBuffer()));
+        const image = await api.addInlineImage(draft.account, new Uint8Array(await file.arrayBuffer()));
         const src = `cid:${image.contentId}`;
         add([image]);
         // The window loads the picture from the saved draft.
@@ -270,7 +270,7 @@
   async function attachPaths(paths: string[]) {
     if (paths.length === 0) return;
     try {
-      add(await api.attachFiles(paths));
+      add(await api.attachFiles(draft.account, paths));
     } catch (e) {
       fail(String(e));
     }
@@ -278,7 +278,7 @@
 
   async function pick() {
     try {
-      add(await api.pickAttachments());
+      add(await api.pickAttachments(draft.account));
     } catch (e) {
       fail(String(e));
     }
@@ -419,15 +419,15 @@
     <div class="row">
       <div class="grow">
         <!-- svelte-ignore state_referenced_locally -->
-        <AddressInput label="To" value={d.to} onchange={(to) => patch({ to })} autofocus={caret === undefined && draft.to.length === 0} />
+        <AddressInput account={draft.account} label="To" value={d.to} onchange={(to) => patch({ to })} autofocus={caret === undefined && draft.to.length === 0} />
       </div>
       {#if !showCc}
         <button class="link" onclick={() => (showCc = true)}>{strings.ccBcc}</button>
       {/if}
     </div>
     {#if showCc}
-      <AddressInput label={strings.cc} value={d.cc} onchange={(cc) => patch({ cc })} />
-      <AddressInput label={strings.bcc} value={d.bcc} onchange={(bcc) => patch({ bcc })} />
+      <AddressInput account={draft.account} label={strings.cc} value={d.cc} onchange={(cc) => patch({ cc })} />
+      <AddressInput account={draft.account} label={strings.bcc} value={d.bcc} onchange={(bcc) => patch({ bcc })} />
     {/if}
     <input
       class="subject"

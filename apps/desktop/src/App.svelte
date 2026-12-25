@@ -5,7 +5,20 @@
   import { custom, keySigns, loadCustom } from './lib/custom';
   import CommandHost, { runCommand } from './lib/CommandHost.svelte';
   import Palette, { type PaletteItem } from './lib/Palette.svelte';
-  import { api, onEvent, type Counts, scopeOf, type Health, type Page, type View } from './lib/api';
+  import {
+    api,
+    onEvent,
+    scopeOf,
+    showAccount,
+    shownAccount,
+    type Account,
+    type Counts,
+    type Health,
+    type Page,
+    type SyncBusy,
+    type SyncStatus,
+    type View,
+  } from './lib/api';
   import { strings } from './lib/strings';
   import Banner from './lib/Banner.svelte';
   import Sidebar from './lib/Sidebar.svelte';
@@ -26,6 +39,13 @@
   import { showToast } from './lib/toast';
 
   let email = $state<string | null | undefined>(undefined);
+
+  function signedIn(account: Account | null) {
+    if (account) showAccount(account.number);
+    email = account?.email ?? null;
+    refresh();
+  }
+
   let view = $state<View>('primary');
   let counts = $state<Counts | null>(null);
   let health = $state<Health | null>(null);
@@ -164,8 +184,12 @@
     void loadAppearance();
     void loadCustom();
     const offs = [
-      onEvent<{ busy: boolean }>('sync-busy', (p) => (syncBusy = p.busy)),
-      onEvent<Health>('sync-status', (h) => (health = h)),
+      onEvent<SyncBusy>('sync-busy', (p) => {
+        if (p.account === shownAccount()) syncBusy = p.busy;
+      }),
+      onEvent<SyncStatus>('sync-status', (h) => {
+        if (h.account === shownAccount()) health = h;
+      }),
       onEvent('threads-changed', () => {
         changed++;
         refresh();
@@ -187,8 +211,7 @@
     Promise.allSettled(offs)
       .then(() => api.account())
       .then((a) => {
-        email = a;
-        refresh();
+        signedIn(a);
         // The click may have launched the app.
         followTarget();
       });
@@ -231,9 +254,8 @@
 
 {#if email === null}
   <SignIn
-    onsignedin={(e) => {
-      email = e;
-      refresh();
+    onsignedin={(a) => {
+      signedIn(a);
       // Diagnostics may have been asked for in the tray meanwhile.
       followTarget();
     }}
@@ -352,10 +374,9 @@
     <h2 id="renew-title">{strings.signInAgain}</h2>
     <SignInForm
       {email}
-      onsignedin={(e) => {
+      onsignedin={(a) => {
         renewing = false;
-        email = e;
-        refresh();
+        signedIn(a);
       }}
     />
     <button class="cancel" onclick={(e) => e.currentTarget.closest('dialog')?.close()}>{strings.cancel}</button>

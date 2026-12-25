@@ -2,6 +2,7 @@
 //! call. It owns the local store, starts background sync, and serves
 //! reads, fetching what is missing on demand.
 
+use crate::accounts::{AccountNo, InAccount};
 use crate::auth::{AppPassword, KeychainStore, Login, OAuthClient, TokenManager};
 use crate::blobs::{BlobHash, BlobStore};
 use crate::compose::import;
@@ -96,6 +97,7 @@ fn scope_of(special_use: Option<&str>) -> Scope {
 
 pub struct MailService<S> {
     data_dir: PathBuf,
+    number: AccountNo,
     acct: AccountId,
     email: String,
     store: Mutex<Store>,
@@ -199,6 +201,11 @@ fn take_reported(store: &mut Store, email: &str) -> Result<()> {
 }
 
 impl MailService<GmailSession> {
+    /// Opens the service for account `number` of `data_dir`.
+    pub fn open_account(data_dir: &Path, number: AccountNo) -> Result<Self> {
+        Ok(Self::open(&number.folder(data_dir))?.with_number(number))
+    }
+
     /// Opens the service for the signed-in account.
     pub fn open(data_dir: &Path) -> Result<Self> {
         let store = Store::open(&data_dir.join("mail.db"))?;
@@ -298,6 +305,7 @@ where
         let acct = store.ensure_account(email)?;
         Ok(MailService {
             data_dir: data_dir.to_path_buf(),
+            number: AccountNo::FIRST,
             acct,
             email: email.to_owned(),
             store: Mutex::new(store),
@@ -322,6 +330,17 @@ where
         self
     }
 
+    /// Says which account this is; without it, the first.
+    pub fn with_number(mut self, number: AccountNo) -> Self {
+        self.number = number;
+        self
+    }
+
+    pub fn number(&self) -> AccountNo {
+        self.number
+    }
+
+    /// The row id of the account in its own database.
     pub fn account(&self) -> AccountId {
         self.acct
     }
@@ -627,7 +646,11 @@ where
         };
         let remote = self.gate_images(gm_msgid, show_images)?;
         let opts = RenderOpts { plain, remote };
-        Ok(Some(render::render(&parsed, gm_msgid, &opts)))
+        Ok(Some(render::render(
+            &parsed,
+            InAccount::new(self.number, gm_msgid),
+            &opts,
+        )))
     }
 
     fn image_policy(&self, gm_msgid: u64, show_images: bool) -> Result<RemotePolicy> {
@@ -694,7 +717,7 @@ where
         };
         let body = render::render_translated(
             &parsed,
-            gm_msgid,
+            InAccount::new(self.number, gm_msgid),
             &opts,
             show.quotes,
             &mut known,

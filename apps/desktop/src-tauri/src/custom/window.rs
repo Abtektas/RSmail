@@ -6,8 +6,8 @@ use super::commands::{Command, Input};
 use super::runner::{Address, Mail, Output, RunError};
 use super::theme::{self, Theme};
 use super::{Consent, Outcome, UserCommands, menu};
-use crate::commands::{CmdResult, err, svc};
-use crate::dto;
+use crate::commands::{CmdResult, err, of};
+use crate::dto::MailId;
 use crate::state::AppState;
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
@@ -48,7 +48,7 @@ pub async fn run_user_command(
     app: AppHandle,
     state: State<'_, AppState>,
     user: State<'_, UserCommands>,
-    msgid: String,
+    msgid: MailId,
     id: String,
 ) -> CmdResult<Option<Output>> {
     // The download and the question take time, and `cancel` ends only a
@@ -58,10 +58,8 @@ pub async fn run_user_command(
         true => Ok(()),
         false => Err(err(RunError::Cancelled)),
     };
-    let (m, text) = svc(&state)?
-        .message_text(dto::parse_id(&msgid)?)
-        .await
-        .map_err(err)?;
+    let (svc, mail) = of(&state, msgid)?;
+    let (m, text) = svc.message_text(mail).await.map_err(err)?;
     let mail = Mail {
         from: Address {
             name: m.from.name,

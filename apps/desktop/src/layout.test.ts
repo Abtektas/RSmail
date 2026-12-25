@@ -71,7 +71,7 @@ beforeEach(() => {
   // jsdom lays nothing out, and the list shows only rows that fit its height.
   vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(600);
   vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(340);
-  vi.spyOn(api, 'account').mockResolvedValue('u@example.com');
+  vi.spyOn(api, 'account').mockResolvedValue({ number: 1, email: 'u@example.com' });
   vi.spyOn(api, 'settings').mockResolvedValue([{ ...defaults, appearance: look }, { login: false, loginPossible: false, language: 'en' }]);
   vi.spyOn(api, 'health').mockResolvedValue({
     lastSuccessAt: null,

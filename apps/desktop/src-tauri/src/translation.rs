@@ -2,8 +2,8 @@
 //! window names a mail; the language, the text and the user's choice for that
 //! language are looked up here.
 
-use crate::commands::{CmdResult, err, svc};
-use crate::dto;
+use crate::commands::{CmdResult, err, of};
+use crate::dto::{self, MailId};
 use crate::settings::{Choice, SettingsFile, Translation};
 use crate::state::{AppState, Service};
 use crate::work::Work;
@@ -82,9 +82,9 @@ fn wanted(settings: &Translation, source: &str, target: &str) -> Option<bool> {
 pub async fn translation_offer(
     state: State<'_, AppState>,
     settings: State<'_, SettingsFile>,
-    msgid: String,
+    msgid: MailId,
 ) -> CmdResult<Option<Offer>> {
-    let (svc, id) = (svc(&state)?, dto::parse_id(&msgid)?);
+    let (svc, id) = of(&state, msgid)?;
     let settings = settings.get().translation;
     spawn_blocking(move || offer(&svc, id, &settings))
         .await
@@ -118,14 +118,14 @@ pub async fn translate(
     state: State<'_, AppState>,
     settings: State<'_, SettingsFile>,
     translations: State<'_, Translations>,
-    msgid: String,
+    msgid: MailId,
     show: dto::Show,
 ) -> CmdResult<Answer> {
-    let (svc, id) = (svc(&state)?, dto::parse_id(&msgid)?);
+    let (svc, id) = of(&state, msgid)?;
     let target = target(&settings.get().translation);
     translations
         .0
-        .run(id, move |cancel| {
+        .run(msgid, move |cancel| {
             run(&svc, id, show.into(), &target, cancel)
         })
         .await
@@ -159,9 +159,8 @@ fn run(
 
 /// The mail was closed.
 #[tauri::command]
-pub fn stop_translation(translations: State<'_, Translations>, msgid: String) -> CmdResult<()> {
-    translations.0.stop(dto::parse_id(&msgid)?);
-    Ok(())
+pub fn stop_translation(translations: State<'_, Translations>, msgid: MailId) {
+    translations.0.stop(msgid);
 }
 
 #[tauri::command]

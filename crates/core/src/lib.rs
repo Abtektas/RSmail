@@ -1,6 +1,7 @@
 //! Headless core of Roligmail: Gmail sync, local storage and search.
 //! It has no UI or Tauri dependency.
 
+pub mod accounts;
 pub mod auth;
 pub mod blobs;
 pub mod compose;

@@ -19,6 +19,7 @@ use mail_parser::decoders::html::html_to_text;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::fmt::Display;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -32,7 +33,7 @@ pub const FRAME_SCRIPT: &str = include_str!("frame.js");
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemotePolicy {
     Block,
-    /// Images point at `mail://localhost/remote/<msgid>/<n>`; Rust fetches
+    /// Images point at `mail://localhost/remote/<mail>/<n>`; Rust fetches
     /// them. CSS backgrounds and `srcset` stay blocked.
     Allow,
 }
@@ -63,8 +64,9 @@ pub fn csp() -> String {
     )
 }
 
-pub fn render(parsed: &ParsedMessage, gm_msgid: u64, opts: &RenderOpts) -> Rendered {
-    document(body(parsed, gm_msgid, opts))
+/// `mail` names the mail in the addresses of its images.
+pub fn render(parsed: &ParsedMessage, mail: impl Display, opts: &RenderOpts) -> Rendered {
+    document(body(parsed, &mail, opts))
 }
 
 /// [`render`] with the text translated: the same document, so the same
@@ -73,13 +75,13 @@ pub fn render(parsed: &ParsedMessage, gm_msgid: u64, opts: &RenderOpts) -> Rende
 /// is translated, and opened, only with `quotes`.
 pub fn render_translated(
     parsed: &ParsedMessage,
-    gm_msgid: u64,
+    mail: impl Display,
     opts: &RenderOpts,
     quotes: bool,
     known: &mut Texts,
     translate: &mut Translate,
 ) -> Result<Outcome<Rendered>> {
-    let mut body = body(parsed, gm_msgid, opts);
+    let mut body = body(parsed, &mail, opts);
     match translate::translated_body(&body.html, &body.styles, quotes, known, translate)? {
         Outcome::Done(html) => body.html = html,
         Outcome::Stopped(why) => return Ok(Outcome::Stopped(why)),
@@ -103,7 +105,7 @@ pub(crate) fn reading_text(parsed: &ParsedMessage) -> String {
         plain: false,
         remote: RemotePolicy::Block,
     };
-    translate::reading_text(&body(parsed, 0, &opts).html)
+    translate::reading_text(&body(parsed, &0, &opts).html)
 }
 
 /// The words of a mail's text that its HTML has only in elements it hides,
@@ -117,7 +119,7 @@ pub fn words_hidden_in_html(parsed: &ParsedMessage) -> Vec<String> {
         plain: false,
         remote: RemotePolicy::Block,
     };
-    let body = body(parsed, 0, &opts);
+    let body = body(parsed, &0, &opts);
     let shown = shown::shown_html(&body.html, &body.styles);
     if shown.len() == body.html.len() {
         return Vec::new();
@@ -156,10 +158,10 @@ struct Body {
     remote_urls: Vec<String>,
 }
 
-fn body(parsed: &ParsedMessage, gm_msgid: u64, opts: &RenderOpts) -> Body {
+fn body(parsed: &ParsedMessage, mail: &dyn Display, opts: &RenderOpts) -> Body {
     match (&parsed.html, opts.plain) {
         (Some(html), false) => {
-            let s = sanitize(html, &parsed.parts, gm_msgid, opts.remote);
+            let s = sanitize(html, &parsed.parts, mail, opts.remote);
             let (styles, css_removed) = style_blocks(html);
             Body {
                 html: s.html,
@@ -264,7 +266,7 @@ const BLOCKED_IMG: &str = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/20
 /// Each image of a mail makes the app read the whole mail again.
 const MAX_OWN_IMAGES: usize = 200;
 
-fn sanitize(html: &str, parts: &[PartInfo], gm_msgid: u64, policy: RemotePolicy) -> Sanitized {
+fn sanitize(html: &str, parts: &[PartInfo], mail: &dyn Display, policy: RemotePolicy) -> Sanitized {
     let html = &open_noscript(html);
     let own: HashMap<String, u32> = parts
         .iter()
@@ -274,6 +276,7 @@ fn sanitize(html: &str, parts: &[PartInfo], gm_msgid: u64, policy: RemotePolicy)
             Some((id.to_owned(), p.idx))
         })
         .collect();
+    let mail = mail.to_string();
     let own_shown = AtomicUsize::new(0);
     let removed = Arc::new(Mutex::new(0u32));
     let proxied = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -291,7 +294,7 @@ fn sanitize(html: &str, parts: &[PartInfo], gm_msgid: u64, policy: RemotePolicy)
             let cid = val.trim_start()[4..].trim();
             match own.get(cid) {
                 Some(idx) if own_shown.fetch_add(1, Ordering::Relaxed) < MAX_OWN_IMAGES => {
-                    Some(Cow::Owned(format!("mail://localhost/att/{gm_msgid}/{idx}")))
+                    Some(Cow::Owned(format!("mail://localhost/att/{mail}/{idx}")))
                 }
                 _ => Some(Cow::Borrowed(BLOCKED_IMG)),
             }
@@ -308,7 +311,7 @@ fn sanitize(html: &str, parts: &[PartInfo], gm_msgid: u64, policy: RemotePolicy)
                     let mut list = p.lock().unwrap();
                     list.push(val.trim().to_owned());
                     return Some(Cow::Owned(format!(
-                        "mail://localhost/remote/{gm_msgid}/{}",
+                        "mail://localhost/remote/{mail}/{}",
                         list.len() - 1
                     )));
                 }
@@ -551,7 +554,7 @@ fn style_blocks(html: &str) -> (String, u32) {
 /// [`RemotePolicy::Allow`], in `n` order.
 pub fn remote_urls(parsed: &ParsedMessage) -> Vec<String> {
     match &parsed.html {
-        Some(html) => sanitize(html, &parsed.parts, 0, RemotePolicy::Allow).proxied,
+        Some(html) => sanitize(html, &parsed.parts, &0, RemotePolicy::Allow).proxied,
         None => Vec::new(),
     }
 }

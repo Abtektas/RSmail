@@ -225,7 +225,7 @@
 
   async function allow(m: Message) {
     if (!m.from.address) return;
-    await api.allowSender(m.from.address);
+    await api.allowSender(m.msgid, m.from.address);
     images[m.msgid] = true;
   }
 
