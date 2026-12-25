@@ -36,10 +36,10 @@ As of 2026-12-25, for contributors and for agents that work on the code. What is
 | One inbox and one search for all accounts | [F7, step 4](f7-accounts.md#steps) |
 | MCP server and `mailctl` for all accounts, not only the first | [F7, step 5](f7-accounts.md#steps) |
 | Translation and summaries on Linux, with a model on the user's own computer | [F6](f6-local-llm.md#linux-translation-and-summaries) |
-| Measuring the summaries again with new mails, before a release | [F6](f6-local-llm.md#first-version-on-the-mac) |
+| Measuring the summaries again with new mails; 0.1.0 went out without it | [F6](f6-local-llm.md#first-version-on-the-mac) |
 | Sorting mail into categories and search by meaning, with a local model. Models were measured; nothing is built | [Design §13](2026-12-10-gmail-client-design.md#13-extension-points-built-today-used-later) |
 | Removing Roligmail's own old draft versions from Gmail's Trash. Test T6 has to pass first | [F3b §10](f3b-gmail-drafts.md#10-what-is-left) |
-| The first release, and with it the first real update of an installed Mac app | `scripts/release.sh`, which has never run; [Updates](../README.md#updates) |
+| The first real update of an installed Mac app, from 0.1.0 to the next release | `scripts/release.sh`; [Updates](../README.md#updates) |
 | A signed and notarised Mac download | Needs a Developer ID certificate, which the maintainer decides on |
 
 ### Wanted, without a plan
@@ -65,4 +65,4 @@ As of 2026-12-25, for contributors and for agents that work on the code. What is
 - No credentials, personal data or real mail in the repo or its history (`gitleaks` in CI). The test corpus is synthetic only.
 - README with setup (own GCP client), LICENSE (MIT OR Apache-2.0), SECURITY.md.
 - GitHub Actions: `cargo fmt --check`, `clippy -D warnings`, `cargo test` on macOS, secret scan.
-- Releases that update the app: `scripts/release.sh`, see [Updates](../README.md#updates). Written, not used yet. Open: a Developer ID certificate.
+- Releases that update the app: `scripts/release.sh`, see [Updates](../README.md#updates). 0.1.0 of 2026-12-25 was the first. Open: a Developer ID certificate.
