@@ -1,7 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
-/** Gmail ids exceed 2^53, so they travel as strings. */
 export interface Sender {
   name: string | null;
   /** Null when `From:` did not clearly name one address. */
@@ -10,7 +9,21 @@ export interface Sender {
   raw: string;
 }
 
+/** Of a thread, a message, a draft, a queued send or an action. It names its account too (`2-1885…`): pass it on as it is. */
 export type Id = string;
+
+/** Names an account. The first is 1. */
+export type AccountNo = number;
+
+export interface Account {
+  number: AccountNo;
+  email: string;
+}
+
+let shown: AccountNo = 1;
+/** The account whose mail the window shows. Commands that name no id are for this one. */
+export const shownAccount = () => shown;
+export const showAccount = (account: AccountNo) => void (shown = account);
 
 export interface Health {
   lastSuccessAt: number | null;
@@ -260,6 +273,8 @@ export interface AttachmentRef {
 }
 
 export interface DraftDto {
+  /** Where it is written and sent from, also before it has an id. */
+  account: AccountNo;
   /** `null` until first saved. */
   id: Id | null;
   kind: DraftKind;
@@ -330,6 +345,13 @@ export interface Diagnostics {
 /** Where a clicked notification or the tray menu leads. */
 export type Target = { kind: 'thread'; thrid: Id } | { kind: 'primary' } | { kind: 'diagnostics' };
 
+/** The `sync-status` and `sync-busy` events come from every account. */
+export type SyncStatus = Health & { account: AccountNo };
+export interface SyncBusy {
+  account: AccountNo;
+  busy: boolean;
+}
+
 export type EventName =
   | 'threads-changed'
   | 'new-mail'
@@ -350,72 +372,76 @@ export type EventName =
 const tzOffset = () => -new Date().getTimezoneOffset() * 60;
 
 export const api = {
-  account: () => invoke<string | null>('account'),
-  signIn: () => invoke<string>('sign_in'),
+  account: () => invoke<Account | null>('account'),
+  signIn: () => invoke<Account>('sign_in'),
   signInWays: () => invoke<SignInWays>('sign_in_ways'),
   signInAppPassword: (email: string, password: string) =>
-    invoke<string>('sign_in_app_password', { email, password }),
-  health: () => invoke<Health>('health'),
-  unreadCounts: () => invoke<Counts>('unread_counts'),
+    invoke<Account>('sign_in_app_password', { email, password }),
+  health: () => invoke<Health>('health', { account: shown }),
+  unreadCounts: () => invoke<Counts>('unread_counts', { account: shown }),
   /** With `unread`, only conversations with unread mail, and those named in it. */
   listThreads: (view: View, cursor: Cursor | null, limit: number, unread: Id[] | null) =>
-    invoke<Thread[]>('list_threads', { view, cursor, limit, unread }),
+    invoke<Thread[]>('list_threads', { account: shown, view, cursor, limit, unread }),
   getThread: (thrid: Id) => invoke<ThreadDetail>('get_thread', { thrid }),
   star: (msgid: Id, on: boolean) => invoke<void>('star', { msgid, on }),
   act: (thrid: Id, scope: Scope, action: ActionName) => invoke<Id[]>('act', { thrid, scope, action }),
   undo: (token: Id[]) => invoke<void>('undo', { token }),
   markRead: (thrid: Id) => invoke<void>('mark_read', { thrid }),
   loadBody: (msgid: Id) => invoke<BodyInfo>('load_body', { msgid }),
-  allowSender: (sender: string) => invoke<void>('allow_sender', { sender }),
+  /** In the account of the mail `msgid`. */
+  allowSender: (msgid: Id, sender: string) => invoke<void>('allow_sender', { msgid, sender }),
   openLink: (url: string) => invoke<void>('open_link', { url }),
-  searchLocal: (q: string, limit: number) => invoke<Hit[]>('search_local', { q, limit }),
+  searchLocal: (q: string, limit: number) => invoke<Hit[]>('search_local', { account: shown, q, limit }),
   searchServer: (q: string, limit: number, exclude: Id[]) =>
-    invoke<Hit[]>('search_server', { q, limit, exclude }),
+    invoke<Hit[]>('search_server', { account: shown, q, limit, exclude }),
   /** Rust refuses a `risky` file that is not `confirmed`. */
   openAttachment: (msgid: Id, idx: number, confirmed: boolean) =>
     invoke<void>('open_attachment', { msgid, idx, confirmed }),
   saveAttachment: (msgid: Id, idx: number) => invoke<string | null>('save_attachment', { msgid, idx }),
   saveDraft: (draft: DraftDto) => invoke<DraftDto>('save_draft', { draft }),
   getDraft: (id: Id) => invoke<DraftDto | null>('get_draft', { id }),
-  listDrafts: () => invoke<DraftSummary[]>('list_drafts'),
+  listDrafts: () => invoke<DraftSummary[]>('list_drafts', { account: shown }),
   /** Every open draft is saved, as `save-now` asked: the app may quit. */
   quitReady: () => invoke<void>('quit_ready'),
   /** The compose panel closed: the draft goes to Gmail now. */
   draftClosed: (id: Id) => invoke<void>('draft_closed', { id }),
   /** The draft behind a message with `draft` set; `null` if it was not read yet. */
   draftOfMessage: (msgid: Id) => invoke<DraftDto | null>('draft_of_message', { msgid }),
-  /** Stores a pasted image. The bytes travel as they are, not as JSON. */
-  addInlineImage: (bytes: Uint8Array) => invoke<AttachmentRef>('add_inline_image', bytes),
+  /** Stores a pasted image for a draft of `account`. The bytes travel as they are, not as JSON. */
+  addInlineImage: (account: AccountNo, bytes: Uint8Array) =>
+    invoke<AttachmentRef>('add_inline_image', bytes, { headers: { account: String(account) } }),
   /** Refused if Gmail's version replaced revision `rev`. */
   discardDraft: (id: Id, rev: number) => invoke<void>('discard_draft', { id, rev }),
   newReply: (msgid: Id, all: boolean) =>
     invoke<DraftDto>('new_reply', { msgid, all, tzOffset: tzOffset() }),
   newForward: (msgid: Id) => invoke<DraftDto>('new_forward', { msgid, tzOffset: tzOffset() }),
-  attachFiles: (paths: string[]) => invoke<AttachmentRef[]>('attach_files', { paths }),
-  pickAttachments: () => invoke<AttachmentRef[]>('pick_attachments'),
+  /** `account`: that of the draft, here and below. */
+  attachFiles: (account: AccountNo, paths: string[]) => invoke<AttachmentRef[]>('attach_files', { account, paths }),
+  pickAttachments: (account: AccountNo) => invoke<AttachmentRef[]>('pick_attachments', { account }),
   /** Queues revision `rev` of the draft; returns the outbox id for `cancelSend`. */
   /** `again`: the user confirmed sending a draft that was sent or deleted in Gmail. */
   send: (draftId: Id, rev: number, again: boolean) => invoke<Sending>('send', { draftId, rev, again }),
   cancelSend: (outboxId: Id) => invoke<boolean>('cancel_send', { outboxId }),
-  addressSuggestions: (prefix: string) => invoke<string[]>('address_suggestions', { prefix }),
+  addressSuggestions: (account: AccountNo, prefix: string) =>
+    invoke<string[]>('address_suggestions', { account, prefix }),
   /** Tells the shell which thread is shown: its new mail needs no notification. */
   threadOpen: (thrid: Id | null) => invoke<void>('thread_open', { thrid }),
   /** What the last click on a notification or in the tray opens; `null` if none waits. */
   takeTarget: () => invoke<Target | null>('take_target'),
-  diagnostics: () => invoke<Diagnostics>('diagnostics'),
+  diagnostics: () => invoke<Diagnostics>('diagnostics', { account: shown }),
   /** Rejects when no sync runs in this process. */
-  syncNow: () => invoke<void>('sync_now'),
+  syncNow: () => invoke<void>('sync_now', { account: shown }),
   showLogFile: () => invoke<void>('show_log_file'),
   settings: () => invoke<[Settings, Mac]>('settings'),
   /** Applies at once; rejects when the change could not be saved. */
   changeSettings: (change: SettingsChange) => invoke<void>('change_settings', { change }),
   setOpenAtLogin: (on: boolean) => invoke<void>('set_open_at_login', { on }),
   notificationPermission: () => invoke<Permission>('notification_permission'),
-  allowedSenders: () => invoke<string[]>('allowed_senders'),
-  forgetSender: (sender: string) => invoke<void>('forget_sender', { sender }),
-  storage: () => invoke<Storage>('storage'),
+  allowedSenders: () => invoke<string[]>('allowed_senders', { account: shown }),
+  forgetSender: (sender: string) => invoke<void>('forget_sender', { account: shown, sender }),
+  storage: () => invoke<Storage>('storage', { account: shown }),
   /** Deletes what comes back when it is needed. */
-  clearKept: (what: Kept) => invoke<void>('clear_kept', { what }),
+  clearKept: (what: Kept) => invoke<void>('clear_kept', { account: shown, what }),
   showDataFolder: () => invoke<void>('show_data_folder'),
   openNotificationSettings: () => invoke<void>('open_notification_settings'),
   /** `text`: what the frame of the mail shows; without it only a kept summary is found. */

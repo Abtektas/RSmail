@@ -2,7 +2,9 @@
 //! and other parts, images of drafts and proxied remote images. The mail frame loads
 //! only from here; this origin has no IPC capability.
 
+use crate::state::AppState;
 use roligmail_core::CoreError;
+use roligmail_core::accounts::{AccountNo, InAccount};
 use roligmail_core::compose::DraftId;
 use roligmail_core::gmail::{Idle, ImapOps};
 use roligmail_core::render::Rendered;
@@ -17,6 +19,7 @@ const SLICE_MAX: usize = 4 * 1024 * 1024;
 /// Non-document responses: if one is ever opened as a page it runs nothing.
 const PART_CSP: &str = "sandbox; default-src 'none'";
 
+/// What is asked of one account, whose number is in the address too.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
     Msg {
@@ -41,36 +44,41 @@ pub enum Route {
     },
 }
 
-pub fn parse_route(uri: &str) -> Option<Route> {
+pub fn parse_route(uri: &str) -> Option<(AccountNo, Route)> {
     let rest = uri.strip_prefix("mail://localhost/")?;
     let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
     let flag = |k: &str| query.split('&').any(|kv| kv == format!("{k}=1"));
     let seg: Vec<&str> = path.split('/').collect();
+    let mail = |id: &str| id.parse::<InAccount<u64>>().ok();
     match seg.as_slice() {
-        ["msg", file] => Some(Route::Msg {
-            id: file.strip_suffix(".html")?.parse().ok()?,
-            show: Show {
+        ["msg", file] => {
+            let InAccount { account, id } = mail(file.strip_suffix(".html")?)?;
+            let show = Show {
                 plain: flag("plain"),
                 images: flag("images"),
                 quotes: flag("quotes"),
-            },
-            lang: query
+            };
+            let lang = query
                 .split('&')
                 .find_map(|kv| kv.strip_prefix("lang="))
-                .map(str::to_owned),
-        }),
-        ["draft-cid", id, cid] if !cid.is_empty() => Some(Route::DraftCid {
-            id: id.parse().ok()?,
-            cid: percent_decode(cid)?,
-        }),
-        ["att", id, idx] => Some(Route::Att {
-            id: id.parse().ok()?,
-            idx: idx.parse().ok()?,
-        }),
-        ["remote", id, n] => Some(Route::Remote {
-            id: id.parse().ok()?,
-            n: n.parse().ok()?,
-        }),
+                .map(str::to_owned);
+            Some((account, Route::Msg { id, show, lang }))
+        }
+        ["draft-cid", id, cid] if !cid.is_empty() => {
+            let InAccount { account, id } = id.parse().ok()?;
+            let cid = percent_decode(cid)?;
+            Some((account, Route::DraftCid { id, cid }))
+        }
+        ["att", id, idx] => {
+            let InAccount { account, id } = mail(id)?;
+            let idx = idx.parse().ok()?;
+            Some((account, Route::Att { id, idx }))
+        }
+        ["remote", id, n] => {
+            let InAccount { account, id } = mail(id)?;
+            let n = n.parse().ok()?;
+            Some((account, Route::Remote { id, n }))
+        }
         _ => None,
     }
 }
@@ -184,6 +192,15 @@ where
     Ok(Some(t.body))
 }
 
+/// Answers a request of the window from the account it names.
+pub async fn serve(state: &AppState, uri: &str, range: Option<&str>) -> Response<Vec<u8>> {
+    let asked = parse_route(uri).and_then(|(no, route)| Some((state.service(no)?, route)));
+    match asked {
+        Some((svc, route)) => respond(&svc, route, range).await,
+        None => status_only(StatusCode::NOT_FOUND),
+    }
+}
+
 /// Answers one request. Async because `remote` may fetch and an uncached
 /// message body is downloaded first.
 pub async fn respond<S>(
@@ -241,51 +258,43 @@ mod tests {
 
     #[test]
     fn parses_routes() {
-        assert_eq!(
-            parse_route("mail://localhost/msg/12.html?plain=1&images=0"),
-            Some(Route::Msg {
-                id: 12,
-                show: Show {
-                    plain: true,
-                    images: false,
-                    quotes: false
+        let second = AccountNo::new(2).unwrap();
+        let show = |plain| Show {
+            plain,
+            ..Show::default()
+        };
+        let msg = |plain| Route::Msg {
+            id: 12,
+            show: show(plain),
+            lang: None,
+        };
+        for (path, route) in [
+            ("msg/2-12.html?plain=1&images=0", msg(true)),
+            ("msg/2-12.html", msg(false)),
+            (
+                "draft-cid/2-7/ab%40roligmail",
+                Route::DraftCid {
+                    id: 7,
+                    cid: "ab@roligmail".into(),
                 },
-                lang: None,
-            })
-        );
-        assert_eq!(
-            parse_route("mail://localhost/msg/12.html"),
-            Some(Route::Msg {
-                id: 12,
-                show: Show {
-                    plain: false,
-                    images: false,
-                    quotes: false
-                },
-                lang: None,
-            })
-        );
-        assert_eq!(
-            parse_route("mail://localhost/draft-cid/7/ab%40roligmail"),
-            Some(Route::DraftCid {
-                id: 7,
-                cid: "ab@roligmail".into()
-            })
-        );
-        assert_eq!(
-            parse_route("mail://localhost/att/12/3"),
-            Some(Route::Att { id: 12, idx: 3 })
-        );
-        assert_eq!(
-            parse_route("mail://localhost/remote/12/0"),
-            Some(Route::Remote { id: 12, n: 0 })
-        );
+            ),
+            ("att/2-12/3", Route::Att { id: 12, idx: 3 }),
+            ("remote/2-12/0", Route::Remote { id: 12, n: 0 }),
+        ] {
+            let uri = format!("mail://localhost/{path}");
+            assert_eq!(parse_route(&uri), Some((second, route)), "{path}");
+        }
         for bad in [
-            "mail://localhost/msg/x.html",
-            "mail://localhost/att/12",
-            "mail://localhost/cid/12/a",
-            "mail://evil/msg/1.html",
+            "mail://localhost/msg/2-x.html",
+            "mail://localhost/att/2-12",
+            "mail://localhost/cid/2-12/a",
+            "mail://evil/msg/2-1.html",
             "mail://localhost/../etc",
+            // No account.
+            "mail://localhost/msg/12.html",
+            "mail://localhost/att/12/3",
+            "mail://localhost/remote/12/0",
+            "mail://localhost/draft-cid/7/a",
         ] {
             assert_eq!(parse_route(bad), None, "{bad}");
         }
@@ -307,8 +316,8 @@ mod tests {
         svc.get_message_body(1).await.unwrap();
         assert_eq!(svc.message_language(1).unwrap().as_deref(), Some("nb"));
 
-        let url = "mail://localhost/msg/1.html?plain=0&images=0&quotes=0&lang=en";
-        let get = || respond(&svc, parse_route(url).unwrap(), None);
+        let url = "mail://localhost/msg/1-1.html?plain=0&images=0&quotes=0&lang=en";
+        let get = || respond(&svc, parse_route(url).unwrap().1, None);
         assert_eq!(get().await.status(), 404);
         let mut asked = 0;
         for _ in 0..2 {

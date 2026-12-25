@@ -49,7 +49,7 @@ beforeEach(() => {
     send[name] ??= cb;
     return Promise.resolve(() => {});
   });
-  vi.spyOn(api, 'account').mockResolvedValue('u@example.com');
+  vi.spyOn(api, 'account').mockResolvedValue({ number: 1, email: 'u@example.com' });
   vi.spyOn(api, 'unreadCounts').mockResolvedValue({ primary: 0, promotions: 0, spam: 0 });
   vi.spyOn(api, 'listThreads').mockResolvedValue([]);
   vi.spyOn(api, 'listDrafts').mockResolvedValue([]);
@@ -60,7 +60,7 @@ afterEach(() => vi.restoreAllMocks());
 
 test('signed_out_before_the_window_listened_shows_the_banner', async () => {
   const state = vi.spyOn(api, 'health').mockResolvedValue(health({ kind: 'signed_out' }));
-  vi.spyOn(api, 'signIn').mockResolvedValue('u@example.com');
+  vi.spyOn(api, 'signIn').mockResolvedValue({ number: 1, email: 'u@example.com' });
   render(App);
   await flush();
   expect(screen.getByText(strings.signedOut)).toBeTruthy();
@@ -83,8 +83,8 @@ test('signed_out_before_the_window_listened_shows_the_banner', async () => {
 test('a_refused_app_password_is_asked_for_again_over_the_window', async () => {
   const state = vi.spyOn(api, 'health').mockResolvedValue(health({ kind: 'signed_out' }));
   vi.spyOn(api, 'signInWays').mockResolvedValue({ google: true, appPassword: true });
-  const google = vi.spyOn(api, 'signIn').mockResolvedValue('u@example.com');
-  const signIn = vi.spyOn(api, 'signInAppPassword').mockResolvedValue('u@example.com');
+  const google = vi.spyOn(api, 'signIn').mockResolvedValue({ number: 1, email: 'u@example.com' });
+  const signIn = vi.spyOn(api, 'signInAppPassword').mockResolvedValue({ number: 1, email: 'u@example.com' });
   render(App);
   await flush();
   await fireEvent.click(screen.getByText(strings.signInAgain));
@@ -115,12 +115,16 @@ test('keychain_error_is_shown_until_sync_works', async () => {
   await flush();
   expect(screen.getByText(strings.initialSync)).toBeTruthy();
 
-  send['sync-status'](health({ kind: 'keychain', detail: 'locked' }));
+  send['sync-status']({ account: 2, ...health({ kind: 'keychain', detail: 'other' }) });
+  await flush();
+  expect(screen.queryByText(strings.keychainFailed('other'))).toBeNull();
+
+  send['sync-status']({ account: 1, ...health({ kind: 'keychain', detail: 'locked' }) });
   await flush();
   expect(screen.getByText(strings.keychainFailed('locked'))).toBeTruthy();
   expect(screen.queryByText(strings.initialSync)).toBeNull();
 
-  send['sync-status'](health(null));
+  send['sync-status']({ account: 1, ...health(null) });
   await flush();
   expect(screen.queryByText(strings.keychainFailed('locked'))).toBeNull();
 });
@@ -204,7 +208,7 @@ test('diagnostics_opens_from_the_tray_and_from_the_sync_line', async () => {
 
 test('diagnostics_asked_for_before_the_sign_in_opens_after_it', async () => {
   vi.mocked(api.account).mockResolvedValue(null);
-  vi.spyOn(api, 'signIn').mockResolvedValue('u@example.com');
+  vi.spyOn(api, 'signIn').mockResolvedValue({ number: 1, email: 'u@example.com' });
   vi.spyOn(api, 'health').mockResolvedValue(health(null));
   vi.spyOn(api, 'diagnostics').mockRejectedValue('not now');
   render(App);

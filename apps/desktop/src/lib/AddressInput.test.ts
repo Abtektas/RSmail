@@ -22,12 +22,12 @@ test('address_input_makes_chips_and_suggests', async () => {
     .spyOn(api, 'addressSuggestions')
     .mockResolvedValue(['Alice <alice@x.com>', 'alex@x.com']);
   const onchange = vi.fn();
-  render(AddressInput, { label: 'To', value: [], onchange });
+  render(AddressInput, { account: 2, label: 'To', value: [], onchange });
   const input = screen.getByLabelText('To') as HTMLInputElement;
 
   await fireEvent.input(input, { target: { value: 'al' } });
   await flush();
-  expect(suggest).toHaveBeenCalledWith('al');
+  expect(suggest).toHaveBeenCalledWith(2, 'al');
   await fireEvent.click(screen.getByText(chip('Alice <alice@x.com>')));
   expect(onchange).toHaveBeenLastCalledWith(['Alice <alice@x.com>']);
   expect(input.value).toBe('');
@@ -54,7 +54,7 @@ test('address_input_makes_chips_and_suggests', async () => {
 test('arrow_keys_pick_a_suggestion', async () => {
   vi.spyOn(api, 'addressSuggestions').mockResolvedValue(['Alice <alice@x.com>', 'alex@x.com']);
   const onchange = vi.fn();
-  render(AddressInput, { label: 'Cc', value: [], onchange });
+  render(AddressInput, { account: 2, label: 'Cc', value: [], onchange });
   const input = screen.getByLabelText('Cc');
   await fireEvent.input(input, { target: { value: 'al' } });
   await flush();

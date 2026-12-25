@@ -1,4 +1,4 @@
-import type { DraftDto, Id } from './api';
+import { shownAccount, type DraftDto, type Id } from './api';
 import { strings } from './strings';
 
 /** Gmail's limit on the encoded message. */
@@ -8,6 +8,7 @@ export const AUTOSAVE_MS = 2000;
 
 export function emptyDraft(): DraftDto {
   return {
+    account: shownAccount(),
     id: null,
     kind: 'new',
     to: [],

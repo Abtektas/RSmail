@@ -1,8 +1,10 @@
-//! What the window receives. Gmail ids exceed 2^53, so every id is a
-//! decimal string here.
+//! What the window receives. Every id is a string with the number of its
+//! account in front ([`InAccount`]): two accounts can hold the same one, and
+//! Gmail ids exceed 2^53.
 
 use crate::platform::notifications::Permission;
 use crate::state::SyncEvent;
+use roligmail_core::accounts::{AccountNo, InAccount};
 use roligmail_core::blobs::BlobHash;
 use roligmail_core::compose::{AttachmentRef, Draft, DraftId, DraftKind, DraftSync};
 use roligmail_core::events::{SyncHealth, SyncProblem};
@@ -13,6 +15,27 @@ use roligmail_core::store::{
     Unfinished, View,
 };
 use serde::{Deserialize, Serialize};
+
+/// A message or a thread.
+pub type MailId = InAccount<u64>;
+/// A row of the local database: a draft, a queued send or an action.
+pub type RowId = InAccount<i64>;
+
+/// `ids` without their account, which has to be `account`.
+pub fn bare<T>(account: AccountNo, ids: Vec<InAccount<T>>) -> Result<Vec<T>, String> {
+    ids.into_iter()
+        .map(|i| match i.account == account {
+            true => Ok(i.id),
+            false => Err("an id of another account".to_owned()),
+        })
+        .collect()
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+pub struct Account {
+    pub number: AccountNo,
+    pub email: String,
+}
 
 /// Which version of a mail the frame shows.
 #[derive(Deserialize, Clone, Copy)]
@@ -150,6 +173,14 @@ pub struct Health {
     pub problem: Option<Problem>,
 }
 
+/// The `sync-status` event.
+#[derive(Serialize, Clone)]
+pub struct SyncStatus {
+    pub account: AccountNo,
+    #[serde(flatten)]
+    pub health: Health,
+}
+
 /// Why sync fails: `{ kind, detail? }`.
 #[derive(Serialize, Clone)]
 #[serde(tag = "kind", content = "detail", rename_all = "snake_case")]
@@ -265,28 +296,27 @@ impl From<Permission> for PermissionName {
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Target {
-    Thread { thrid: String },
+    Thread { thrid: MailId },
     Primary,
     Diagnostics,
 }
 
-pub fn ids(v: &[u64]) -> Vec<String> {
-    v.iter().map(u64::to_string).collect()
+pub fn ids(account: AccountNo, v: &[u64]) -> Vec<MailId> {
+    v.iter().map(|id| InAccount::new(account, *id)).collect()
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Cursor {
     pub last_date: i64,
-    pub thrid: String,
+    pub thrid: MailId,
 }
 
-impl TryFrom<Cursor> for ThreadCursor {
-    type Error = String;
-    fn try_from(c: Cursor) -> Result<Self, String> {
+impl Cursor {
+    pub fn of(self, account: AccountNo) -> Result<ThreadCursor, String> {
         Ok(ThreadCursor {
-            last_date: c.last_date,
-            thrid: c.thrid.parse().map_err(|_| "bad cursor".to_owned())?,
+            last_date: self.last_date,
+            thrid: bare(account, vec![self.thrid])?[0],
         })
     }
 }
@@ -294,7 +324,7 @@ impl TryFrom<Cursor> for ThreadCursor {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Thread {
-    pub thrid: String,
+    pub thrid: MailId,
     pub last_date: i64,
     pub subject: String,
     pub participants: Vec<Sender>,
@@ -305,10 +335,10 @@ pub struct Thread {
     pub starred: bool,
 }
 
-impl From<ThreadSummary> for Thread {
-    fn from(t: ThreadSummary) -> Self {
+impl Thread {
+    pub fn new(account: AccountNo, t: ThreadSummary) -> Self {
         Thread {
-            thrid: t.thrid.to_string(),
+            thrid: InAccount::new(account, t.thrid),
             last_date: t.last_date,
             subject: t.subject,
             participants: t.participants,
@@ -324,7 +354,7 @@ impl From<ThreadSummary> for Thread {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
-    pub msgid: String,
+    pub msgid: MailId,
     pub from: Sender,
     pub to: Vec<String>,
     pub cc: Vec<String>,
@@ -336,10 +366,10 @@ pub struct Message {
     pub draft: bool,
 }
 
-impl From<MessageSummary> for Message {
-    fn from(m: MessageSummary) -> Self {
+impl Message {
+    fn new(account: AccountNo, m: MessageSummary) -> Self {
         Message {
-            msgid: m.gm_msgid.to_string(),
+            msgid: InAccount::new(account, m.gm_msgid),
             from: m.from,
             to: m.to,
             cc: m.cc,
@@ -355,20 +385,21 @@ impl From<MessageSummary> for Message {
 
 #[derive(Serialize)]
 pub struct ThreadDetailDto {
-    pub thrid: String,
+    pub thrid: MailId,
     pub subject: String,
     pub scope: ScopeName,
     /// Oldest first.
     pub messages: Vec<Message>,
 }
 
-impl From<ThreadDetail> for ThreadDetailDto {
-    fn from(t: ThreadDetail) -> Self {
+impl ThreadDetailDto {
+    pub fn new(account: AccountNo, t: ThreadDetail) -> Self {
+        let message = |m| Message::new(account, m);
         ThreadDetailDto {
-            thrid: t.thrid.to_string(),
+            thrid: InAccount::new(account, t.thrid),
             subject: t.subject,
             scope: t.scope.into(),
-            messages: t.messages.into_iter().map(Into::into).collect(),
+            messages: t.messages.into_iter().map(message).collect(),
         }
     }
 }
@@ -396,15 +427,11 @@ pub struct Attachment {
     pub risky: bool,
 }
 
-pub fn parse_id(s: &str) -> Result<u64, String> {
-    s.parse().map_err(|_| format!("bad id {s:?}"))
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Hit {
-    pub thrid: String,
-    pub msgid: String,
+    pub thrid: MailId,
+    pub msgid: MailId,
     pub from: Sender,
     pub date: i64,
     pub subject: Vec<Segment>,
@@ -412,11 +439,11 @@ pub struct Hit {
     pub has_attachments: bool,
 }
 
-impl From<SearchHit> for Hit {
-    fn from(h: SearchHit) -> Self {
+impl Hit {
+    pub fn new(account: AccountNo, h: SearchHit) -> Self {
         Hit {
-            thrid: h.thrid.to_string(),
-            msgid: h.gm_msgid.to_string(),
+            thrid: InAccount::new(account, h.thrid),
+            msgid: InAccount::new(account, h.gm_msgid),
             from: h.from,
             date: h.date,
             subject: h.subject,
@@ -426,12 +453,14 @@ impl From<SearchHit> for Hit {
     }
 }
 
-/// A draft as the window edits it. Ids are strings: JavaScript numbers
-/// lose precision above 2^53.
+/// A draft as the window edits it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DraftDto {
-    pub id: Option<String>,
+    /// The account it is written in and sent from. A draft that is not saved
+    /// yet has no id that says so.
+    pub account: AccountNo,
+    pub id: Option<RowId>,
     pub kind: DraftKind,
     pub to: Vec<String>,
     pub cc: Vec<String>,
@@ -441,7 +470,7 @@ pub struct DraftDto {
     pub text: String,
     pub in_reply_to: Option<String>,
     pub references: Option<String>,
-    pub forward_of: Option<String>,
+    pub forward_of: Option<MailId>,
     pub attachments: Vec<AttachmentDto>,
     pub updated_at: i64,
     /// The saved revision this copy started from; 0 before the first save.
@@ -493,10 +522,11 @@ impl From<AttachmentDto> for AttachmentRef {
     }
 }
 
-impl From<Draft> for DraftDto {
-    fn from(d: Draft) -> Self {
+impl DraftDto {
+    pub fn new(account: AccountNo, d: Draft) -> Self {
         DraftDto {
-            id: d.id.map(|i| i.0.to_string()),
+            account,
+            id: d.id.map(|i| InAccount::new(account, i.0)),
             kind: d.kind,
             to: d.to,
             cc: d.cc,
@@ -506,7 +536,7 @@ impl From<Draft> for DraftDto {
             text: d.text,
             in_reply_to: d.in_reply_to,
             references: d.references,
-            forward_of: d.forward_of.map(|i| i.to_string()),
+            forward_of: d.forward_of.map(|i| InAccount::new(account, i)),
             attachments: d.attachments.into_iter().map(Into::into).collect(),
             updated_at: d.updated_at,
             rev: d.rev,
@@ -519,9 +549,12 @@ impl From<Draft> for DraftDto {
 impl TryFrom<DraftDto> for Draft {
     type Error = String;
 
+    /// Fails when its ids are not all of its account.
     fn try_from(d: DraftDto) -> Result<Self, String> {
         Ok(Draft {
-            id: d.id.as_deref().map(parse_draft_id).transpose()?,
+            id: bare(d.account, d.id.into_iter().collect())?
+                .pop()
+                .map(DraftId),
             kind: d.kind,
             to: d.to,
             cc: d.cc,
@@ -531,7 +564,7 @@ impl TryFrom<DraftDto> for Draft {
             text: d.text,
             in_reply_to: d.in_reply_to,
             references: d.references,
-            forward_of: d.forward_of.as_deref().map(parse_id).transpose()?,
+            forward_of: bare(d.account, d.forward_of.into_iter().collect())?.pop(),
             attachments: d.attachments.into_iter().map(Into::into).collect(),
             updated_at: d.updated_at,
             rev: d.rev,
@@ -541,15 +574,11 @@ impl TryFrom<DraftDto> for Draft {
     }
 }
 
-pub fn parse_draft_id(s: &str) -> Result<DraftId, String> {
-    s.parse().map(DraftId).map_err(|_| format!("bad id {s:?}"))
-}
-
 /// One row of the Drafts list.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DraftSummaryDto {
-    pub id: String,
+    pub id: Option<RowId>,
     pub kind: DraftKind,
     pub to: Vec<String>,
     pub subject: String,
@@ -563,10 +592,10 @@ pub struct DraftSummaryDto {
     pub sync_error: Option<String>,
 }
 
-impl From<(Draft, DraftSync)> for DraftSummaryDto {
-    fn from((d, sync): (Draft, DraftSync)) -> Self {
+impl DraftSummaryDto {
+    pub fn new(account: AccountNo, d: Draft, sync: DraftSync) -> Self {
         DraftSummaryDto {
-            id: d.id.map(|i| i.0.to_string()).unwrap_or_default(),
+            id: d.id.map(|i| InAccount::new(account, i.0)),
             kind: d.kind,
             preview: d.preview(120),
             to: d.to,
@@ -656,13 +685,18 @@ mod tests {
         }
     }
 
+    fn second() -> AccountNo {
+        AccountNo::new(2).unwrap()
+    }
+
     #[test]
     fn draft_dto_round_trip() {
-        let dto = DraftDto::from(draft());
+        let dto = DraftDto::new(second(), draft());
         let json = serde_json::to_value(&dto).unwrap();
-        assert_eq!(json["id"], "5");
+        assert_eq!(json["account"], 2);
+        assert_eq!(json["id"], "2-5");
         assert_eq!(json["kind"], "reply_all");
-        assert_eq!(json["forwardOf"], "18446744073709551000");
+        assert_eq!(json["forwardOf"], "2-18446744073709551000");
         assert_eq!(json["inReplyTo"], "<m@x>");
         assert_eq!(json["attachments"][0]["blob"], "a".repeat(64));
         assert_eq!(json["attachments"][0]["size"], 12);
@@ -677,30 +711,59 @@ mod tests {
 
     #[test]
     fn new_draft_from_window_has_no_id() {
-        let json = serde_json::json!({
-            "id": null, "kind": "new", "to": ["a@x.com"], "cc": [], "bcc": [],
+        let mut json = serde_json::json!({
+            "account": 1, "id": null, "kind": "new", "to": ["a@x.com"], "cc": [], "bcc": [],
             "subject": "s", "html": "<p></p>", "text": "", "inReplyTo": null,
             "references": null, "forwardOf": null, "attachments": [], "updatedAt": 0
         });
-        let d = Draft::try_from(serde_json::from_value::<DraftDto>(json).unwrap()).unwrap();
+        let d = Draft::try_from(serde_json::from_value::<DraftDto>(json.clone()).unwrap()).unwrap();
         assert_eq!(d.id, None);
         assert_eq!(d.to, ["a@x.com"]);
-        let mut bad = DraftDto::from(draft());
-        bad.id = Some("x".into());
-        assert!(Draft::try_from(bad).is_err());
+        json.as_object_mut().unwrap().remove("account");
+        assert!(serde_json::from_value::<DraftDto>(json).is_err());
+    }
+
+    #[test]
+    fn a_draft_with_an_id_of_another_account_is_refused() {
+        let dto = || DraftDto::new(second(), draft());
+        let (mut id, mut original) = (dto(), dto());
+        id.id = Some(InAccount::new(AccountNo::FIRST, 5));
+        original.forward_of = Some(InAccount::new(AccountNo::FIRST, 7));
+        assert!(Draft::try_from(dto()).is_ok());
+        assert!(Draft::try_from(id).is_err());
+        assert!(Draft::try_from(original).is_err());
+    }
+
+    #[test]
+    fn sync_status_names_the_account_beside_the_health() {
+        let health = SyncHealth {
+            last_success_at: Some(5),
+            connected: true,
+            warning: None,
+            pending_bodies: 0,
+            pending_ops: 0,
+            failed_ops: 0,
+            problem: None,
+        };
+        let json = serde_json::to_value(SyncStatus {
+            account: second(),
+            health: health.into(),
+        })
+        .unwrap();
+        assert_eq!(
+            (&json["account"], &json["lastSuccessAt"]),
+            (&2.into(), &5.into())
+        );
     }
 
     #[test]
     fn draft_summary_shape() {
-        let json = serde_json::to_value(DraftSummaryDto::from((
-            draft(),
-            DraftSync {
-                synced: true,
-                ..Default::default()
-            },
-        )))
-        .unwrap();
-        assert_eq!(json["id"], "5");
+        let sync = DraftSync {
+            synced: true,
+            ..Default::default()
+        };
+        let json = serde_json::to_value(DraftSummaryDto::new(second(), draft(), sync)).unwrap();
+        assert_eq!(json["id"], "2-5");
         assert_eq!(json["subject"], "Re: hi");
         assert_eq!(json["to"][0], "Ali <ali@x.com>");
         assert_eq!(json["preview"], "hi");

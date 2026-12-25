@@ -1,8 +1,9 @@
 <script lang="ts">
+  import type { Account } from './api';
   import SignInForm from './SignInForm.svelte';
   import { strings } from './strings';
 
-  let { onsignedin }: { onsignedin: (email: string) => void } = $props();
+  let { onsignedin }: { onsignedin: (account: Account) => void } = $props();
 </script>
 
 <main data-tauri-drag-region>

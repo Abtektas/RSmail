@@ -1,6 +1,8 @@
 // Prevents an extra console window on Windows in release; harmless on macOS.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(test)]
+mod account_tests;
 mod autostart;
 mod commands;
 mod custom;
@@ -19,6 +21,7 @@ mod tray;
 mod window_state;
 mod work;
 
+use roligmail_core::accounts;
 use roligmail_core::service::{MailService, default_data_dir};
 use state::AppState;
 use tauri::{DragDropEvent, Emitter, Manager, RunEvent, WindowEvent};
@@ -76,16 +79,8 @@ fn main() {
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_owned);
             tauri::async_runtime::spawn(async move {
-                let response = match (scheme::parse_route(&uri), app.state::<AppState>().service())
-                {
-                    (Some(route), Some(svc)) => {
-                        scheme::respond(&svc, route, range.as_deref()).await
-                    }
-                    _ => tauri::http::Response::builder()
-                        .status(404)
-                        .body(Vec::new())
-                        .unwrap(),
-                };
+                let state = app.state::<AppState>();
+                let response = scheme::serve(&state, &uri, range.as_deref()).await;
                 responder.respond(response);
             });
         })
@@ -120,10 +115,20 @@ fn main() {
             custom::menu::setup(app.handle())?;
             let settings = app.state::<settings::SettingsFile>().get();
             settings.appearance.apply(app.handle());
-            // Signed in before: open the mailbox and sync. Otherwise the
-            // window shows the sign-in screen.
-            match default_data_dir().and_then(|d| MailService::open(&d)) {
-                Ok(svc) => app.state::<AppState>().start(app.handle(), svc),
+            // Signed in before: open each mailbox and sync. Without the first
+            // the window shows the sign-in screen.
+            match default_data_dir() {
+                Ok(dir) => {
+                    for number in accounts::numbers(&dir) {
+                        match MailService::open_account(&dir, number) {
+                            Ok(svc) => app.state::<AppState>().start(app.handle(), svc),
+                            // The other accounts still open.
+                            Err(e) => {
+                                tracing::warn!(class = e.class(), %number, "no mailbox opened")
+                            }
+                        }
+                    }
+                }
                 Err(e) => tracing::warn!(class = e.class(), "no mailbox opened"),
             }
             tray::refresh(app.handle());

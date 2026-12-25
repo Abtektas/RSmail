@@ -1,7 +1,7 @@
 //! Tauri commands: thin wrappers around `MailService`. Errors reach the
 //! window as strings.
 
-use crate::dto;
+use crate::dto::{self, MailId, RowId};
 use crate::logging;
 use crate::notify::Target;
 use crate::platform::macos::{sanitize_filename, set_quarantine};
@@ -9,6 +9,8 @@ use crate::platform::notifications;
 use crate::settings::SettingsFile;
 use crate::state::{AppState, Service};
 use crate::summary;
+use roligmail_core::accounts::{AccountNo, InAccount};
+use roligmail_core::compose::DraftId;
 use roligmail_core::mime::{Disposition, PartInfo};
 use roligmail_core::service::{MailService, UndoToken, default_data_dir};
 use roligmail_core::store::OutboxId;
@@ -25,8 +27,15 @@ pub fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-pub fn svc(state: &AppState) -> CmdResult<Arc<Service>> {
-    state.service().ok_or_else(|| "signed-out".to_owned())
+pub fn svc(state: &AppState, account: AccountNo) -> CmdResult<Arc<Service>> {
+    state
+        .service(account)
+        .ok_or_else(|| "signed-out".to_owned())
+}
+
+/// The service that holds `id`, and the id as that service knows it.
+pub fn of<T>(state: &AppState, id: InAccount<T>) -> CmdResult<(Arc<Service>, T)> {
+    Ok((svc(state, id.account)?, id.id))
 }
 
 /// `~/.config/mailclient/client_secret.json`, shared with `mailctl`.
@@ -35,22 +44,30 @@ fn client_secret() -> Option<PathBuf> {
     p.exists().then_some(p)
 }
 
+/// The account the window shows: the first, until it can switch.
 #[tauri::command]
-pub fn account(state: State<'_, AppState>) -> Option<String> {
-    state.service().map(|s| s.email().to_owned())
+pub fn account(state: State<'_, AppState>) -> Option<dto::Account> {
+    state.service(AccountNo::FIRST).map(|s| account_of(&s))
+}
+
+fn account_of(svc: &Service) -> dto::Account {
+    dto::Account {
+        number: svc.number(),
+        email: svc.email().to_owned(),
+    }
 }
 
 /// Browser sign-in; "missing-client-secret" when there is no client file, or
 /// a code of [`sign_in_error`].
 #[tauri::command]
-pub async fn sign_in(app: AppHandle, state: State<'_, AppState>) -> CmdResult<String> {
+pub async fn sign_in(app: AppHandle, state: State<'_, AppState>) -> CmdResult<dto::Account> {
     let secret = client_secret().ok_or_else(|| "missing-client-secret".to_owned())?;
     let svc = MailService::login(&default_data_dir().map_err(err)?, &secret)
         .await
         .map_err(sign_in_error)?;
-    let email = svc.email().to_owned();
+    let account = account_of(&svc);
     state.start(&app, svc);
-    Ok(email)
+    Ok(account)
 }
 
 /// Which ways to sign in the window can offer.
@@ -59,7 +76,7 @@ pub fn sign_in_ways(state: State<'_, AppState>) -> dto::SignInWays {
     dto::SignInWays {
         google: client_secret().is_some(),
         app_password: state
-            .service()
+            .service(AccountNo::FIRST)
             .is_some_and(|s| s.uses_app_password().unwrap_or(false)),
     }
 }
@@ -71,7 +88,7 @@ pub async fn sign_in_app_password(
     state: State<'_, AppState>,
     email: String,
     password: String,
-) -> CmdResult<String> {
+) -> CmdResult<dto::Account> {
     let dir = default_data_dir().map_err(err)?;
     let svc = MailService::login_app_password(&dir, &email, &password)
         .await
@@ -79,9 +96,9 @@ pub async fn sign_in_app_password(
             CoreError::Auth(AuthError::Network(_)) => "offline".into(),
             e => sign_in_error(e),
         })?;
-    let email = svc.email().to_owned();
+    let account = account_of(&svc);
     state.start(&app, svc);
-    Ok(email)
+    Ok(account)
 }
 
 /// Failures the window explains in its own words come back as a code.
@@ -96,17 +113,18 @@ fn sign_in_error(e: CoreError) -> String {
 }
 
 #[tauri::command]
-pub fn health(state: State<'_, AppState>) -> CmdResult<dto::Health> {
-    let mut h: dto::Health = svc(&state)?.health().map_err(err)?.into();
-    h.sync_busy = state.sync_busy();
-    h.problem = state.sync_problem().map(Into::into);
+pub fn health(state: State<'_, AppState>, account: AccountNo) -> CmdResult<dto::Health> {
+    let mut h: dto::Health = svc(&state, account)?.health().map_err(err)?.into();
+    let sync = state.sync(account);
+    h.sync_busy = sync.busy();
+    h.problem = sync.problem().map(Into::into);
     Ok(h)
 }
 
 /// Unread conversations for the sidebar and the inbox tabs.
 #[tauri::command]
-pub fn unread_counts(state: State<'_, AppState>) -> CmdResult<dto::Counts> {
-    let svc = svc(&state)?;
+pub fn unread_counts(state: State<'_, AppState>, account: AccountNo) -> CmdResult<dto::Counts> {
+    let svc = svc(&state, account)?;
     let n = |v: dto::ViewName| svc.unread_threads(v.into()).map_err(err);
     Ok(dto::Counts {
         primary: n(dto::ViewName::Primary)?,
@@ -120,27 +138,23 @@ pub fn unread_counts(state: State<'_, AppState>) -> CmdResult<dto::Counts> {
 #[tauri::command]
 pub fn list_threads(
     state: State<'_, AppState>,
+    account: AccountNo,
     view: dto::ViewName,
     cursor: Option<dto::Cursor>,
     limit: u32,
-    unread: Option<Vec<String>>,
+    unread: Option<Vec<MailId>>,
 ) -> CmdResult<Vec<dto::Thread>> {
-    let after = cursor.map(TryInto::try_into).transpose()?;
+    let after = cursor.map(|c| c.of(account)).transpose()?;
     let (view, limit) = (view.into(), limit.min(1000));
-    let svc = svc(&state)?;
+    let svc = svc(&state, account)?;
     let rows = match unread {
-        Some(keep) => {
-            let keep = keep
-                .iter()
-                .map(|id| dto::parse_id(id))
-                .collect::<CmdResult<Vec<_>>>()?;
-            svc.list_unread_threads(view, &keep, after, limit)
-        }
+        Some(keep) => svc.list_unread_threads(view, &dto::bare(account, keep)?, after, limit),
         None => svc.list_threads(view, after, limit),
     }
     .map_err(err)?;
     log_first_list();
-    Ok(rows.into_iter().map(Into::into).collect())
+    let row = |t| dto::Thread::new(account, t);
+    Ok(rows.into_iter().map(row).collect())
 }
 
 /// Logs once how long after process start the first list page was served
@@ -156,59 +170,60 @@ fn log_first_list() {
 }
 
 #[tauri::command]
-pub fn get_thread(state: State<'_, AppState>, thrid: String) -> CmdResult<dto::ThreadDetailDto> {
-    Ok(svc(&state)?
-        .get_thread(dto::parse_id(&thrid)?)
-        .map_err(err)?
-        .into())
+pub fn get_thread(state: State<'_, AppState>, thrid: MailId) -> CmdResult<dto::ThreadDetailDto> {
+    let (svc, id) = of(&state, thrid)?;
+    let thread = svc.get_thread(id).map_err(err)?;
+    Ok(dto::ThreadDetailDto::new(thrid.account, thread))
 }
 
 /// Queues an action on the thread's messages in `scope`; the UI updates at
-/// once. Returns the undo token (op ids as strings).
+/// once. Returns the undo token (op ids).
 #[tauri::command]
 pub fn act(
     state: State<'_, AppState>,
-    thrid: String,
+    thrid: MailId,
     scope: dto::ScopeName,
     action: dto::ActionName,
-) -> CmdResult<Vec<String>> {
-    let token = svc(&state)?
-        .act(dto::parse_id(&thrid)?, scope.into(), action.into())
-        .map_err(err)?;
-    Ok(token.0.iter().map(i64::to_string).collect())
+) -> CmdResult<Vec<RowId>> {
+    let (svc, id) = of(&state, thrid)?;
+    let UndoToken(ops) = svc.act(id, scope.into(), action.into()).map_err(err)?;
+    let op = |id| InAccount::new(thrid.account, id);
+    Ok(ops.into_iter().map(op).collect())
 }
 
 /// Puts a star on one message or takes it off.
 #[tauri::command]
-pub fn star(state: State<'_, AppState>, msgid: String, on: bool) -> CmdResult<()> {
-    svc(&state)?.star(dto::parse_id(&msgid)?, on).map_err(err)
+pub fn star(state: State<'_, AppState>, msgid: MailId, on: bool) -> CmdResult<()> {
+    let (svc, id) = of(&state, msgid)?;
+    svc.star(id, on).map_err(err)
 }
 
+/// Nothing is undone when the token mixes accounts: no action gives such one.
 #[tauri::command]
-pub fn undo(state: State<'_, AppState>, token: Vec<String>) -> CmdResult<()> {
-    let ops = token
-        .iter()
-        .map(|s| s.parse().map_err(|_| format!("bad id {s:?}")))
-        .collect::<CmdResult<Vec<i64>>>()?;
-    svc(&state)?.undo(UndoToken(ops)).map_err(err)
+pub fn undo(state: State<'_, AppState>, token: Vec<RowId>) -> CmdResult<()> {
+    let Some(account) = token.first().map(|op| op.account) else {
+        return Ok(());
+    };
+    let ops = dto::bare(account, token)?;
+    svc(&state, account)?.undo(UndoToken(ops)).map_err(err)
 }
 
 /// Opening a thread marks its unread messages read.
 #[tauri::command]
-pub fn mark_read(state: State<'_, AppState>, thrid: String) -> CmdResult<()> {
-    svc(&state)?.mark_read(dto::parse_id(&thrid)?).map_err(err)
+pub fn mark_read(state: State<'_, AppState>, thrid: MailId) -> CmdResult<()> {
+    let (svc, id) = of(&state, thrid)?;
+    svc.mark_read(id).map_err(err)
 }
 
 /// Makes the body local (downloading it if needed) and reports what the
-/// toolbar shows. The frame then loads `mail://localhost/msg/<id>.html`.
+/// toolbar shows. The frame then loads `mail://localhost/msg/<msgid>.html`.
 #[tauri::command]
 pub async fn load_body(
     state: State<'_, AppState>,
     settings: State<'_, SettingsFile>,
-    msgid: String,
+    msgid: MailId,
 ) -> CmdResult<dto::BodyInfo> {
-    let svc = svc(&state)?;
-    let id = dto::parse_id(&msgid)?;
+    let (svc, id) = of(&state, msgid)?;
     let parsed = match svc.cached_body(id).map_err(err)? {
         Some(p) => p,
         None => svc.get_message_body(id).await.map_err(err)?,
@@ -237,14 +252,17 @@ pub async fn load_body(
     })
 }
 
-/// "Always show images" from this address or domain.
+/// "Always show images" from this address or domain, in the account of the
+/// mail `msgid`.
 #[tauri::command]
-pub fn allow_sender(state: State<'_, AppState>, sender: String) -> CmdResult<()> {
+pub fn allow_sender(state: State<'_, AppState>, msgid: MailId, sender: String) -> CmdResult<()> {
     let sender = sender.trim();
     if sender.is_empty() || sender.contains(char::is_whitespace) {
         return Err("bad sender".into());
     }
-    svc(&state)?.allow_sender(sender).map_err(err)
+    svc(&state, msgid.account)?
+        .allow_sender(sender)
+        .map_err(err)
 }
 
 /// Opens a link from a mail in the default browser or mail app. Only
@@ -363,6 +381,11 @@ fn is_risky(name: &str) -> bool {
     !ending.is_some_and(|e| PASSIVE.contains(&e.as_str()))
 }
 
+pub fn attachment(state: &AppState, msgid: MailId, idx: u32) -> CmdResult<(PartInfo, Vec<u8>)> {
+    let (svc, id) = of(state, msgid)?;
+    svc.attachment(id, idx).map_err(err)
+}
+
 /// Writes the part under the app cache (quarantined) and opens it: images
 /// and PDFs in Quick Look, the rest with the default app. A risky one only
 /// when the user `confirmed` it. Off the main thread: decoding and writing a
@@ -371,12 +394,11 @@ fn is_risky(name: &str) -> bool {
 pub fn open_attachment(
     app: AppHandle,
     state: State<'_, AppState>,
-    msgid: String,
+    msgid: MailId,
     idx: u32,
     confirmed: bool,
 ) -> CmdResult<()> {
-    let id = dto::parse_id(&msgid)?;
-    let (info, bytes) = svc(&state)?.attachment(id, idx).map_err(err)?;
+    let (info, bytes) = attachment(&state, msgid, idx)?;
     if is_risky(&part_name(&info)) && !confirmed {
         return Err("This file needs a confirmation.".into());
     }
@@ -385,7 +407,7 @@ pub fn open_attachment(
         .app_cache_dir()
         .map_err(err)?
         .join("attachments")
-        .join(format!("{id}-{idx}"));
+        .join(format!("{msgid}-{idx}"));
     std::fs::create_dir_all(&dir).map_err(err)?;
     let path = dir.join(part_name(&info));
     std::fs::write(&path, bytes).map_err(err)?;
@@ -411,11 +433,10 @@ pub fn open_attachment(
 pub async fn save_attachment(
     app: AppHandle,
     state: State<'_, AppState>,
-    msgid: String,
+    msgid: MailId,
     idx: u32,
 ) -> CmdResult<Option<String>> {
-    let id = dto::parse_id(&msgid)?;
-    let (info, bytes) = svc(&state)?.attachment(id, idx).map_err(err)?;
+    let (info, bytes) = attachment(&state, msgid, idx)?;
     let Some(target) = app
         .dialog()
         .file()
@@ -432,28 +453,34 @@ pub async fn save_attachment(
 
 /// Local search only; never touches the network.
 #[tauri::command]
-pub fn search_local(state: State<'_, AppState>, q: String, limit: u32) -> CmdResult<Vec<dto::Hit>> {
-    let hits = svc(&state)?.search_local(&q, limit.min(200)).map_err(err)?;
-    Ok(hits.into_iter().map(Into::into).collect())
+pub fn search_local(
+    state: State<'_, AppState>,
+    account: AccountNo,
+    q: String,
+    limit: u32,
+) -> CmdResult<Vec<dto::Hit>> {
+    let svc = svc(&state, account)?;
+    let hits = svc.search_local(&q, limit.min(200)).map_err(err)?;
+    let hit = |h| dto::Hit::new(account, h);
+    Ok(hits.into_iter().map(hit).collect())
 }
 
 /// Extra hits from Gmail (`X-GM-RAW`), skipping threads already shown.
 #[tauri::command]
 pub async fn search_server(
     state: State<'_, AppState>,
+    account: AccountNo,
     q: String,
     limit: u32,
-    exclude: Vec<String>,
+    exclude: Vec<MailId>,
 ) -> CmdResult<Vec<dto::Hit>> {
-    let exclude = exclude
-        .iter()
-        .map(|s| dto::parse_id(s))
-        .collect::<Result<Vec<_>, _>>()?;
-    let hits = svc(&state)?
+    let exclude = dto::bare(account, exclude)?;
+    let hits = svc(&state, account)?
         .search_server(&q, limit.min(200), &exclude)
         .await
         .map_err(err)?;
-    Ok(hits.into_iter().map(Into::into).collect())
+    let hit = |h| dto::Hit::new(account, h);
+    Ok(hits.into_iter().map(hit).collect())
 }
 
 // ---- Compose ----
@@ -462,12 +489,12 @@ pub async fn search_server(
 /// one if the draft changed in Gmail since the window read it: both are kept.
 #[tauri::command]
 pub fn save_draft(state: State<'_, AppState>, draft: dto::DraftDto) -> CmdResult<dto::DraftDto> {
-    let s = svc(&state)?;
+    let s = svc(&state, draft.account)?;
     let saved = s.save_draft(draft.clone().try_into()?).map_err(err)?;
     // Not read back: Gmail's version could replace the row in between, and
     // the window would take its revision for this text.
     Ok(dto::DraftDto {
-        id: Some(saved.id.0.to_string()),
+        id: Some(InAccount::new(draft.account, saved.id.0)),
         rev: saved.rev,
         ..draft
     })
@@ -480,16 +507,18 @@ pub fn quit_ready() {
 }
 
 #[tauri::command]
-pub fn get_draft(state: State<'_, AppState>, id: String) -> CmdResult<Option<dto::DraftDto>> {
-    Ok(svc(&state)?
-        .get_draft(dto::parse_draft_id(&id)?)
-        .map_err(err)?
-        .map(Into::into))
+pub fn get_draft(state: State<'_, AppState>, id: RowId) -> CmdResult<Option<dto::DraftDto>> {
+    let (svc, draft) = of(&state, id)?;
+    let draft = svc.get_draft(DraftId(draft)).map_err(err)?;
+    Ok(draft.map(|d| dto::DraftDto::new(id.account, d)))
 }
 
 #[tauri::command]
-pub fn list_drafts(state: State<'_, AppState>) -> CmdResult<Vec<dto::DraftSummaryDto>> {
-    let s = svc(&state)?;
+pub fn list_drafts(
+    state: State<'_, AppState>,
+    account: AccountNo,
+) -> CmdResult<Vec<dto::DraftSummaryDto>> {
+    let s = svc(&state, account)?;
     s.list_drafts()
         .map_err(err)?
         .into_iter()
@@ -498,34 +527,35 @@ pub fn list_drafts(state: State<'_, AppState>) -> CmdResult<Vec<dto::DraftSummar
                 Some(id) => s.draft_sync(id).map_err(err)?,
                 None => Default::default(),
             };
-            Ok((d, sync).into())
+            Ok(dto::DraftSummaryDto::new(account, d, sync))
         })
         .collect()
 }
 
 /// The compose panel closed: the draft goes to Gmail now.
 #[tauri::command]
-pub fn draft_closed(state: State<'_, AppState>, id: String) -> CmdResult<()> {
-    svc(&state)?
-        .draft_closed(dto::parse_draft_id(&id)?)
-        .map_err(err)
+pub fn draft_closed(state: State<'_, AppState>, id: RowId) -> CmdResult<()> {
+    let (svc, id) = of(&state, id)?;
+    svc.draft_closed(DraftId(id)).map_err(err)
 }
 
 /// The draft behind a message shown as a draft, if it was read already.
 #[tauri::command]
 pub fn draft_of_message(
     state: State<'_, AppState>,
-    msgid: String,
+    msgid: MailId,
 ) -> CmdResult<Option<dto::DraftDto>> {
-    let s = svc(&state)?;
-    let Some(id) = s.draft_of_message(dto::parse_id(&msgid)?).map_err(err)? else {
+    let (s, id) = of(&state, msgid)?;
+    let Some(id) = s.draft_of_message(id).map_err(err)? else {
         return Ok(None);
     };
-    Ok(s.get_draft(id).map_err(err)?.map(Into::into))
+    let draft = s.get_draft(id).map_err(err)?;
+    Ok(draft.map(|d| dto::DraftDto::new(msgid.account, d)))
 }
 
 /// Stores an image pasted into the editor. The request body is the image
-/// itself: JSON would make it several times larger.
+/// itself: JSON would make it several times larger. So the account of the
+/// draft is in the header `account`.
 #[tauri::command]
 pub fn add_inline_image(
     state: State<'_, AppState>,
@@ -534,14 +564,21 @@ pub fn add_inline_image(
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err("expected the image bytes".into());
     };
-    Ok(svc(&state)?.add_inline_image(bytes).map_err(err)?.into())
+    let account = header_account(request.headers()).ok_or("expected the account")?;
+    Ok(svc(&state, account)?
+        .add_inline_image(bytes)
+        .map_err(err)?
+        .into())
+}
+
+fn header_account(headers: &tauri::http::HeaderMap) -> Option<AccountNo> {
+    AccountNo::new(headers.get("account")?.to_str().ok()?.parse().ok()?)
 }
 
 #[tauri::command]
-pub fn discard_draft(state: State<'_, AppState>, id: String, rev: i64) -> CmdResult<()> {
-    svc(&state)?
-        .discard_draft(dto::parse_draft_id(&id)?, rev)
-        .map_err(err)
+pub fn discard_draft(state: State<'_, AppState>, id: RowId, rev: i64) -> CmdResult<()> {
+    let (svc, id) = of(&state, id)?;
+    svc.discard_draft(DraftId(id), rev).map_err(err)
 }
 
 /// A reply draft, not saved yet. `tz_offset` is the window's UTC offset in
@@ -549,43 +586,41 @@ pub fn discard_draft(state: State<'_, AppState>, id: String, rev: i64) -> CmdRes
 #[tauri::command]
 pub async fn new_reply(
     state: State<'_, AppState>,
-    msgid: String,
+    msgid: MailId,
     all: bool,
     tz_offset: i32,
 ) -> CmdResult<dto::DraftDto> {
-    let s = svc(&state)?;
-    Ok(s.new_reply(dto::parse_id(&msgid)?, all, tz_offset)
-        .await
-        .map_err(err)?
-        .into())
+    let (s, id) = of(&state, msgid)?;
+    let draft = s.new_reply(id, all, tz_offset).await.map_err(err)?;
+    Ok(dto::DraftDto::new(msgid.account, draft))
 }
 
 #[tauri::command]
 pub async fn new_forward(
     state: State<'_, AppState>,
-    msgid: String,
+    msgid: MailId,
     tz_offset: i32,
 ) -> CmdResult<dto::DraftDto> {
-    let s = svc(&state)?;
-    Ok(s.new_forward(dto::parse_id(&msgid)?, tz_offset)
-        .await
-        .map_err(err)?
-        .into())
+    let (s, id) = of(&state, msgid)?;
+    let draft = s.new_forward(id, tz_offset).await.map_err(err)?;
+    Ok(dto::DraftDto::new(msgid.account, draft))
 }
 
 /// Reads files the user dropped on the window; only their paths cross the
 /// bridge. Any other path is refused: the window must not be able to read
-/// files the user did not hand over.
+/// files the user did not hand over. The copies are kept in `account`, where
+/// the draft is.
 #[tauri::command]
 pub fn attach_files(
     state: State<'_, AppState>,
+    account: AccountNo,
     paths: Vec<String>,
 ) -> CmdResult<Vec<dto::AttachmentDto>> {
     let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
     if !state.all_dropped(&paths) {
         return Err("only files dropped on the window can be attached".into());
     }
-    Ok(svc(&state)?
+    Ok(svc(&state, account)?
         .attach_files(paths)
         .map_err(err)?
         .into_iter()
@@ -599,6 +634,7 @@ pub fn attach_files(
 pub async fn pick_attachments(
     app: AppHandle,
     state: State<'_, AppState>,
+    account: AccountNo,
 ) -> CmdResult<Vec<dto::AttachmentDto>> {
     let Some(picked) = app.dialog().file().blocking_pick_files() else {
         return Ok(Vec::new());
@@ -607,7 +643,7 @@ pub async fn pick_attachments(
         .into_iter()
         .map(|f| f.into_path().map_err(err))
         .collect::<CmdResult<Vec<_>>>()?;
-    Ok(svc(&state)?
+    Ok(svc(&state, account)?
         .attach_files(paths)
         .map_err(err)?
         .into_iter()
@@ -623,36 +659,37 @@ pub async fn pick_attachments(
 pub fn send(
     state: State<'_, AppState>,
     settings: State<'_, SettingsFile>,
-    draft_id: String,
+    draft_id: RowId,
     rev: i64,
     again: bool,
-) -> CmdResult<(String, i64)> {
+) -> CmdResult<(RowId, i64)> {
     let undo_secs = settings.get().undo_secs();
-    let out = svc(&state)?
-        .send(dto::parse_draft_id(&draft_id)?, rev, again, undo_secs)
-        .map_err(err)?;
-    Ok((out.0.to_string(), undo_secs))
+    let (svc, id) = of(&state, draft_id)?;
+    let out = svc.send(DraftId(id), rev, again, undo_secs).map_err(err)?;
+    Ok((InAccount::new(draft_id.account, out.0), undo_secs))
 }
 
 #[tauri::command]
-pub fn cancel_send(state: State<'_, AppState>, outbox_id: String) -> CmdResult<bool> {
-    let id = outbox_id
-        .parse()
-        .map_err(|_| format!("bad id {outbox_id:?}"))?;
-    svc(&state)?.cancel_send(OutboxId(id)).map_err(err)
+pub fn cancel_send(state: State<'_, AppState>, outbox_id: RowId) -> CmdResult<bool> {
+    let (svc, id) = of(&state, outbox_id)?;
+    svc.cancel_send(OutboxId(id)).map_err(err)
 }
 
 #[tauri::command]
-pub fn address_suggestions(state: State<'_, AppState>, prefix: String) -> CmdResult<Vec<String>> {
-    svc(&state)?.address_suggestions(&prefix, 8).map_err(err)
+pub fn address_suggestions(
+    state: State<'_, AppState>,
+    account: AccountNo,
+    prefix: String,
+) -> CmdResult<Vec<String>> {
+    svc(&state, account)?
+        .address_suggestions(&prefix, 8)
+        .map_err(err)
 }
 
 /// The thread the window shows now: its new mail needs no notification.
 #[tauri::command]
-pub fn thread_open(state: State<'_, AppState>, thrid: Option<String>) -> CmdResult<()> {
-    let thrid = thrid.as_deref().map(dto::parse_id).transpose()?;
+pub fn thread_open(state: State<'_, AppState>, thrid: Option<MailId>) {
     state.set_open_thread(thrid);
-    Ok(())
 }
 
 /// What the last click on a notification or on "Diagnostics" in the tray
@@ -660,11 +697,12 @@ pub fn thread_open(state: State<'_, AppState>, thrid: Option<String>) -> CmdResu
 /// A thread that no longer exists opens the Primary tab.
 #[tauri::command]
 pub fn take_target(state: State<'_, AppState>) -> CmdResult<Option<dto::Target>> {
-    let svc = svc(&state)?;
+    if state.services().is_empty() {
+        return Err("signed-out".into());
+    }
+    let there = |thrid| of(&state, thrid).is_ok_and(|(svc, id)| svc.get_thread(id).is_ok());
     Ok(state.take_target().map(|target| match target {
-        Target::Thread(id) if svc.get_thread(id).is_ok() => dto::Target::Thread {
-            thrid: id.to_string(),
-        },
+        Target::Thread(thrid) if there(thrid) => dto::Target::Thread { thrid },
         Target::Diagnostics => dto::Target::Diagnostics,
         _ => dto::Target::Primary,
     }))
@@ -673,12 +711,13 @@ pub fn take_target(state: State<'_, AppState>) -> CmdResult<Option<dto::Target>>
 /// Everything on the Diagnostics screen. Off the main thread: it waits for
 /// macOS to report the notification permission.
 #[tauri::command(async)]
-pub fn diagnostics(state: State<'_, AppState>) -> CmdResult<dto::Diagnostics> {
-    let svc = svc(&state)?;
-    let history = state.sync_history();
-    let problem = state.sync_problem();
+pub fn diagnostics(state: State<'_, AppState>, account: AccountNo) -> CmdResult<dto::Diagnostics> {
+    let svc = svc(&state, account)?;
+    let sync = state.sync(account);
+    let history = sync.history();
+    let problem = sync.problem();
     let mut health: dto::Health = svc.health().map_err(err)?.into();
-    health.sync_busy = state.sync_busy();
+    health.sync_busy = sync.busy();
     // The service only knows how old the last sync is; this process knows
     // the connection itself.
     health.connected = problem.is_none() && history.first().is_some_and(|e| e.health.connected);
@@ -698,8 +737,8 @@ pub fn diagnostics(state: State<'_, AppState>) -> CmdResult<dto::Diagnostics> {
 }
 
 #[tauri::command]
-pub fn sync_now(state: State<'_, AppState>) -> CmdResult<()> {
-    match state.wake() {
+pub fn sync_now(state: State<'_, AppState>, account: AccountNo) -> CmdResult<()> {
+    match state.sync(account).wake() {
         true => Ok(()),
         false => Err("sync is not running".into()),
     }

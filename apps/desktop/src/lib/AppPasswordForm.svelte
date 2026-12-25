@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api } from './api';
+  import { api, type Account } from './api';
   import { signInError } from './signInError';
   import { strings } from './strings';
 
@@ -8,7 +8,7 @@
     email = null,
     busy = $bindable(false),
     onsignedin,
-  }: { email?: string | null; busy?: boolean; onsignedin: (email: string) => void } = $props();
+  }: { email?: string | null; busy?: boolean; onsignedin: (account: Account) => void } = $props();
   const text = strings.appPassword;
   let typed = $state('');
   let password = $state('');

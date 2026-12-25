@@ -9,9 +9,12 @@ use crate::platform::macos::on_fullscreen_exit;
 use crate::preferences::{self, Change};
 use crate::settings::{self, SettingsFile};
 use crate::state::AppState;
+use roligmail_core::accounts::AccountNo;
 use roligmail_core::service::default_data_dir;
 use roligmail_core::store::{Category, View};
+use serde::Deserialize;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::image::Image;
@@ -69,30 +72,42 @@ fn count_text(unread: u32) -> Option<String> {
     (unread > 0).then(|| unread.to_string())
 }
 
-/// What the warning look depends on.
-#[derive(Default, Clone, Copy)]
-struct Status {
+/// What the warning look depends on, for each account.
+#[derive(Default)]
+struct Status(BTreeMap<AccountNo, Trouble>);
+
+#[derive(Default)]
+struct Trouble {
     problem: bool,
     warning: bool,
     busy: bool,
 }
 
 impl Status {
+    /// The payload of an event, and what is known of the account it names.
+    fn read(&mut self, payload: &str) -> Option<(Value, &mut Trouble)> {
+        let v: Value = serde_json::from_str(payload).ok()?;
+        let account = AccountNo::deserialize(&v["account"]).ok()?;
+        Some((v, self.0.entry(account).or_default()))
+    }
+
     /// Takes the payload of a `sync-status` event.
     fn sync_status(&mut self, payload: &str) {
-        let v: Value = serde_json::from_str(payload).unwrap_or_default();
-        self.problem = !v["problem"].is_null();
-        self.warning = !v["warning"].is_null();
+        if let Some((v, of)) = self.read(payload) {
+            of.problem = !v["problem"].is_null();
+            of.warning = !v["warning"].is_null();
+        }
     }
 
     /// Takes the payload of a `sync-busy` event.
     fn sync_busy(&mut self, payload: &str) {
-        let v: Value = serde_json::from_str(payload).unwrap_or_default();
-        self.busy = v["busy"] == true;
+        if let Some((v, of)) = self.read(payload) {
+            of.busy = v["busy"] == true;
+        }
     }
 
-    fn warns(self) -> bool {
-        self.problem || self.warning || self.busy
+    fn warns(&self) -> bool {
+        self.0.values().any(|t| t.problem || t.warning || t.busy)
     }
 }
 
@@ -131,7 +146,7 @@ fn triangle(x: i32, y: i32) -> bool {
     inside && !mark
 }
 
-/// Shows the unread count of the open mailbox in the tray and the Dock.
+/// Shows the unread count of all accounts in the tray and the Dock.
 pub fn refresh(app: &AppHandle) {
     update(app, |_| {});
 }
@@ -146,11 +161,12 @@ fn update(app: &AppHandle, change: impl FnOnce(&mut Status)) {
         // One at a time, so an older count cannot replace a newer one.
         static ORDER: Mutex<()> = Mutex::new(());
         let _order = ORDER.lock().unwrap();
-        let text = app
-            .state::<AppState>()
-            .service()
-            .and_then(|s| s.unread_threads(View::Inbox(Category::Primary)).ok())
-            .and_then(count_text);
+        let services = app.state::<AppState>().services();
+        let unread = services
+            .iter()
+            .filter_map(|s| s.unread_threads(View::Inbox(Category::Primary)).ok())
+            .sum();
+        let text = count_text(unread);
         let warns = app.state::<Mutex<Status>>().lock().unwrap().warns();
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
@@ -305,16 +321,26 @@ mod tests {
     fn warns_while_sync_has_a_problem_a_warning_or_is_busy() {
         let mut s = Status::default();
         assert!(!s.warns());
-        s.sync_status(r#"{"warning":null,"problem":{"kind":"signed_out"}}"#);
+        s.sync_status(r#"{"account":1,"warning":null,"problem":{"kind":"signed_out"}}"#);
         assert!(s.warns());
-        s.sync_status(r#"{"warning":"Never synced","problem":null}"#);
+        s.sync_status(r#"{"account":1,"warning":"Never synced","problem":null}"#);
         assert!(s.warns());
-        s.sync_status(r#"{"warning":null,"problem":null}"#);
+        s.sync_status(r#"{"account":1,"warning":null,"problem":null}"#);
         assert!(!s.warns());
-        s.sync_busy(r#"{"busy":true}"#);
-        s.sync_status(r#"{"warning":null,"problem":null}"#);
+        s.sync_busy(r#"{"account":1,"busy":true}"#);
+        s.sync_status(r#"{"account":1,"warning":null,"problem":null}"#);
         assert!(s.warns(), "a status does not end the busy lock");
-        s.sync_busy(r#"{"busy":false}"#);
+        s.sync_busy(r#"{"account":1,"busy":false}"#);
+        assert!(!s.warns());
+    }
+
+    #[test]
+    fn an_account_that_syncs_does_not_hide_the_trouble_of_another() {
+        let mut s = Status::default();
+        s.sync_status(r#"{"account":2,"warning":null,"problem":{"kind":"signed_out"}}"#);
+        s.sync_status(r#"{"account":1,"warning":null,"problem":null}"#);
+        assert!(s.warns());
+        s.sync_status(r#"{"account":2,"warning":null,"problem":null}"#);
         assert!(!s.warns());
     }
 

@@ -63,7 +63,7 @@ const change = {
 };
 
 Object.assign(api, {
-  account: async () => 'me@x.example',
+  account: async () => ({ number: 1, email: 'me@x.example' }),
   settings: async () => [{ ...defaults, appearance }, { login: false, loginPossible: false, language: 'en' }],
   health: async () => ({ lastSuccessAt: now, connected: true, warning: null, pendingBodies: 0, syncBusy: false, pendingOps: 0, failedOps: 0, problem: null }),
   unreadCounts: async () => ({ primary: unread.size, promotions: Number(q.get('p') ?? 1823), spam: 0 }),
