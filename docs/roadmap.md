@@ -24,4 +24,5 @@ Rule: every phase starts with its own plan. Plans are written from the actual re
 - All docs in English.
 - No credentials, personal data or real mail in the repo or its history (`gitleaks` in CI). The test corpus is synthetic only.
 - README with setup (own GCP client), LICENSE (MIT OR Apache-2.0), SECURITY.md.
-- GitHub Actions: `cargo fmt --check`, `clippy -D warnings`, `cargo test` on macOS, secret scan, and later signed release builds.
+- GitHub Actions: `cargo fmt --check`, `clippy -D warnings`, `cargo test` on macOS, secret scan.
+- Releases that update the app: `scripts/release.sh`, see [Updates](../README.md#updates). Written, not used yet. Open: a Developer ID certificate.

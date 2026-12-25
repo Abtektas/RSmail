@@ -1,5 +1,6 @@
 // Stands in for the Rust side: what the window asks for, with made-up mail.
-// In the address: density=compact, p=<unread promotions>, none (nothing unread), accounts=<how many> (0: signed out).
+// In the address: density=compact, p=<unread promotions>, none (nothing unread), accounts=<how many> (0: signed out),
+// update (a new version is there).
 import { mount } from 'svelte';
 import '/src/lib/theme.css';
 import App from '/src/App.svelte';
@@ -92,7 +93,7 @@ Object.assign(api, {
   signInAppPassword: async (number, email) => signIn(number, email),
   unsent: async (number) => ({ drafts: number === 1 ? ['Lunch on Sunday', ''] : [], sends: number === 1 ? ['Minutes'] : [], actions: 0 }),
   removeAccount: async (number) => void (accounts = accounts.filter((a) => a.number !== number)),
-  settings: async () => [{ ...defaults, appearance }, { login: false, loginPossible: false, language: 'en' }],
+  settings: async () => [{ ...defaults, appearance }, { login: false, loginPossible: false, language: 'en', version: '0.1.0', updates: true }],
   health,
   diagnostics: async (number) => ({ health: await health(number), history: [], actions: [], notifications: 'allowed', version: '0.0.0' }),
   syncNow: async () => {},
@@ -122,6 +123,8 @@ Object.assign(api, {
   summary: async () => ({ kind: 'none' }),
   stopSummary: async () => {},
   translationOffer: async () => null,
+  newVersion: async () => (q.has('update') ? { version: '0.2.0', installs: true, page: 'https://x.example' } : null),
+  installUpdate: async () => {},
   userCommands: async () => [[], []],
   userTheme: async () => ({ light: [], dark: [], sizes: [] }),
 });

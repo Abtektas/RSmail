@@ -116,6 +116,8 @@ export interface Settings {
   summary: SummarySettings;
   alwaysShowImages: boolean;
   undoSendSecs: number;
+  /** Ask GitHub once a day for a new version. */
+  lookForUpdates: boolean;
 }
 
 export type SettingsChange = Partial<Settings>;
@@ -126,6 +128,16 @@ export interface Mac {
   login: boolean;
   loginPossible: boolean;
   language: string;
+  version: string;
+  /** `false`: this build does not look for new versions. */
+  updates: boolean;
+}
+
+export interface NewVersion {
+  version: string;
+  /** `false`: the user installs it, from `page`. */
+  installs: boolean;
+  page: string;
 }
 
 /** What Roligmail keeps on this Mac. */
@@ -378,6 +390,7 @@ export type EventName =
   | 'open-target'
   | 'settings-changed'
   | 'menu-command'
+  | 'update-progress'
   | 'save-now';
 
 /** The window's offset from UTC in seconds, for quote lines. */
@@ -479,6 +492,10 @@ export const api = {
   /** Those this Mac can translate now into the user's own language. */
   installedLanguages: (languages: string[]) => invoke<string[]>('installed_languages', { languages }),
   openLanguageSettings: () => invoke<void>('open_language_settings'),
+  /** `null`: this is the newest. Rejects with a sentence, like the next one. */
+  newVersion: () => invoke<NewVersion | null>('new_version'),
+  /** Restarts Roligmail when it is through. */
+  installUpdate: () => invoke<void>('install_update'),
   /** The usable commands, and a sentence on each mistake in the file. */
   userCommands: () => invoke<[UserCommand[], string[]]>('user_commands'),
   /** `null`: the user did not agree to run it. Rejects with a sentence. */

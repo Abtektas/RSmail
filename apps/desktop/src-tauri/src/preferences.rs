@@ -10,6 +10,7 @@ use crate::settings::{Appearance, Settings, SettingsFile, Summary, Translation};
 use crate::state::AppState;
 use crate::translation;
 use crate::tray;
+use crate::update;
 use roligmail_core::accounts::AccountNo;
 use roligmail_core::error::io_class;
 use roligmail_core::service::default_data_dir;
@@ -32,6 +33,7 @@ pub struct Change {
     pub summary: Option<Summary>,
     pub always_show_images: Option<bool>,
     pub undo_send_secs: Option<i64>,
+    pub look_for_updates: Option<bool>,
 }
 
 fn set<T>(value: &mut T, new: Option<T>) {
@@ -51,6 +53,7 @@ impl Change {
         set(&mut s.summary, self.summary);
         set(&mut s.always_show_images, self.always_show_images);
         set(&mut s.undo_send_secs, self.undo_send_secs);
+        set(&mut s.look_for_updates, self.look_for_updates);
     }
 }
 
@@ -91,6 +94,9 @@ pub struct Mac {
     /// `false` outside an app bundle.
     login_possible: bool,
     language: String,
+    version: &'static str,
+    /// `false` in a build that does not look for new versions.
+    updates: bool,
 }
 
 #[tauri::command]
@@ -99,6 +105,8 @@ pub fn settings(app: AppHandle, settings: State<'_, SettingsFile>) -> (Settings,
         login: autostart::is_on(&app),
         login_possible: autostart::running_from_bundle(),
         language: translation::system_language(),
+        version: roligmail_core::VERSION,
+        updates: update::possible(),
     };
     (settings.get(), mac)
 }

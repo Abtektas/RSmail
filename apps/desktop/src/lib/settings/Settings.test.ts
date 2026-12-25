@@ -18,6 +18,7 @@ import { emptyDraft } from '../compose';
 import { composer, openComposer } from '../composeStore';
 import ConfirmDialog from '../ConfirmDialog.svelte';
 import { strings } from '../strings';
+import { newVersion, updating } from '../updates';
 import Settings from './Settings.svelte';
 import { defaults } from './testSettings';
 
@@ -45,7 +46,7 @@ beforeEach(() => {
   saved = structuredClone(defaults);
   accounts.set([{ number: 1, email: 'u@example.com', open: true }]);
   vi.spyOn(api, 'health').mockResolvedValue(healthy);
-  vi.spyOn(api, 'settings').mockImplementation(async () => [saved, { login: false, loginPossible: true, language: 'tr' }]);
+  vi.spyOn(api, 'settings').mockImplementation(async () => [saved, { login: false, loginPossible: true, language: 'tr', version: '0.1.0', updates: true }]);
   vi.spyOn(api, 'changeSettings').mockImplementation(async (change) => {
     saved = { ...saved, ...change };
   });
@@ -110,10 +111,33 @@ test('an_older_answer_does_not_undo_a_quick_second_click', async () => {
   vi.mocked(api.settings).mockReturnValueOnce(new Promise((ok) => (answer = ok)));
   events['settings-changed']();
   await pick(text.summary.length, text.summary.lengths.long);
-  answer([old, { login: false, loginPossible: true, language: 'tr' }]);
+  answer([old, { login: false, loginPossible: true, language: 'tr', version: '0.1.0', updates: true }]);
   await flush();
   await pick(text.summary.mails, '800');
   expect(saved.summary).toMatchObject({ length: 'long', mails: 'longer' });
+});
+
+test('a_new_version_is_looked_for_and_installed', async () => {
+  const words = strings.update;
+  const look = vi.spyOn(api, 'newVersion').mockResolvedValue(null);
+  await open('general');
+  const click = async (name: string) => {
+    await fireEvent.click(screen.getByRole('button', { name }));
+    await flush();
+  };
+  await click(words.look);
+  expect(screen.getByText(words.newest)).toBeTruthy();
+  look.mockResolvedValue({ version: '0.2.0', installs: true, page: '' });
+  await click(words.look);
+  expect(screen.getByText(words.found('0.2.0'))).toBeTruthy();
+  const install = vi.spyOn(api, 'installUpdate').mockRejectedValueOnce('The download is damaged.').mockResolvedValue();
+  await click(words.install);
+  expect(screen.getByRole('alert').textContent).toBe('The download is damaged.');
+  await click(words.install);
+  expect(install).toHaveBeenCalledTimes(2);
+  expect(screen.getByText(words.busy(null))).toBeTruthy();
+  newVersion.set(null);
+  updating.set(null);
 });
 
 test('open_at_login_is_asked_of_macos', async () => {
