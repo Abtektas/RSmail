@@ -9,6 +9,8 @@ use roligmail_core::compose::{AttachmentRef, Draft, DraftId, DraftKind, mime::bu
 use roligmail_core::mime;
 
 use roligmail_core::store::{Action, Flags, Scope};
+use std::fs::File;
+use std::time::{Duration, SystemTime};
 
 const RAW: &[u8] = b"Subject: a\r\n\r\nsecret";
 
@@ -47,6 +49,24 @@ impl Env {
 
     fn clean(&mut self) -> u32 {
         self.f.store.remove_unused_blobs(&self.blobs).unwrap()
+    }
+
+    /// As if the file was attached two days ago.
+    fn age(&self, h: &BlobHash) {
+        let path = self.f.dir.path().join("blobs");
+        let path = path.join(&h.0[..2]).join(&h.0[2..4]).join(&h.0);
+        let then = SystemTime::now() - Duration::from_secs(48 * 3600);
+        File::open(path).unwrap().set_modified(then).unwrap();
+    }
+
+    fn attach(&self, bytes: &[u8]) -> AttachmentRef {
+        AttachmentRef {
+            blob: self.blobs.put(bytes).unwrap(),
+            name: "a.txt".into(),
+            mime: "text/plain".into(),
+            size: bytes.len() as u64,
+            content_id: None,
+        }
     }
 
     fn draft(&mut self, attachments: Vec<AttachmentRef>) -> (Draft, DraftId) {
@@ -108,6 +128,58 @@ fn a_file_that_a_draft_attaches_stays_until_the_draft_goes() {
     e.f.store.delete_draft(e.f.acct, draft, 1).unwrap();
     assert_eq!(e.clean(), 1);
     assert!(!e.blobs.exists(&one));
+}
+
+#[test]
+fn a_file_goes_a_day_after_the_last_draft_let_it_go() {
+    let (mut e, _, _) = env(RAW, b"Subject: b\r\n\r\nc");
+    let (a, b) = (e.attach(b"one"), e.attach(b"two"));
+    let (d, id) = e.draft(vec![a.clone(), b.clone()]);
+    let (_, other) = e.draft(vec![b.clone()]);
+    e.age(&a.blob);
+    e.age(&b.blob);
+    assert_eq!(e.clean(), 0);
+
+    // Taken out of the draft, then attached again before that is saved.
+    let without = Draft {
+        id: Some(id),
+        rev: 1,
+        attachments: vec![b.clone()],
+        ..d
+    };
+    e.f.store.save_draft(e.f.acct, &without).unwrap();
+    e.attach(b"one");
+    assert_eq!(e.clean(), 0);
+    e.age(&a.blob);
+    assert_eq!(e.clean(), 1);
+    assert!(!e.blobs.exists(&a.blob));
+
+    e.f.store.delete_draft(e.f.acct, id, 2).unwrap();
+    assert_eq!(e.clean(), 0, "the other draft has it");
+    e.f.store.delete_draft(e.f.acct, other, 1).unwrap();
+    assert_eq!(e.clean(), 1);
+    assert!(!e.blobs.exists(&b.blob));
+}
+
+#[test]
+fn the_files_of_a_sent_mail_go_but_not_one_that_is_also_a_mail() {
+    let (mut e, one, _) = env(RAW, b"Subject: b\r\n\r\nc");
+    let (file, mail) = (e.attach(b"one"), e.attach(RAW));
+    assert_eq!(mail.blob, one);
+    let (d, id) = e.draft(vec![file.clone(), mail]);
+    let built = build(&d, "me@example.com", &e.blobs, 0).unwrap();
+    let raw = e.blobs.put(&built.raw).unwrap();
+    let send =
+        e.f.store
+            .enqueue_send(e.f.acct, id, 1, &built, &raw, 0)
+            .unwrap();
+    e.age(&file.blob);
+    e.age(&one);
+    assert_eq!(e.clean(), 0);
+    e.f.store.finish_send(e.f.acct, send, 1).unwrap();
+    assert_eq!(e.clean(), 1);
+    assert!(!e.blobs.exists(&file.blob));
+    assert!(e.blobs.exists(&one));
 }
 
 #[test]

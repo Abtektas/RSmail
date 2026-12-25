@@ -23,12 +23,19 @@ use crate::{AccountId, CoreError, FolderId, Result};
 use bitflags::bitflags;
 use rusqlite::types::Value;
 use rusqlite::{
-    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+    Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
     params_from_iter,
 };
 use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 use std::path::Path;
+use std::time::Duration;
+
+/// `refcount` of a file that a draft attached and let go.
+const DRAFT_FILE: i64 = -1;
+/// Such a file stays this long after it was last attached: a composer can
+/// have it in a draft that is not saved yet.
+const DRAFT_FILE_KEEP: Duration = Duration::from_secs(24 * 3600);
 
 bitflags! {
     /// IMAP system flags we keep. Stored as an integer bit set.
@@ -522,32 +529,42 @@ impl Store {
     }
 
     /// Deletes the files of raw mails that no message has any more, because
-    /// they were deleted forever or changed. Returns how many. One that a
-    /// draft or a waiting send still needs stays until a later call.
+    /// they were deleted forever or changed, and those that drafts attached.
+    /// Returns how many. One that a draft or a waiting send still needs stays
+    /// until a later call, and so does a [`DRAFT_FILE`] added a short time ago.
     pub fn remove_unused_blobs(&mut self, blobs: &BlobStore) -> Result<u32> {
         // Most calls end here, without the write lock.
+        let due = |hash: &BlobHash, refcount: i64| {
+            refcount != DRAFT_FILE || blobs.unused_for(hash) >= DRAFT_FILE_KEEP
+        };
+        let row = |r: &Row<'_>| Ok((BlobHash(r.get(0)?), r.get::<_, i64>(1)?));
         if !self
             .conn
-            .prepare_cached("SELECT 1 FROM blobs WHERE refcount <= 0")?
-            .exists([])?
+            .prepare_cached("SELECT hash, refcount FROM blobs WHERE refcount <= 0")?
+            .query_map([], row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .iter()
+            .any(|(hash, refcount)| due(hash, *refcount))
         {
             return Ok(0);
         }
         // Held while the files go, so nothing starts to use one meanwhile.
         let tx = write_tx(&mut self.conn)?;
-        let unused: Vec<String> = tx
+        let unused: Vec<(BlobHash, i64)> = tx
             .prepare(
-                "SELECT hash FROM blobs WHERE refcount <= 0
+                "SELECT hash, refcount FROM blobs WHERE refcount <= 0
                    AND hash NOT IN (SELECT raw_blob FROM messages WHERE raw_blob IS NOT NULL)
                    AND NOT EXISTS (SELECT 1 FROM outbox WHERE raw_blob = hash
                                      AND state IN ('scheduled', 'sending'))
                    AND NOT EXISTS (SELECT 1 FROM drafts WHERE instr(attachments_json, hash))",
             )?
-            .query_map([], |r| r.get(0))?
-            .collect::<std::result::Result<_, _>>()?;
+            .query_map([], row)?
+            .collect::<rusqlite::Result<_>>()?;
         let mut removed = 0;
-        for hash in unused {
-            let hash = BlobHash(hash);
+        for (hash, refcount) in unused {
+            if !due(&hash, refcount) {
+                continue;
+            }
             if let Err(e) = blobs.remove(&hash) {
                 tracing::warn!(class = e.class(), "a mail file was not deleted");
                 continue;

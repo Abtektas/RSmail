@@ -464,6 +464,7 @@ impl Store {
             return Ok(());
         }
         if is_clean(&tx, id)? {
+            drafts::release_files(&tx, id, "")?;
             tx.execute("DELETE FROM drafts WHERE id = ?1", [id.0])?;
         } else {
             unlink(&tx, id, now)?;
