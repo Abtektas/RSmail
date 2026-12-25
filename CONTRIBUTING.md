@@ -56,7 +56,15 @@ npm ci
 npm run tauri dev
 ```
 
-Both share one local mailbox in `~/Library/Application Support/mailclient/`.
+To work on the window alone, open it in a browser with made-up mail. This needs
+no Rust, no account and no Mac:
+
+```sh
+cd apps/desktop
+npm run mock   # then open http://localhost:1430/preview/
+```
+
+`mailctl` and the app share one local mailbox in `~/Library/Application Support/mailclient/`.
 Actions such as archive and delete change the real Gmail account, so consider
 using a test account.
 
