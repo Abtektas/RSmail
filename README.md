@@ -7,8 +7,8 @@ No ads, no clutter: mail is synced into a local SQLite database,
 so reading, searching and moving between messages never waits on the network.
 
 > **Status:** early development, used by one person on one Mac. Reading,
-> triaging, writing and sending work. There is no download yet. What is tested,
-> missing and known to be wrong: [Status](#status). What comes next:
+> triaging, writing and sending work. Download: [Installing](#installing). What is
+> tested, missing and known to be wrong: [Status](#status). What comes next:
 > [Open work](docs/roadmap.md#open-work).
 
 ## Features
@@ -38,8 +38,8 @@ so reading, searching and moving between messages never waits on the network.
   Turkish, made on the Mac with Apple Intelligence. It can be wrong, and can be
   turned off.
 - Settings with every option in one place.
-- One-click updates in released versions, signed by the maintainer. There is no
-  release yet, see [Updates](#updates).
+- One-click updates in released versions, signed by the maintainer, see
+  [Updates](#updates).
 - A list of commands (⇧⌘P), your own programs and Apple Shortcuts as commands,
   and your own colours: [docs/customising.md](docs/customising.md).
 - `mailctl`, a command-line interface to the core.
@@ -85,8 +85,8 @@ Planned features and jobs to pick up are in the roadmap, under
   two. Adding, switching and removing an account, choosing the sender of a new
   mail, the account in a notification and the settings of each account have
   automated tests with made-up mail only.
-- The built Mac app since the work on Linux and Microsoft 365: on macOS only the
-  automated tests ran.
+- The built Mac app since the work on Linux and Microsoft 365: on macOS the
+  automated tests ran, and the app of release 0.1.0 started.
 - Whether the fix for quiet Gmail connections stops the dropped connections seen
   on one network. The log would say `IDLE connection failed`.
 - VoiceOver by ear, and the window's place with an external display.
@@ -98,13 +98,14 @@ Planned features and jobs to pick up are in the roadmap, under
 - Notifications since the app was renamed, and waking after a long sleep.
 - Updates: checking, downloading and replacing have automated tests, and the Linux
   app found a newer version on a local test server on 2026-12-25. No installed Mac
-  app has replaced itself yet, and `scripts/release.sh` has never run.
+  app has replaced itself yet: 0.1.0 is the first release.
 - Another person's Mac or account, an Intel Mac, and macOS versions other than
   the developer's.
 
 ### Missing
 
-- A signed and notarised download.
+- A notarised download for the Mac: macOS blocks the first start. Nor is there one
+  for Macs with an Intel chip.
 - With several accounts: one inbox and one search for all. See the
   [plan](docs/f7-accounts.md).
 - Microsoft 365: mails and drafts of more than 3 MB, with their attachments, do
@@ -118,7 +119,7 @@ Planned features and jobs to pick up are in the roadmap, under
 - Sending from another address of the same account ("Send mail as" in Gmail). Only
   a draft that was started in Gmail with such an address keeps it.
 - The window in other languages than English.
-- Windows, and a Linux package to download. On Linux there are no translations and
+- Windows, and Linux packages other than the `.deb`. On Linux there are no translations and
   summaries: macOS makes them. A local model is
   [planned](docs/f6-local-llm.md#linux-translation-and-summaries) for them; help is
   welcome.
@@ -184,6 +185,21 @@ Planned features and jobs to pick up are in the roadmap, under
 Details: [design document](docs/2026-12-10-gmail-client-design.md),
 [roadmap](docs/roadmap.md), [spike results](docs/spike-results.md).
 
+## Installing
+
+Take the file for your system from the
+[newest release](https://github.com/Abtektas/Roligmail/releases/latest).
+
+**Mac with an Apple chip.** Open `Roligmail-macos-arm64.zip`, move Roligmail to the
+Applications folder and open it. macOS blocks it, because it is not notarised by
+Apple: choose **Open Anyway** in System Settings → Privacy & Security.
+
+**Ubuntu 24.04 or later, Debian 13 or later (amd64).**
+
+```sh
+sudo apt install ./Roligmail_*_amd64.deb
+```
+
 ## Signing in
 
 **With an app password.** This is the short way and needs no Google Cloud
@@ -237,7 +253,7 @@ sh scripts/build-app.sh   # signed Roligmail.app; needs a code-signing identity
 from `/Applications`: "Open at login" remembers where the app is.
 
 Local builds are signed with one stable identity and are not notarised, because
-nothing is distributed yet. An ad-hoc signature changes with every build, so
+they are not distributed. An ad-hoc signature changes with every build, so
 macOS may treat a rebuild as another app and ask again for notification and
 Keychain access. In the [spike](docs/spike-results.md), an ad-hoc build also
 got a wrong answer to its permission request.

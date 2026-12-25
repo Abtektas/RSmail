@@ -42,5 +42,5 @@ A build signed with an "Apple Development" certificate is for that Mac only. The
 
 ## Open points that stand nowhere else
 
-- Measure the summaries again with new mails before a release. The text given to the model has changed since the first measurement ([f6-local-llm.md](docs/f6-local-llm.md)).
+- Measure the summaries again with new mails; this was not done before 0.1.0. The text given to the model has changed since the first measurement ([f6-local-llm.md](docs/f6-local-llm.md)).
 - A download for others needs a Developer ID certificate and notarisation; the maintainer decides on the Apple Developer account.
