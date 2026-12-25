@@ -1,6 +1,6 @@
 # Working on Roligmail with Claude
 
-Start with [CONTRIBUTING.md](CONTRIBUTING.md) (build, checks, pull requests), the Status section of [README.md](README.md) (tested, not tested, missing, known problems) and the [roadmap](docs/roadmap.md). Next piece of work: [several accounts](docs/f7-accounts.md).
+Start with [CONTRIBUTING.md](CONTRIBUTING.md) (build, checks, pull requests), the Status section of [README.md](README.md) (tested, not tested, missing, known problems) and the [roadmap](docs/roadmap.md). Next piece of work: [several accounts](docs/f7-accounts.md). Planned for later: [translation and summaries on Linux](docs/f6-local-llm.md#linux-translation-and-summaries).
 
 ## Rules
 

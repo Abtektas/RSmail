@@ -12,7 +12,7 @@ Design: [2026-12-10-gmail-client-design.md](2026-12-10-gmail-client-design.md). 
 | F3b Gmail drafts | Syncing drafts with Gmail Drafts, pasted inline images | A draft started on the phone can be edited in Roligmail | [design](f3b-gmail-drafts.md), acceptance open | 1 week |
 | F4 Daily use | Notifications, tray, autostart, diagnostics screen, polish | Gmail web stays closed for 1 week | separate plan | 2 weeks |
 | F5 MCP | `apps/mcp`, read-only tools | Claude can search and read mail | separate plan | 1 week |
-| F6 Local LLM | `core::ai`, summaries, classification, embedding search | The UI never waits for the LLM | [note](f6-local-llm.md) | 2 weeks |
+| F6 Local LLM | `core::ai`, summaries, classification, embedding search | The UI never waits for the LLM | [note](f6-local-llm.md); on Linux [planned](f6-local-llm.md#linux-translation-and-summaries), with translation | 2 weeks |
 | F7 Multiple accounts | Per-account sync, unified inbox | Two real accounts in daily use side by side | [plan](f7-accounts.md) | 1–2 weeks |
 
 Hardening before F3 (2026-12-14): plan, results.
