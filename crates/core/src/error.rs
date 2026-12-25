@@ -15,6 +15,10 @@ pub enum AuthError {
     /// The user cancelled or did not finish the browser sign-in.
     #[error("sign-in not completed: {0}")]
     Denied(String),
+    /// The user's organisation does not let them use the app; the number is that
+    /// of Microsoft (`AADSTS…`).
+    #[error("the organisation has not approved this app (AADSTS{0})")]
+    NeedsAdmin(u32),
     /// The user typed something that is no app password; it was not sent.
     #[error("not an app password")]
     NotAnAppPassword,
@@ -85,6 +89,7 @@ impl CoreError {
             Self::Auth(AuthError::Network(_)) => "auth network".into(),
             Self::Auth(AuthError::Keychain(_)) => "auth keychain".into(),
             Self::Auth(AuthError::Denied(_)) => "auth denied".into(),
+            Self::Auth(AuthError::NeedsAdmin(code)) => format!("auth needs_admin {code}"),
             Self::Auth(AuthError::NotAnAppPassword) => "auth not_an_app_password".into(),
             Self::Auth(AuthError::NotAnAddress) => "auth not_an_address".into(),
             Self::Auth(AuthError::PasswordRejected) => "auth password_rejected".into(),

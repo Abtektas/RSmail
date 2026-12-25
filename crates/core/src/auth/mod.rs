@@ -1,12 +1,15 @@
-//! Signing in: Google OAuth for an installed app or an app password, where
-//! the secrets are stored, and the SASL payloads used by IMAP and SMTP.
+//! Signing in: OAuth for an installed app at Google or Microsoft, or an app
+//! password, where the secrets are stored, and the SASL payloads used by IMAP and SMTP.
 
 mod login;
 mod oauth;
 mod secrets;
 
 pub use login::{AppPassword, Credential, Login};
-pub use oauth::{AccessToken, OAuthClient, SCOPE, Tokens, pkce_challenge, pkce_pair};
+pub use oauth::{
+    AccessToken, MICROSOFT_SCOPE, OAuthClient, Provider, RefreshToken, Refreshed, SCOPE, Tokens,
+    pkce_challenge, pkce_pair,
+};
 pub use secrets::{KeychainStore, MemoryStore, SecretStore};
 
 use crate::{AuthError, Result};
@@ -51,7 +54,7 @@ impl TokenManager {
     }
 
     /// Runs the browser sign-in and stores the refresh token under the
-    /// account Google reports, so a token is never filed under the wrong
+    /// account the provider reports, so a token is never filed under the wrong
     /// address. Nothing is stored for an address that `accept` refuses.
     pub async fn sign_in(
         client: OAuthClient,
@@ -81,22 +84,34 @@ impl TokenManager {
             .get(&self.secret_key())?
             .ok_or(AuthError::InvalidGrant)?;
         let fresh = self.client.refresh(&refresh).await?;
-        let token = fresh.token.clone();
-        *cached = Some(fresh);
+        if let Some(new) = &fresh.refresh_token
+            && let Err(e) = self.secrets.set(&self.secret_key(), &new.0)
+        {
+            // The old one works until its own end, and the next refresh gives
+            // another new one.
+            tracing::warn!(class = e.class(), "new refresh token not stored");
+        }
+        let token = fresh.access.token.clone();
+        *cached = Some(fresh.access);
         Ok(token)
     }
 
     fn secret_key(&self) -> String {
-        token_key(&self.email)
+        token_key(self.client.provider(), &self.email)
     }
 }
 
-fn token_key(email: &str) -> String {
-    format!("refresh_token:{email}")
+/// One address can have an account at both, so each has a name of its own.
+fn token_key(provider: Provider, email: &str) -> String {
+    match provider {
+        Provider::Google => format!("refresh_token:{email}"),
+        Provider::Microsoft => format!("microsoft_refresh_token:{email}"),
+    }
 }
 
-/// Deletes what `email` signs in with, both ways.
+/// Deletes what `email` signs in with, every way.
 pub fn forget(secrets: &dyn SecretStore, email: &str) -> Result<()> {
     secrets.delete(&login::password_key(email))?;
-    secrets.delete(&token_key(email))
+    secrets.delete(&token_key(Provider::Google, email))?;
+    secrets.delete(&token_key(Provider::Microsoft, email))
 }

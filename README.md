@@ -86,6 +86,8 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
 - A signed and notarised download.
 - With several accounts: one inbox and one search for all. See the
   [plan](docs/f7-accounts.md).
+- Microsoft 365. The core has the sign-in with Microsoft Entra ID, but nothing in
+  the app uses it yet, and it was tried against a test server only.
 - Labels, and filters like those of Gmail that sort new mail.
 - Windows, and a Linux package to download. On Linux there are no translations and
   summaries: macOS makes them.
