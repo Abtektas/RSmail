@@ -614,6 +614,25 @@ pub fn save_draft(state: State<'_, AppState>, draft: dto::DraftDto) -> CmdResult
     })
 }
 
+/// Moves a saved draft to the account `to`, which then sends it. `rev` is the
+/// revision the window shows. After an error the draft is where it was.
+#[tauri::command(async)]
+pub fn move_draft(
+    state: State<'_, AppState>,
+    id: RowId,
+    rev: i64,
+    to: AccountNo,
+) -> CmdResult<dto::DraftDto> {
+    if id.account == to {
+        return Err("the draft is in this account already".into());
+    }
+    let (from, draft) = of(&state, id)?;
+    let moved = from
+        .move_draft(DraftId(draft), rev, &*svc(&state, to)?)
+        .map_err(err)?;
+    Ok(dto::DraftDto::new(to, moved))
+}
+
 /// The window has saved every open draft, as `save-now` asked.
 #[tauri::command]
 pub fn quit_ready() {
@@ -808,7 +827,7 @@ pub fn thread_open(state: State<'_, AppState>, thrid: Option<MailId>) {
 
 /// What the last click on a notification or on "Diagnostics" in the tray
 /// opens; each click is handed out once.
-/// A thread that no longer exists opens the Primary tab.
+/// A thread that no longer exists opens the Primary tab of its account.
 #[tauri::command]
 pub fn take_target(state: State<'_, AppState>) -> CmdResult<Option<dto::Target>> {
     if state.services().is_empty() {
@@ -820,8 +839,11 @@ pub fn take_target(state: State<'_, AppState>) -> CmdResult<Option<dto::Target>>
             account: thrid.account,
             thrid,
         },
+        Target::Thread(InAccount { account, .. }) | Target::Primary(account) => {
+            dto::Target::Primary { account }
+        }
+        Target::Account(account) => dto::Target::Account { account },
         Target::Diagnostics => dto::Target::Diagnostics,
-        _ => dto::Target::Primary,
     }))
 }
 

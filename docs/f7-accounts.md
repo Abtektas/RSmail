@@ -1,6 +1,6 @@
 # F7: more than one account (plan)
 
-Status: planned on 2026-12-25. Steps 1 and 2 are built, step 2 not yet tried with a second real account; steps 3 to 5 are not built. Phase F7 of the [roadmap](roadmap.md).
+Status: planned on 2026-12-25. Steps 1 to 3 are built, steps 2 and 3 not yet tried with a second real account; steps 4 and 5 are not built. Phase F7 of the [roadmap](roadmap.md).
 
 ## Goal
 
@@ -75,6 +75,7 @@ Each step is one pull request that leaves `main` usable.
    - Until step 5, MCP and `mailctl` know account 1 only. After it is removed, they find no mail, also if another account is there.
    - Done when: a second real account syncs beside the first, both survive a restart, and removing one leaves the other unchanged.
 3. **Daily use with two accounts.** The account in a notification, one unread count in the menu bar for all, "From" in the composer, and storage, allowed senders, diagnostics and "Sign in again" per account. A reply always starts from the account that got the mail.
+   - "From" can be changed in a new mail only. A saved draft then moves: it is written to the other account with its files, and after that deleted in the first, where its Gmail copy goes to Trash. If the deletion fails, the new copy is removed again, so that the mail is not in two accounts.
    - Done when: a notification of either account opens the right mail, and a reply leaves from the right address.
 4. **All inboxes, and search in all accounts.** Pages are merged by date with one cursor per account. Rows show their account. Local hits are merged; ranks of two databases are not comparable, so the order across accounts needs a decision when this step starts. Gmail's own search runs per account, and one that fails does not hide the results of the others.
    - Done when: paging through both inboxes shows every conversation once and in order, also with equal dates.

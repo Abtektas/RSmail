@@ -352,6 +352,70 @@ fn a_draft_is_discarded_only_in_its_account() {
     assert!(w.drafts(2).is_empty());
 }
 
+/// The bytes of `blob` in the files of account `n`.
+fn file(w: &Window, n: u32, blob: &str) -> Option<Vec<u8>> {
+    let folder = Path::new(&w.svc(n).db_path()).with_file_name("blobs");
+    let hash = roligmail_core::blobs::BlobHash(blob.into());
+    BlobStore::new(folder).get(&hash).ok()
+}
+
+#[test]
+fn a_new_mail_moves_to_the_other_account_with_its_files() {
+    let w = Window::new();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.txt");
+    std::fs::write(&path, "a file").unwrap();
+    for (from, to) in [(1, 2), (2, 1)] {
+        let files = w.svc(from).attach_files(vec![path.clone()]).unwrap();
+        let draft = dto::DraftDto {
+            attachments: files.into_iter().map(Into::into).collect(),
+            from: Some("alias@example.com".into()),
+            ..w.draft(from)
+        };
+        let saved = c::save_draft(w.state(), draft).unwrap();
+        let id = saved.id.unwrap();
+        // An older revision, the same account and one that is not open.
+        for (rev, to) in [
+            (saved.rev - 1, no(to)),
+            (saved.rev, no(from)),
+            (saved.rev, no(3)),
+        ] {
+            assert!(c::move_draft(w.state(), id, rev, to).is_err());
+            assert_eq!((w.drafts(from).len(), w.drafts(other(from)).len()), (1, 0));
+        }
+
+        let moved = c::move_draft(w.state(), id, saved.rev, no(to)).unwrap();
+        assert_eq!((moved.account, moved.id.unwrap().account), (no(to), no(to)));
+        assert_eq!((moved.subject, moved.to), (saved.subject, saved.to));
+        assert_eq!(moved.from, None, "an address of the old account");
+        let kept = file(&w, to, &moved.attachments[0].blob);
+        assert_eq!(kept.as_deref(), Some(b"a file".as_slice()));
+        assert!(w.drafts(from).is_empty());
+        assert_eq!(w.drafts(to), [format!("Draft of {from}")]);
+
+        c::send(w.state(), w.get(), moved.id.unwrap(), moved.rev, false).unwrap();
+        assert_eq!(w.svc(from).unfinished().unwrap(), []);
+        let queued = w.svc(to).unfinished().unwrap();
+        assert_eq!(queued.len(), 1);
+        // Out of the way of the other direction.
+        let out = c::cancel_send(w.state(), row(to, 1)).unwrap();
+        assert!(out);
+        c::discard_draft(w.state(), moved.id.unwrap(), moved.rev).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn an_answer_stays_in_the_account_that_got_the_mail() {
+    let w = Window::new();
+    let reply = c::new_reply(w.state(), mail(1, BOTH), false, 0).await;
+    let forward = c::new_forward(w.state(), mail(1, BOTH), 0).await;
+    for draft in [reply.unwrap(), forward.unwrap()] {
+        let saved = c::save_draft(w.state(), draft).unwrap();
+        assert!(c::move_draft(w.state(), saved.id.unwrap(), saved.rev, no(2)).is_err());
+    }
+    assert_eq!((w.drafts(1).len(), w.drafts(2).len()), (2, 0));
+}
+
 #[test]
 fn a_draft_of_gmail_opens_from_its_account() {
     let w = Window::new();
@@ -429,11 +493,7 @@ fn files_and_pictures_go_to_the_account_of_the_draft() {
     assert!(ask(None).is_err() && ask(Some("0")).is_err() && ask(Some("3")).is_err());
 
     for blob in [files[0].blob.clone(), image.unwrap().blob] {
-        let kept = |n: u32| {
-            let folder = Path::new(&w.svc(n).db_path()).with_file_name("blobs");
-            let hash = roligmail_core::blobs::BlobHash(blob.clone());
-            BlobStore::new(folder).get(&hash).is_ok()
-        };
+        let kept = |n| file(&w, n, &blob).is_some();
         assert_eq!((kept(1), kept(2)), (false, true));
     }
 }
@@ -553,8 +613,31 @@ fn a_clicked_notification_opens_the_mail_of_its_account() {
     };
     assert_eq!(click(there), opens);
     // The first account has no such mail, and a third is not open.
-    assert_eq!(click(mail(1, ONLY_SECOND)), dto::Target::Primary);
-    assert_eq!(click(mail(3, BOTH)), dto::Target::Primary);
+    let primary = |n| dto::Target::Primary { account: no(n) };
+    assert_eq!(click(mail(1, ONLY_SECOND)), primary(1));
+    assert_eq!(click(mail(3, BOTH)), primary(3));
+    for n in [1, 2] {
+        w.state().set_target(Target::Primary(no(n)));
+        assert_eq!(c::take_target(w.state()), Ok(Some(primary(n))));
+        w.state().set_target(Target::Account(no(n)));
+        let alone = dto::Target::Account { account: no(n) };
+        assert_eq!(c::take_target(w.state()), Ok(Some(alone)));
+    }
+}
+
+#[test]
+fn a_notification_names_its_account_when_there_are_several() {
+    let w = Window::new();
+    let name = |state: &AppState, n| crate::notify::shown_address(state, no(n));
+    for n in [1, 2] {
+        assert_eq!(name(&w.state(), n), Some(format!("user{n}@example.com")));
+    }
+    assert_eq!(name(&w.state(), 3), None);
+
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::new(dir.path().to_path_buf());
+    state.install(Arc::new(service(dir.path(), 1)));
+    assert_eq!(name(&state, 1), None);
 }
 
 #[tokio::test]

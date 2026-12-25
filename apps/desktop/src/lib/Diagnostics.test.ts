@@ -6,6 +6,7 @@ const { onEvent } = vi.hoisted(() => ({ onEvent: vi.fn() }));
 vi.mock('./api', async (orig) => ({ ...(await orig<typeof import('./api')>()), onEvent }));
 
 import { api, type Diagnostics as Data } from './api';
+import { accounts } from './accounts';
 import Diagnostics from './Diagnostics.svelte';
 import { strings } from './strings';
 
@@ -52,7 +53,10 @@ beforeEach(() => {
     return Promise.resolve(() => {});
   });
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  accounts.set([]);
+});
 
 test('a_working_sync_shows_no_problem', async () => {
   await show(fine());
@@ -118,7 +122,7 @@ test('sync_now_waits_for_the_next_word_from_sync', async () => {
   await flush();
   expect(sync).toHaveBeenCalledOnce();
   expect(button.disabled).toBe(true);
-  send['sync-status'](null);
+  send['sync-status']({ account: 1 });
   await flush();
   expect(button.disabled).toBe(false);
   expect(load).toHaveBeenCalledTimes(2);
@@ -147,4 +151,29 @@ test('a_failed_button_keeps_its_message_and_leaves_sync_alone', async () => {
   await flush();
   expect(screen.getByRole('alert').textContent).toBe('there is no log file');
   expect(screen.getByText(text.syncing)).toBeTruthy();
+});
+
+test('each_account_has_its_own_diagnostics', async () => {
+  accounts.set([
+    { number: 1, email: 'a@x.no', open: true },
+    { number: 2, email: 'b@x.no', open: true },
+  ]);
+  const sync = vi.spyOn(api, 'syncNow').mockResolvedValue();
+  let late = (_: Data) => {};
+  const load = vi.spyOn(api, 'diagnostics').mockImplementation(async (n) => ({ ...fine(), version: `of ${n}` }));
+  render(Diagnostics);
+  await flush();
+  expect(screen.getByText('of 1')).toBeTruthy();
+
+  // An answer for the account before the choice comes too late.
+  load.mockImplementationOnce(() => new Promise((ok) => (late = ok)));
+  send['outbox-changed'](null);
+  await flush();
+  await fireEvent.change(screen.getByLabelText(strings.account), { target: { value: '2' } });
+  late({ ...fine(), version: 'late' });
+  await flush();
+  expect(screen.queryByText('late')).toBeNull();
+  expect(screen.getByText('of 2')).toBeTruthy();
+  await fireEvent.click(screen.getByText(text.syncNow));
+  expect(sync).toHaveBeenCalledExactlyOnceWith(2);
 });

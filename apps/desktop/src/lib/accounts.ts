@@ -1,4 +1,4 @@
-import { get, writable } from 'svelte/store';
+import { derived, get, writable } from 'svelte/store';
 import { api, type Account, type AccountNo, type Unsent } from './api';
 import { closeComposer, composer, saveAll } from './composeStore';
 import { confirm } from './ConfirmDialog.svelte';
@@ -7,6 +7,9 @@ import { showToast } from './toast';
 
 /** Every account on this Mac, in order. */
 export const accounts = writable<Account[]>([]);
+
+/** Those whose mail can be shown. */
+export const openAccounts = derived(accounts, (all) => all.filter((a) => a.open));
 
 /** The sign-in over the window: `again` for that account, or `null` for a new one. */
 export const signingIn = writable<{ again: Account | null } | null>(null);

@@ -61,7 +61,6 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
 | Translation | Turkish and Norwegian to English in the built app |
 | MCP server while the app is syncing | About 850 calls on a real mailbox during a full sync of 37 seconds, on 2026-12-25: no errors |
 | Summaries | 45 real mails: 40 had the right sender and main point, 5 had a wrong fact |
-
 | Linux | The built app on Ubuntu 24.04 (X11) with made-up mail, on 2026-12-25: reading a hostile mail without a request to its server, saving a draft on quit, a notification and a click on it, open at login, dark theme; the sign-in store with GNOME Keyring |
 
 ### Not tested
@@ -69,8 +68,10 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
 - Linux: sign-in, sync and sending with a real account, attachments, Wayland, a
   tray in GNOME or KDE, KWallet, waking from sleep, an ARM computer, and other
   distributions than Ubuntu 24.04.
-- Several accounts: adding, switching and removing have automated tests with
-  made-up mail only, not yet a second real account, the Keychain or the built app.
+- Several accounts: no second real account was tried yet, nor the Keychain with
+  two. Adding, switching and removing an account, choosing the sender of a new
+  mail, the account in a notification and the settings of each account have
+  automated tests with made-up mail only.
 - A star set in Gmail that shows up here.
 - Sending after a sign-in with an app password.
 - Dropping a file on the composer, and "Sign in again" with a real account.
@@ -83,8 +84,8 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
 ### Missing
 
 - A signed and notarised download.
-- With several accounts: one inbox and one search for all, the account in a
-  notification, and a choice of sender. See the [plan](docs/f7-accounts.md).
+- With several accounts: one inbox and one search for all. See the
+  [plan](docs/f7-accounts.md).
 - Labels, and filters like those of Gmail that sort new mail.
 - Windows, and a Linux package to download. On Linux there are no translations and
   summaries: macOS makes them.

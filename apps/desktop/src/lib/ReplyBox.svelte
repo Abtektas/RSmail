@@ -84,7 +84,7 @@
   }
   onMount(start);
 
-  function reload(draft: DraftDto, caret: number | null) {
+  function reload(draft: DraftDto, caret?: number | null) {
     if (!current) return;
     current = { ...current, draft, quote: splitQuote(draft.html).quote, n: current.n + 1, unsaved: false, caret };
   }

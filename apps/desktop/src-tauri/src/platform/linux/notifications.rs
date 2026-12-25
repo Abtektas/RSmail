@@ -112,8 +112,8 @@ pub fn post(note: &Note, sound: bool) {
         return tracing::warn!("notification not posted: the desktop did not answer");
     };
     let body = match desktop.markup {
-        true => escaped(&note.body),
-        false => note.body.clone(),
+        true => escaped(&text(note)),
+        false => text(note),
     };
     let mut hints: HashMap<&str, Value<'_>> = HashMap::new();
     hints.insert("category", "email.arrived".into());
@@ -145,6 +145,14 @@ pub fn post(note: &Note, sound: bool) {
     });
     if sent.is_err() {
         tracing::warn!("notification not posted");
+    }
+}
+
+/// Linux has no place for a subtitle: it is the first line of the body.
+fn text(note: &Note) -> String {
+    match &note.subtitle {
+        Some(subtitle) => format!("{subtitle}\n{}", note.body),
+        None => note.body.clone(),
     }
 }
 
@@ -181,6 +189,19 @@ mod tests {
     #[test]
     fn permission_is_unavailable_in_a_development_build() {
         assert_eq!(permission(), Permission::Unavailable);
+    }
+
+    #[test]
+    fn the_account_is_the_first_line() {
+        let mut note = Note {
+            id: "1-7".into(),
+            title: "Alice".into(),
+            subtitle: None,
+            body: "Hello".into(),
+        };
+        assert_eq!(text(&note), "Hello");
+        note.subtitle = Some("me@example.com".into());
+        assert_eq!(text(&note), "me@example.com\nHello");
     }
 
     #[test]

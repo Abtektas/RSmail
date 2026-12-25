@@ -5,6 +5,8 @@
 pub struct Note {
     pub id: String,
     pub title: String,
+    /// Between the title and the body.
+    pub subtitle: Option<String>,
     pub body: String,
 }
 

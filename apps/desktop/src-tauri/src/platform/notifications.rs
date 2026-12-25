@@ -132,6 +132,9 @@ pub fn permission() -> Permission {
 pub fn post(note: &Note, sound: bool) {
     let content = UNMutableNotificationContent::new();
     content.setTitle(&NSString::from_str(&note.title));
+    if let Some(subtitle) = &note.subtitle {
+        content.setSubtitle(&NSString::from_str(subtitle));
+    }
     content.setBody(&NSString::from_str(&note.body));
     if sound {
         content.setSound(Some(&UNNotificationSound::defaultSound()));

@@ -8,7 +8,7 @@ use crate::blobs::{BlobHash, BlobStore};
 use crate::compose::import;
 use crate::compose::mime::{ComposeError, MAX_SEND_BYTES, build, random_hex};
 use crate::compose::prefill::{self, Original};
-use crate::compose::{AttachmentRef, Draft, DraftId, DraftSync, SavedDraft, mail_text};
+use crate::compose::{AttachmentRef, Draft, DraftId, DraftKind, DraftSync, SavedDraft, mail_text};
 use crate::events::{CoreEvent, EventBus, SyncHealth};
 use crate::gmail::{GmailSession, Idle, ImapOps, SpecialUse, trusted_sender};
 use crate::lock::{SyncLock, private_dir};
@@ -1120,6 +1120,38 @@ where
         self.lock().delete_draft(self.acct, id, rev)?;
         self.draft_saved.notify_one();
         Ok(())
+    }
+
+    /// Moves a new mail to the account `to`, with its files, and returns it as
+    /// it is there. `rev` is the revision the user saw. After an error it is
+    /// still here, and only here. An answer is not moved: it belongs to the
+    /// account that got the mail.
+    pub fn move_draft(&self, id: DraftId, rev: i64, to: &Self) -> Result<Draft> {
+        let draft = self.get_draft(id)?.ok_or(CoreError::NotFound)?;
+        if draft.rev != rev {
+            return Err(ComposeError::Changed.into());
+        }
+        if draft.kind != DraftKind::New || draft.in_reply_to.is_some() {
+            return Err(CoreError::Refused(
+                "an answer is sent from the account that got the mail".into(),
+            ));
+        }
+        for file in &draft.attachments {
+            to.blobs.put(&self.blobs.get(&file.blob)?)?;
+        }
+        let saved = to.save_draft(Draft {
+            id: None,
+            rev: 0,
+            // An address of the old account.
+            from: None,
+            ..draft
+        })?;
+        if let Err(e) = self.discard_draft(id, rev) {
+            // In both accounts it could go out twice.
+            to.discard_draft(saved.id, saved.rev)?;
+            return Err(e);
+        }
+        to.get_draft(saved.id)?.ok_or(CoreError::NotFound)
     }
 
     /// A reply (or reply all) draft, not yet saved. The original body is

@@ -432,7 +432,7 @@ mod tests {
     fn a_clicked_target_is_handed_out_once() {
         let state = AppState::default();
         assert_eq!(state.take_target(), None);
-        state.set_target(Target::Primary);
+        state.set_target(Target::Primary(AccountNo::FIRST));
         state.set_target(Target::Thread(mail(7)));
         assert_eq!(state.take_target(), Some(Target::Thread(mail(7))));
         assert_eq!(state.take_target(), None);

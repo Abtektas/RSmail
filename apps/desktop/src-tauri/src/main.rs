@@ -162,6 +162,7 @@ fn main() {
             commands::search_local,
             commands::search_server,
             commands::save_draft,
+            commands::move_draft,
             commands::get_draft,
             commands::list_drafts,
             commands::discard_draft,

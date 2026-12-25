@@ -562,3 +562,76 @@ test('with_two_accounts_the_sender_is_shown', async () => {
   expect(container.textContent).not.toContain('u1@x.com');
   accounts.set([]);
 });
+
+describe('with two accounts', () => {
+  const both = [
+    { number: 1, email: 'a@x.no', open: true },
+    { number: 2, email: 'b@x.no', open: true },
+  ];
+  beforeEach(() => accounts.set(both));
+  afterEach(() => accounts.set([]));
+  const field = () => screen.queryByLabelText(strings.from) as HTMLSelectElement | null;
+  const choose = async (number: number) => {
+    await fireEvent.change(field()!, { target: { value: String(number) } });
+    await flush();
+  };
+
+  test('an_empty_mail_changes_its_sender_without_a_draft', async () => {
+    const move = vi.spyOn(api, 'moveDraft');
+    const onreload = vi.fn();
+    render(Composer, { draft: emptyDraft(), onClose: vi.fn(), onreload });
+    await flush();
+    await choose(2);
+    expect(onreload).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ account: 2, id: null }));
+    expect(move).not.toHaveBeenCalled();
+    expect(api.saveDraft).not.toHaveBeenCalled();
+  });
+
+  test('what_was_typed_is_saved_and_then_moves', async () => {
+    const moved = { ...emptyDraft(), account: 2, id: '2-1', rev: 1 };
+    const move = vi.spyOn(api, 'moveDraft').mockResolvedValue(moved);
+    vi.mocked(api.saveDraft).mockImplementation(async (d) => ({ ...d, id: '1-7', rev: 4 }));
+    const onreload = vi.fn();
+    const { unmount } = render(Composer, { draft: { ...emptyDraft(), from: 'alias@x.no' }, onClose: vi.fn(), onreload });
+    await flush();
+    expect(field()!.selectedOptions[0].textContent).toBe('alias@x.no');
+    await fireEvent.input(screen.getByLabelText(strings.subject), { target: { value: 'Hi' } });
+    await choose(2);
+    expect(api.saveDraft).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ account: 1, subject: 'Hi' }));
+    expect(move).toHaveBeenCalledExactlyOnceWith('1-7', 4, 2);
+    expect(onreload).toHaveBeenCalledExactlyOnceWith(moved);
+    unmount();
+    await flush();
+    expect(api.saveDraft).toHaveBeenCalledTimes(1);
+  });
+
+  test('a_mail_that_did_not_move_stays_with_its_old_sender', async () => {
+    vi.spyOn(api, 'moveDraft').mockRejectedValue('disk full');
+    const send = vi.spyOn(api, 'send').mockResolvedValue(['1-1', 10]);
+    const onreload = vi.fn();
+    const draft = { ...emptyDraft(), id: '1-7', to: ['c@x.no'] };
+    vi.spyOn(api, 'getDraft').mockResolvedValue(draft);
+    render(Composer, { draft, onClose: vi.fn(), onreload });
+    await flush();
+    await choose(2);
+    expect(screen.getByText('disk full')).toBeTruthy();
+    expect(field()!.value).toBe('1');
+    expect(onreload).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByRole('button', { name: strings.send }));
+    await flush();
+    expect(send).toHaveBeenCalledWith('1-7', 0, false);
+  });
+
+  test('an_answer_and_a_single_account_have_no_choice', async () => {
+    const props = { onClose: vi.fn(), onreload: vi.fn() };
+    const answer = render(Composer, { draft: { ...emptyDraft(), kind: 'reply', inReplyTo: '<m@x>' }, ...props });
+    await flush();
+    expect(field()).toBeNull();
+    expect(screen.getByText(strings.fromAddress('a@x.no'))).toBeTruthy();
+    answer.unmount();
+    accounts.set([both[0], { ...both[1], open: false }]);
+    render(Composer, { draft: emptyDraft(), ...props });
+    await flush();
+    expect(field()).toBeNull();
+  });
+});

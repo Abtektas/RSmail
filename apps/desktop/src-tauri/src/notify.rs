@@ -9,7 +9,7 @@ use crate::platform::notifications::{self, Note};
 use crate::settings::SettingsFile;
 use crate::state::{AppState, Service};
 use crate::tray;
-use roligmail_core::accounts::{AccountNo, InAccount};
+use roligmail_core::accounts::{self, AccountNo, InAccount};
 use roligmail_core::compose::prefill::mailbox_key;
 use roligmail_core::events::SyncProblem;
 use roligmail_core::store::{Category, InboxMessage, Sender, View};
@@ -23,6 +23,8 @@ const MOST_AT_ONCE: usize = 3;
 const APP: &str = "Roligmail";
 const SUMMARY: &str = "new-mail";
 const SIGNED_OUT: &str = "signed-out";
+/// The id of the draft follows.
+const SEND_FAILED: &str = "send-failed-";
 
 const PRIMARY: View = View::Inbox(Category::Primary);
 
@@ -30,7 +32,10 @@ const PRIMARY: View = View::Inbox(Category::Primary);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     Thread(MailId),
-    Primary,
+    /// The Primary tab of an account.
+    Primary(AccountNo),
+    /// An account, for a notification that is not about its new mail.
+    Account(AccountNo),
     /// Asked for in the tray menu, not by a notification.
     Diagnostics,
 }
@@ -54,7 +59,9 @@ fn parts_of(id: &str) -> (AccountNo, &str) {
 fn target_of(id: &str) -> Option<Target> {
     let (account, name) = parts_of(id);
     match name {
-        SUMMARY => Some(Target::Primary),
+        SUMMARY => Some(Target::Primary(account)),
+        SIGNED_OUT => Some(Target::Account(account)),
+        _ if name.starts_with(SEND_FAILED) => Some(Target::Account(account)),
         _ => {
             let thrid = name.parse().ok()?;
             Some(Target::Thread(InAccount::new(account, thrid)))
@@ -97,12 +104,18 @@ fn mail_notes(
             true => (sender_text(&m.from), m.subject.clone()),
             false => (APP.into(), "New mail".into()),
         };
-        notes.push(Note { id, title, body });
+        notes.push(Note {
+            id,
+            title,
+            subtitle: None,
+            body,
+        });
     }
     if notes.len() > MOST_AT_ONCE {
         return vec![Note {
             id: note_id(account, SUMMARY),
             title: APP.into(),
+            subtitle: None,
             body: format!("{} new messages", wanted.len()),
         }];
     }
@@ -111,8 +124,9 @@ fn mail_notes(
 
 fn send_failed_note(account: AccountNo, draft_id: i64) -> Note {
     Note {
-        id: note_id(account, format!("send-failed-{draft_id}")),
+        id: note_id(account, format!("{SEND_FAILED}{draft_id}")),
         title: "Message not sent".into(),
+        subtitle: None,
         body: "Gmail refused it. The message is back in Drafts.".into(),
     }
 }
@@ -121,8 +135,18 @@ fn signed_out_note(account: AccountNo) -> Note {
     Note {
         id: note_id(account, SIGNED_OUT),
         title: "Sign-in expired".into(),
+        subtitle: None,
         body: "Sign in again to get new mail.".into(),
     }
+}
+
+/// The address that a notification of `account` shows: `None` with one account
+/// only, where there is nothing to tell apart.
+pub fn shown_address(state: &AppState, account: AccountNo) -> Option<String> {
+    let all = accounts::list(state.data_dir());
+    let several = all.len() > 1;
+    let (_, email) = all.into_iter().find(|(number, _)| *number == account)?;
+    several.then_some(email)
 }
 
 enum Event {
@@ -193,7 +217,7 @@ pub fn follow(app: &AppHandle, account: AccountNo, event: &Outgoing) {
 fn handle(app: &AppHandle, account: AccountNo, event: Event) {
     let settings = app.state::<SettingsFile>().get();
     let service = app.state::<AppState>().service(account);
-    let notes = match event {
+    let mut notes = match event {
         Event::ThreadsChanged(ids) => {
             if let Some(svc) = service {
                 withdraw_read(&svc, &ids);
@@ -222,9 +246,14 @@ fn handle(app: &AppHandle, account: AccountNo, event: Event) {
             mail_notes(&new, (account, svc.email()), thread_in_sight(app), show)
         }
     };
-    notes
-        .iter()
-        .for_each(|n| notifications::post(n, settings.notification_sound));
+    if notes.is_empty() {
+        return;
+    }
+    let address = shown_address(&app.state::<AppState>(), account);
+    for note in &mut notes {
+        note.subtitle.clone_from(&address);
+        notifications::post(note, settings.notification_sound);
+    }
 }
 
 /// Withdraws every notification of an account that was removed.
@@ -308,6 +337,7 @@ mod tests {
         Note {
             id: id.into(),
             title: title.into(),
+            subtitle: None,
             body: body.into(),
         }
     }
@@ -390,9 +420,13 @@ mod tests {
             let notes = mail_notes(&[mail(u64::MAX)], (account, "me@x.no"), None, true);
             let thread = Target::Thread(InAccount::new(account, u64::MAX));
             assert_eq!(target_of(&notes[0].id), Some(thread));
-            assert_eq!(target_of(&note_id(account, SUMMARY)), Some(Target::Primary));
-            assert_eq!(target_of(&signed_out_note(account).id), None);
-            assert_eq!(target_of(&send_failed_note(account, 4).id), None);
+            assert_eq!(
+                target_of(&note_id(account, SUMMARY)),
+                Some(Target::Primary(account))
+            );
+            let alone = Some(Target::Account(account));
+            assert_eq!(target_of(&signed_out_note(account).id), alone);
+            assert_eq!(target_of(&send_failed_note(account, 4).id), alone);
         }
     }
 
