@@ -2,6 +2,9 @@
 //! call. It owns the local store, starts background sync, and serves
 //! reads, fetching what is missing on demand.
 
+mod secure;
+pub use secure::{CardKey, Correspondent, Security};
+
 use crate::accounts::{self, AccountNo, InAccount};
 use crate::auth::{AppPassword, KeychainStore, Login, OAuthClient, Provider, TokenManager};
 use crate::blobs::{BlobHash, BlobStore};
@@ -21,6 +24,7 @@ use crate::render::{self, RemotePolicy, RenderOpts, Rendered, Translate};
 use crate::repair;
 use crate::search::{SearchHit, parse_query};
 use crate::session::Session;
+use crate::smime::Opened;
 use crate::smtp::{GmailSmtp, NoSmtp, SmtpSender};
 use crate::store::{
     Action, Applied, BodyState, InboxMessage, Kept, MessageSummary, OpId, OutboxId, Scope, Store,
@@ -34,6 +38,7 @@ use crate::sync::scheduler::{
 use crate::sync::{initial, unix_now};
 use crate::translate::{self, Outcome};
 use crate::{AccountId, AuthError, CoreError, Result};
+use std::collections::VecDeque;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -58,6 +63,9 @@ pub const UNDO_SEND_SECS: i64 = 10;
 const REMOTE_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
 /// Remote image requests of one mail served at once; the rest wait.
 const REMOTE_IMAGES_AT_ONCE: usize = 6;
+
+/// Decrypted mails kept in memory; the one opened first goes first.
+const MAX_OPENED: usize = 30;
 
 type BoxFuture<S> = Pin<Box<dyn Future<Output = Result<S>> + Send>>;
 
@@ -130,6 +138,9 @@ pub struct MailService<S> {
     /// load `mail://localhost/remote/…`, at most
     /// [`REMOTE_IMAGES_AT_ONCE`] at a time.
     remote_ok: std::sync::Mutex<std::collections::HashMap<u64, Arc<tokio::sync::Semaphore>>>,
+    /// Encrypted mails that a card opened. Nowhere else: their text never
+    /// goes to the disk.
+    opened: Mutex<VecDeque<(u64, Arc<Opened>)>>,
     /// Load remote images without asking, from every sender but not in spam.
     always_images: AtomicBool,
     /// Tells the sync worker that an action or a send is waiting.
@@ -455,6 +466,7 @@ where
             cfg: SchedulerConfig::default(),
             remote: RemoteFetcher::new(),
             remote_ok: Default::default(),
+            opened: Default::default(),
             always_images: AtomicBool::new(false),
             ops_queued: Arc::new(Notify::new()),
             draft_saved: Arc::new(Notify::new()),
@@ -693,6 +705,9 @@ where
 
     /// The parsed body; downloaded now, ahead of the queue, if missing.
     pub async fn get_message_body(&self, gm_msgid: u64) -> Result<ParsedMessage> {
+        if let Some(opened) = self.opened(gm_msgid) {
+            return Ok(opened.parsed.clone());
+        }
         let (state, blob, location) = {
             let st = self.lock();
             (
@@ -729,7 +744,11 @@ where
     }
 
     /// The parsed body if it is downloaded; never touches the network.
+    /// An encrypted mail that a card opened shows what was in it.
     pub fn cached_body(&self, gm_msgid: u64) -> Result<Option<ParsedMessage>> {
+        if let Some(opened) = self.opened(gm_msgid) {
+            return Ok(Some(opened.parsed.clone()));
+        }
         let (state, blob) = {
             let st = self.lock();
             (
@@ -805,7 +824,9 @@ where
         let wanted = show_images
             || self.always_images.load(Ordering::Relaxed)
             || self.sender_trusted(gm_msgid)?;
-        let allowed = wanted && !self.in_spam(gm_msgid)?;
+        // An encrypted mail that was tampered with can send its own text away
+        // in the address of an image (EFAIL).
+        let allowed = wanted && !self.in_spam(gm_msgid)? && self.opened(gm_msgid).is_none();
         Ok(if allowed {
             RemotePolicy::Allow
         } else {
@@ -828,7 +849,11 @@ where
     }
 
     /// The language of a downloaded mail; `None` when it is not clear.
+    /// An encrypted mail is not translated: translations are stored.
     pub fn message_language(&self, gm_msgid: u64) -> Result<Option<String>> {
+        if self.opened(gm_msgid).is_some() {
+            return Ok(None);
+        }
         Ok(self
             .cached_body(gm_msgid)?
             .and_then(|parsed| translate::language(&parsed)))
@@ -844,6 +869,9 @@ where
         (source, target): (&str, &str),
         translate: &mut Translate,
     ) -> Result<Option<Outcome<Translated>>> {
+        if self.opened(gm_msgid).is_some() {
+            return Ok(None);
+        }
         let Some(parsed) = self.cached_body(gm_msgid)? else {
             return Ok(None);
         };
@@ -898,7 +926,8 @@ where
     ) -> Result<Option<summary::Request>> {
         let mail = self.get_message(gm_msgid)?;
         let draft = mail.labels.iter().any(|l| l == "\\Draft");
-        if draft || self.in_spam(gm_msgid)? {
+        // Summaries are stored, and the text of an encrypted mail is not.
+        if draft || self.in_spam(gm_msgid)? || self.opened(gm_msgid).is_some() {
             return Ok(None);
         }
         Ok(summary::request(
@@ -967,11 +996,10 @@ where
 
     /// One attachment or inline part of a downloaded message.
     pub fn attachment(&self, gm_msgid: u64, idx: u32) -> Result<(PartInfo, Vec<u8>)> {
-        let h = self
-            .lock()
-            .raw_blob(self.acct, gm_msgid)?
-            .ok_or(CoreError::NotFound)?;
-        let raw = self.blobs.get(&h)?;
+        let raw = match self.opened(gm_msgid) {
+            Some(opened) => opened.entity.clone(),
+            None => self.raw(gm_msgid)?,
+        };
         let info = mime::parse(&raw)
             .parts
             .into_iter()
@@ -1042,6 +1070,11 @@ where
     pub async fn remote_image(&self, gm_msgid: u64, n: u32) -> Result<(String, Vec<u8>)> {
         if self.in_spam(gm_msgid)? {
             return Err(CoreError::Refused("remote content in spam".into()));
+        }
+        if self.opened(gm_msgid).is_some() {
+            return Err(CoreError::Refused(
+                "remote content in an encrypted mail".into(),
+            ));
         }
         let gate = self
             .remote_ok
@@ -1287,7 +1320,10 @@ where
     /// UTC offset for the quote line.
     pub async fn new_reply(&self, gm_msgid: u64, all: bool, tz_offset_secs: i32) -> Result<Draft> {
         let (orig, _) = self.original(gm_msgid).await?;
-        Ok(prefill::reply(&orig, &self.email, all, tz_offset_secs))
+        Ok(Draft {
+            encrypt: self.opened(gm_msgid).is_some(),
+            ..prefill::reply(&orig, &self.email, all, tz_offset_secs)
+        })
     }
 
     /// A forward draft carrying the original attachments and the images its
@@ -1300,19 +1336,16 @@ where
         let (html, cids) = parsed.html.as_deref().map(prefill::clean_with_cids).unzip();
         orig.html = html;
         let mut draft = prefill::forward(&orig, tz_offset_secs);
+        draft.encrypt = self.opened(gm_msgid).is_some();
         draft.attachments =
             import::attachments(&raw, parsed.parts, &cids.unwrap_or_default(), &self.blobs)?;
         Ok(draft)
     }
 
-    /// What prefill needs, and the raw message.
+    /// What prefill needs, and the message with its attachments.
     async fn original(&self, gm_msgid: u64) -> Result<(Original, Vec<u8>)> {
         let parsed = self.get_message_body(gm_msgid).await?;
-        let h = self
-            .lock()
-            .raw_blob(self.acct, gm_msgid)?
-            .ok_or(CoreError::NotFound)?;
-        let raw = self.blobs.get(&h)?;
+        let raw = self.raw(gm_msgid)?;
         let m = self.get_message(gm_msgid)?;
         let hdr = mail_parser::MessageParser::default().parse_headers(&raw);
         let id = |s: &str| format!("<{s}>");
@@ -1356,7 +1389,8 @@ where
             html: parsed.html.as_deref().map(prefill::clean_quoted),
             text: parsed.text,
         };
-        Ok((orig, raw))
+        let content = self.opened(gm_msgid).map(|o| o.entity.clone());
+        Ok((orig, content.unwrap_or(raw)))
     }
 
     /// Reads files into the blob store. Bytes never cross the UI bridge:
@@ -1386,7 +1420,21 @@ where
     /// `rev` is the revision the user saw: if Gmail's version replaced it,
     /// nothing is queued. `again` says the user knows that the draft was sent
     /// or deleted in Gmail and wants to send it all the same.
+    /// A draft to be signed or encrypted needs [`Self::send_with`].
     pub fn send(&self, id: DraftId, rev: i64, again: bool, undo_secs: i64) -> Result<OutboxId> {
+        self.send_with(id, rev, again, undo_secs, None)
+    }
+
+    /// [`Self::send`] with the card of the user, for S/MIME. May wait for the
+    /// card.
+    pub fn send_with(
+        &self,
+        id: DraftId,
+        rev: i64,
+        again: bool,
+        undo_secs: i64,
+        key: Option<&CardKey<'_>>,
+    ) -> Result<OutboxId> {
         let draft = self.get_draft(id)?.ok_or(CoreError::NotFound)?;
         if draft.rev != rev {
             return Err(ComposeError::Changed.into());
@@ -1396,7 +1444,14 @@ where
         }
         let now = unix_now();
         let from = self.lock().sender_address(self.acct, &self.email)?;
-        let built = build(&draft, &from, &self.blobs, now)?;
+        let mut built = build(&draft, &from, &self.blobs, now)?;
+        self.secure(&draft, &from, &mut built, key, now)?;
+        if built.raw.len() > MAX_SEND_BYTES {
+            return Err(ComposeError::TooLarge {
+                bytes: built.raw.len(),
+            }
+            .into());
+        }
         let raw = self.blobs.put(&built.raw)?;
         let out = {
             let mut store = self.lock();

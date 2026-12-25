@@ -14,6 +14,7 @@ mod platform;
 mod preferences;
 mod scheme;
 mod settings;
+mod smime;
 mod state;
 mod summary;
 mod translation;
@@ -184,6 +185,15 @@ fn main() {
             commands::sync_now,
             commands::show_log_file,
             commands::open_notification_settings,
+            smime::card_library,
+            smime::choose_card_library,
+            smime::reset_card_library,
+            smime::card_certificates,
+            smime::open_encrypted,
+            smime::trust_signer,
+            smime::correspondents,
+            smime::forget_correspondent,
+            smime::add_certificate,
             summary::summary,
             summary::summarize,
             summary::stop_summary,

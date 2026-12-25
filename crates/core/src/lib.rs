@@ -19,6 +19,7 @@ pub mod repair;
 pub mod search;
 pub mod service;
 pub mod session;
+pub mod smime;
 pub mod smtp;
 pub mod store;
 pub mod summary;

@@ -23,6 +23,8 @@ fn draft() -> Draft {
         from: None,
         rev: 0,
         removed: false,
+        sign: false,
+        encrypt: false,
     }
 }
 

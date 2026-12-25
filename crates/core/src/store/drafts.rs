@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 const COLS: &str = "id, kind, to_json, cc_json, bcc_json, subject, html, text, in_reply_to,
                     \"references\", forward_of, attachments_json, updated_at, rev, from_addr,
-                    removed";
+                    removed, sign, encrypt";
 
 fn bad(e: serde_json::Error) -> CoreError {
     CoreError::Parse(format!("draft: {e}"))
@@ -43,6 +43,8 @@ fn to_draft(r: &Row<'_>) -> rusqlite::Result<RawDraft> {
         rev: r.get(13)?,
         from: r.get(14)?,
         removed: r.get(15)?,
+        sign: r.get(16)?,
+        encrypt: r.get(17)?,
     };
     Ok((draft, [r.get(2)?, r.get(3)?, r.get(4)?], r.get(11)?))
 }
@@ -140,7 +142,7 @@ pub(super) fn write_content(tx: &Connection, id: DraftId, d: &Draft) -> Result<(
         "UPDATE drafts SET kind = ?2, to_json = ?3, cc_json = ?4, bcc_json = ?5,
              subject = ?6, html = ?7, text = ?8, in_reply_to = ?9,
              \"references\" = ?10, forward_of = ?11, attachments_json = ?12,
-             updated_at = ?13, from_addr = ?14
+             updated_at = ?13, from_addr = ?14, sign = ?15, encrypt = ?16
          WHERE id = ?1",
         params![
             id.0,
@@ -156,7 +158,9 @@ pub(super) fn write_content(tx: &Connection, id: DraftId, d: &Draft) -> Result<(
             d.forward_of.map(|v| v as i64),
             attachments,
             d.updated_at,
-            d.from
+            d.from,
+            d.sign,
+            d.encrypt
         ],
     )?;
     Ok(())
@@ -206,6 +210,9 @@ impl Store {
                         insert(&tx, acct, &d)?
                     }
                 };
+                if d.encrypt {
+                    super::draft_sync::keep_local(&tx, acct, id)?;
+                }
                 let after = (encoded_size(d) <= UPLOAD_ON_CLOSE_BYTES)
                     .then_some(d.updated_at + UPLOAD_DELAY_SECS);
                 let rev = tx.query_row(

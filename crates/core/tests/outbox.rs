@@ -58,6 +58,8 @@ fn queue(e: &mut Env, due: i64) -> (DraftId, OutboxId, String) {
         from: None,
         rev: 0,
         removed: false,
+        sign: false,
+        encrypt: false,
     };
     let draft = e.f.store.save_draft(e.f.acct, &d).unwrap().id;
     let built = build(&d, FROM, &e.blobs, 0).unwrap();

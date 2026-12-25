@@ -9,7 +9,9 @@ use roligmail_core::blobs::BlobHash;
 use roligmail_core::compose::{AttachmentRef, Draft, DraftId, DraftKind, DraftSync};
 use roligmail_core::events::{SyncHealth, SyncProblem};
 use roligmail_core::search::{SearchHit, Segment};
+use roligmail_core::service;
 use roligmail_core::service::ThreadDetail;
+use roligmail_core::smime::Trust;
 use roligmail_core::store::{
     Action, Category, Flags, MessageSummary, Scope, Sender, ThreadCursor, ThreadSummary,
     Unfinished, View,
@@ -443,6 +445,49 @@ pub struct BodyInfo {
     pub attachments: Vec<Attachment>,
     /// The characters to keep free for a summary that will probably come.
     pub summary_room: Option<usize>,
+    /// `None` for a mail without S/MIME.
+    pub security: Option<Security>,
+}
+
+/// What S/MIME says about a mail; see [`roligmail_core::service::Security`].
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Security {
+    pub encrypted: bool,
+    pub open: bool,
+    pub signature: Option<Signature>,
+    pub problem: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Signature {
+    pub trust: &'static str,
+    pub name: String,
+    pub email: String,
+    pub issuer: String,
+}
+
+impl From<service::Security> for Security {
+    fn from(s: service::Security) -> Self {
+        Security {
+            encrypted: s.encrypted,
+            open: s.open,
+            signature: s.signature.map(|s| Signature {
+                trust: match s.trust {
+                    Trust::Good => "good",
+                    Trust::UnknownIssuer => "unknown-issuer",
+                    Trust::OtherSender => "other-sender",
+                    Trust::Broken => "broken",
+                    Trust::Unsupported => "unsupported",
+                },
+                name: s.name,
+                email: s.email,
+                issuer: s.issuer,
+            }),
+            problem: s.problem,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -511,6 +556,10 @@ pub struct DraftDto {
     /// Sent or deleted in Gmail: it may have gone out already.
     #[serde(default)]
     pub removed: bool,
+    #[serde(default)]
+    pub sign: bool,
+    #[serde(default)]
+    pub encrypt: bool,
 }
 
 /// A file attached to a draft. `blob` names bytes already in the store;
@@ -571,6 +620,8 @@ impl DraftDto {
             rev: d.rev,
             from: d.from,
             removed: d.removed,
+            sign: d.sign,
+            encrypt: d.encrypt,
         }
     }
 }
@@ -599,6 +650,8 @@ impl TryFrom<DraftDto> for Draft {
             rev: d.rev,
             from: d.from,
             removed: d.removed,
+            sign: d.sign,
+            encrypt: d.encrypt,
         })
     }
 }
@@ -615,6 +668,8 @@ pub struct DraftSummaryDto {
     pub attachments: usize,
     pub updated_at: i64,
     pub rev: i64,
+    /// It will be encrypted, so the server does not get it.
+    pub local: bool,
     /// Gmail has the latest content.
     pub synced: bool,
     /// Why Gmail refused it.
@@ -632,6 +687,7 @@ impl DraftSummaryDto {
             attachments: d.attachments.len(),
             updated_at: d.updated_at,
             rev: d.rev,
+            local: d.encrypt,
             synced: sync.synced,
             sync_error: sync.error,
         }
@@ -711,6 +767,8 @@ mod tests {
             rev: 4,
             from: Some("work@x.com".into()),
             removed: true,
+            sign: true,
+            encrypt: true,
         }
     }
 

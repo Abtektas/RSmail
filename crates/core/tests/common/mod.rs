@@ -11,8 +11,11 @@ pub struct Fixture {
     pub all_mail: FolderId,
 }
 
-/// Takes back migrations 11 to 8, for tests that build an older database.
-pub const UNDO_V11_TO_V8: &str = "
+/// Takes back migrations 12 to 8, for tests that build an older database.
+pub const UNDO_V12_TO_V8: &str = "
+    DROP TABLE smime_certs;
+    ALTER TABLE drafts DROP COLUMN sign;
+    ALTER TABLE drafts DROP COLUMN encrypt;
     DROP TABLE summaries;
     DROP TABLE translations;
     ALTER TABLE drafts DROP COLUMN removed;

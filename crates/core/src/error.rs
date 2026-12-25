@@ -51,6 +51,8 @@ pub enum CoreError {
     /// The draft cannot be sent as it is.
     #[error("{0}")]
     Compose(#[from] crate::compose::mime::ComposeError),
+    #[error(transparent)]
+    Smime(#[from] crate::smime::SmimeError),
     /// The server asked us to slow down (bandwidth or rate limit).
     #[error("throttled by server")]
     Throttled,
@@ -100,6 +102,7 @@ impl CoreError {
             Self::Auth(AuthError::OtherProvider(_)) => "auth other_provider".into(),
             Self::Parse(_) => "parse".into(),
             Self::Compose(_) => "compose".into(),
+            Self::Smime(e) => format!("smime {}", e.code()),
             Self::Throttled => "throttled".into(),
             Self::Rejected(_) => "rejected".into(),
             Self::NotFound => "not_found".into(),

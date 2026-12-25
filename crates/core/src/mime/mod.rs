@@ -64,6 +64,9 @@ pub fn parse(raw: &[u8]) -> ParsedMessage {
 }
 
 fn parse_inner(raw: &[u8]) -> ParsedMessage {
+    // A signed mail can hold its text inside the signature.
+    let inner = crate::smime::unwrapped(raw);
+    let raw = inner.as_deref().unwrap_or(raw);
     let Some(msg) = MessageParser::default().parse(raw) else {
         return ParsedMessage {
             warnings: vec!["not a parsable message".into()],
@@ -421,7 +424,8 @@ pub fn part_bytes(raw: &[u8], idx: u32) -> Option<Vec<u8>> {
 /// them is missing.
 pub fn parts_bytes(raw: &[u8], idxs: &[u32]) -> Option<Vec<Vec<u8>>> {
     catch_unwind(AssertUnwindSafe(|| {
-        let msg = MessageParser::default().parse(raw)?;
+        let inner = crate::smime::unwrapped(raw);
+        let msg = MessageParser::default().parse(inner.as_deref().unwrap_or(raw))?;
         idxs.iter()
             .map(|idx| Some(msg.part(*idx)?.decoded().into_owned()))
             .collect()

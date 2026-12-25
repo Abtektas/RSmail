@@ -34,6 +34,9 @@ pub struct Settings {
     /// [`Settings::undo_secs`].
     #[serde(deserialize_with = "secs")]
     pub undo_send_secs: i64,
+    /// The PKCS#11 library that reads the smart card; `None` looks for the
+    /// one of OpenSC. It is code, so only a system dialog sets it.
+    pub card_library: Option<String>,
 }
 
 /// The same for a number.
@@ -167,6 +170,7 @@ impl Default for Settings {
             summary: Summary::default(),
             always_show_images: false,
             undo_send_secs: UNDO_SEND_SECS,
+            card_library: None,
         }
     }
 }

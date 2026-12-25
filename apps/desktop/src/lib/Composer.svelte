@@ -11,6 +11,8 @@
   import { createEditor } from './editor';
   import Icon from './Icon.svelte';
   import { formatSize } from './format';
+  import { linux } from './platform';
+  import { CANCELLED, explain, withCard } from './smime';
   import { strings } from './strings';
   import { showToast } from './toast';
 
@@ -347,12 +349,13 @@
       }
       if (session.draft.id === null) await session.save();
       const id = session.draft.id as Id;
-      const out = await api.send(id, session.draft.rev, again);
+      const out = await withCard((key) => api.send(id, session.draft.rev, again, key));
       onSent?.(out, id);
       leave();
     } catch (e) {
-      fail(String(e));
       busy = false;
+      if (e === CANCELLED) return;
+      fail(explain(e));
       // Refused because Gmail has a newer version? Show that one.
       if (await reload()) showToast(strings.draftReloaded, null);
     }
@@ -540,6 +543,9 @@
     {/if}
   </div>
 
+  {#if d.encrypt}
+    <p class="notice">{strings.smime.encryptNote}</p>
+  {/if}
   {#if d.removed}
     <p class="notice">{strings.draftRemoved}</p>
   {/if}
@@ -584,6 +590,22 @@
   <footer>
     <button class="send" disabled={problem !== null || busy} onclick={send}><Icon name="send" />{strings.send}</button>
     <button class="icon" aria-label={strings.attach} title={strings.attach} onclick={() => track(pick())}><Icon name="attach" /></button>
+    {#if linux || d.sign || d.encrypt}
+      <button
+        class="icon"
+        aria-label={strings.smime.sign}
+        title={strings.smime.sign}
+        aria-pressed={d.sign}
+        onclick={() => patch({ sign: !d.sign })}><Icon name="seal" /></button
+      >
+      <button
+        class="icon"
+        aria-label={strings.smime.encrypt}
+        title={strings.smime.encrypt}
+        aria-pressed={d.encrypt}
+        onclick={() => patch({ encrypt: !d.encrypt })}><Icon name="lock" /></button
+      >
+    {/if}
     <span class="msg" class:warn={error !== null}>{error ?? problem ?? ''}</span>
     <button class="icon" aria-label={strings.discardDraft} title={strings.discardDraft} onclick={discard}><Icon name="trash" /></button>
   </footer>
@@ -622,6 +644,10 @@
   }
   .composer.inline .body {
     min-height: 120px;
+  }
+  footer .icon[aria-pressed='true'] {
+    background: var(--accbg);
+    color: var(--accink);
   }
   .quote-acts {
     display: flex;

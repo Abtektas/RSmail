@@ -75,6 +75,8 @@
             <span class="preview">{d.preview}</span>
             {#if d.syncError}
               <span class="state warn">{strings.gmailRefused(d.syncError)}</span>
+            {:else if d.local}
+              <span class="state">{strings.smime.local}</span>
             {:else if !d.synced}
               <span class="state">{strings.notInGmail}</span>
             {/if}

@@ -26,6 +26,8 @@ so reading, searching and moving between messages never waits on the network.
   undo.
 - Write, reply and forward with formatting, attachments and inline images; undo
   a send for 5 to 30 seconds. Drafts sync with the mail server.
+- S/MIME: signatures are checked, and on Linux encrypted mail is read and
+  written with a smart card, over a PKCS#11 library such as the one of OpenSC.
 - Notifications for new mail, a menu bar icon with the unread count, and start
   at login.
 - Keyboard navigation in lists (`j`/`k`, arrows, Enter).
@@ -63,11 +65,14 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
 | MCP server while the app is syncing | About 850 calls on a real mailbox during a full sync of 37 seconds, on 2026-12-25: no errors |
 | Summaries | 45 real mails: 40 had the right sender and main point, 5 had a wrong fact |
 | Linux | The built app on Ubuntu 24.04 (X11) with made-up mail, on 2026-12-25: reading a hostile mail without a request to its server, saving a draft on quit, a notification and a click on it, open at login, dark theme; the sign-in store with GNOME Keyring |
+| S/MIME | Automated tests on Linux with a card made of software (SoftHSM), against OpenSSL in both directions: encryption with AES (CBC, GCM) and 3DES, RSA keys, signatures that are good, changed or of someone else |
 
 ### Not tested
 
 - Microsoft 365 with a real account: everything about it ran against a made-up
   server only. How long the first sync of a large mailbox takes is not known.
+- S/MIME with a real card, a reader or the library of OpenSC, a reader with its
+  own keys for the PIN, and mail from or to Outlook.
 - Linux: sign-in, sync and sending with a real account, attachments, Wayland, a
   tray in GNOME or KDE, KWallet, waking from sleep, an ARM computer, and other
   distributions than Ubuntu 24.04.
@@ -92,6 +97,10 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
 - Microsoft 365: mails and drafts of more than 3 MB, with their attachments, do
   not go out. New mail is looked for every 20 seconds. Shared mailboxes, and an
   app registration that every organisation can use.
+- S/MIME: cards with elliptic-curve keys, certificates from a company directory,
+  a check whether a certificate was revoked, smart cards on macOS, and search in
+  encrypted mail. What was decrypted stays in memory only, so the card is needed
+  again after a restart.
 - Labels, and filters like those of Gmail that sort new mail.
 - Windows, and a Linux package to download. On Linux there are no translations and
   summaries: macOS makes them.
@@ -111,6 +120,9 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
   real mails a few words, such as the label of a button, became hard to read.
 - A mail with colours of its own is always shown light, also in the dark theme and
   if it has dark colours too.
+- The draft of an encrypted mail is kept on this computer only, but not encrypted.
+  If its draft was synced before "Encrypt" was chosen, that copy goes to the
+  Trash of the mail server.
 - Every replaced version of a synced draft stays in Gmail's Trash for 30 days.
 - The notice that a quoted mail can hold text you did not see also appears for
   harmless mail, such as a newsletter with a hidden preview line. It does not
@@ -211,6 +223,9 @@ What to install first is in [CONTRIBUTING.md](CONTRIBUTING.md#requirements).
 ```sh
 (cd apps/desktop && npm ci && npm run tauri build -- --bundles deb)
 ```
+
+For encrypted mail install OpenSC (`opensc`). Roligmail finds its library by
+itself; another PKCS#11 library is chosen in Settings, Encryption.
 
 The sign-in is kept by the Secret Service: GNOME Keyring, KWallet or another
 program that offers it. Mail data lives in `~/.local/share/mailclient/`, logs in

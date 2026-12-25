@@ -142,6 +142,8 @@ pub fn reply(orig: &Original, me: &str, all: bool, tz_offset_secs: i32) -> Draft
         from: None,
         rev: 0,
         removed: false,
+        sign: false,
+        encrypt: false,
     }
 }
 
@@ -179,6 +181,8 @@ pub fn forward(orig: &Original, tz_offset_secs: i32) -> Draft {
         from: None,
         rev: 0,
         removed: false,
+        sign: false,
+        encrypt: false,
     }
 }
 

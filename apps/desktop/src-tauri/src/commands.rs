@@ -8,6 +8,7 @@ use crate::platform::files::sanitize_filename;
 use crate::platform::notifications;
 use crate::platform::system::set_quarantine;
 use crate::settings::SettingsFile;
+use crate::smime;
 use crate::state::{AppState, Service};
 use crate::{summary, tray};
 use roligmail_core::accounts::{self, AccountNo, InAccount};
@@ -356,6 +357,8 @@ pub async fn load_body(
         .map_err(err)?
         .ok_or("body missing")?;
     let spam = svc.in_spam(id).map_err(err)?;
+    let security = svc.security(id).map_err(err)?;
+    let signed = security.as_ref().is_some_and(|s| s.signature.is_some());
     Ok(dto::BodyInfo {
         summary_room: summary::room(&svc, id, &parsed, &settings.get()),
         remote_count: rendered.remote_count,
@@ -364,6 +367,8 @@ pub async fn load_body(
             .parts
             .iter()
             .filter(|p| is_attachment(p))
+            // The window says what the signature is worth.
+            .filter(|p| !signed || !p.mime.ends_with("pkcs7-signature"))
             .map(|p| dto::Attachment {
                 idx: p.idx,
                 name: part_name(p),
@@ -372,6 +377,7 @@ pub async fn load_body(
                 risky: is_risky(&part_name(p)),
             })
             .collect(),
+        security: security.map(Into::into),
     })
 }
 
@@ -820,18 +826,30 @@ pub async fn pick_attachments(
 /// Queues the draft; it goes out after the undo time. `rev` is the
 /// revision the window shows; `again` says the user confirmed sending a
 /// draft that was sent or deleted in Gmail. Returns the outbox id for
-/// `cancel_send`, and the seconds it can be used.
+/// `cancel_send`, and the seconds it can be used. `key` unlocks the card for
+/// a mail to be signed.
 #[tauri::command]
-pub fn send(
+pub async fn send(
     state: State<'_, AppState>,
     settings: State<'_, SettingsFile>,
     draft_id: RowId,
     rev: i64,
     again: bool,
+    key: smime::Key,
 ) -> CmdResult<(RowId, i64)> {
     let undo_secs = settings.get().undo_secs();
     let (svc, id) = of(&state, draft_id)?;
-    let out = svc.send(DraftId(id), rev, again, undo_secs).map_err(err)?;
+    let id = DraftId(id);
+    let draft = svc.get_draft(id).map_err(err)?;
+    let out = if draft.is_some_and(|d| d.sign || d.encrypt) {
+        smime::with_card(&state, &settings, key, move |k| {
+            svc.send_with(id, rev, again, undo_secs, Some(k))
+        })
+        .await?
+    } else {
+        svc.send(id, rev, again, undo_secs)
+            .map_err(smime::failure)?
+    };
     Ok((InAccount::new(draft_id.account, out.0), undo_secs))
 }
 

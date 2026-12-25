@@ -1,5 +1,6 @@
 //! Local SQLite store: schema, message metadata, thread summaries, search.
 
+mod certs;
 mod contacts;
 mod draft_sync;
 mod drafts;
@@ -10,6 +11,7 @@ mod summaries;
 mod threads;
 mod translations;
 
+pub use certs::KnownCert;
 pub use draft_sync::{DraftMessage, LinkedDraft, PendingUpload, RemoteDraft, TrashDue};
 pub use ops::*;
 pub use outbox::{OutboxId, OutboxRow};

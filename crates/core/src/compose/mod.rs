@@ -139,6 +139,10 @@ pub struct Draft {
     /// Gmail's copy was sent or deleted there: this text may have gone out
     /// already. A save never clears it; see [`crate::store::Store::allow_send`].
     pub removed: bool,
+    /// S/MIME: sign it with the card of the user.
+    pub sign: bool,
+    /// S/MIME: encrypt it. Such a draft never goes to the server.
+    pub encrypt: bool,
 }
 
 /// Where a draft is after a save.

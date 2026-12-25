@@ -935,3 +935,33 @@ async fn a_draft_from_another_spelling_of_my_address_is_mine() {
     assert_eq!(digest(&a), digest(&b));
     assert!(read("alias@example.com").from.is_some());
 }
+
+#[tokio::test]
+async fn gmail_never_keeps_a_draft_that_will_be_encrypted() {
+    let mut e = env().await;
+    let secret = Draft {
+        encrypt: true,
+        ..text("s", "secret")
+    };
+    let id = e.save(&secret);
+    e.sync().await;
+    assert!(e.remote_bodies().is_empty());
+
+    let open = Draft {
+        encrypt: false,
+        ..e.get(id).unwrap()
+    };
+    assert_eq!(e.save(&open), id);
+    e.sync().await;
+    assert_eq!(e.remote_bodies().len(), 1);
+
+    // The user changes their mind: the copy goes to Trash, the draft stays.
+    let secret = Draft {
+        encrypt: true,
+        ..e.get(id).unwrap()
+    };
+    assert_eq!(e.save(&secret), id);
+    e.sync().await;
+    assert!(e.remote_bodies().is_empty());
+    assert!(e.get(id).unwrap().encrypt);
+}

@@ -5,9 +5,24 @@ use rusqlite::Connection;
 use std::path::Path;
 
 /// Migration `i` takes the schema from version `i` to `i + 1`.
-const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11];
+const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12];
 
 pub const LATEST: i64 = MIGRATIONS.len() as i64;
+
+/// S/MIME: the certificates of other people, by address in lower case, and
+/// what the user wants for a draft. `by_user`: the user said that it is
+/// right; else an authority that the system trusts did.
+const V12: &str = r#"
+CREATE TABLE smime_certs (
+    account_id INTEGER NOT NULL REFERENCES accounts(id),
+    email      TEXT NOT NULL,
+    der        BLOB NOT NULL,
+    by_user    INTEGER NOT NULL,
+    PRIMARY KEY (account_id, email, der)
+);
+ALTER TABLE drafts ADD COLUMN sign INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE drafts ADD COLUMN encrypt INTEGER NOT NULL DEFAULT 0;
+"#;
 
 /// The summary of a mail. It goes with the message. A row of another
 /// `version` is out of date and gets replaced.
@@ -403,6 +418,11 @@ mod tests {
             upgraded(&[V1, V2, V3, V4, V5, V6, V7, V8, V9], 9),
             fresh,
             "main at 9"
+        );
+        assert_eq!(
+            upgraded(&[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11], 11),
+            fresh,
+            "main at 11"
         );
         assert_eq!(upgraded(&[V1, V2, V3, V6], 4), fresh, "early compose");
         assert_eq!(

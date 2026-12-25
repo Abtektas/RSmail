@@ -85,6 +85,16 @@ const change = {
   mark_unread: (id) => unread.add(id),
 };
 
+const signature = { trust: 'good', name: 'Ada', email: 'ada@x.example', issuer: 'Demo CA' };
+/** `?smime=` with one of these names. */
+const security = {
+  locked: { encrypted: true, open: false, signature: null, problem: null },
+  opened: { encrypted: true, open: true, signature, problem: null },
+  signed: { encrypted: false, open: true, signature, problem: null },
+  unknown: { encrypted: false, open: true, signature: { ...signature, trust: 'unknown-issuer' }, problem: null },
+  broken: { encrypted: false, open: true, signature: { ...signature, trust: 'broken', name: '' }, problem: null },
+};
+
 Object.assign(api, {
   accounts: async () => accounts,
   signIn: async (number) => signIn(number, 'google@x.example'),
@@ -106,7 +116,19 @@ Object.assign(api, {
   listThreads: async (view, _cursor, _limit, keep) =>
     threads().filter((t) => (!keep || t.unread || keep.includes(t.thrid)) && (view !== 'starred' || t.starred)),
   getThread: async (id) => thread(id),
-  loadBody: async () => ({ remoteCount: 0, spam: false, attachments: [], summaryRoom: null }),
+  loadBody: async () => ({ remoteCount: 0, spam: false, attachments: [], summaryRoom: null, security: security[q.get('smime')] ?? null }),
+  openEncrypted: async (_id, key) => {
+    if (key.pin !== '1234') throw key.pin ? 'smime:wrong-pin' : 'smime:pin';
+    q.set('smime', 'opened');
+  },
+  trustSigner: async () => q.set('smime', 'signed'),
+  cardLibrary: async () => ({ path: '/usr/lib/x86_64-linux-gnu/opensc-pkcs11.so', chosen: false }),
+  chooseCardLibrary: async () => false,
+  resetCardLibrary: async () => {},
+  cardCertificates: async () => [{ name: 'Demo User', emails: ['me@x.example'], issuer: 'Demo CA', until: 1.9e9, signs: true, encrypts: true }],
+  correspondents: async () => [{ email: 'ada@x.example', name: 'Ada', issuer: 'Demo CA', until: 1.9e9 }],
+  forgetCorrespondent: async () => {},
+  addCertificate: async () => [],
   markRead: async (id) => void unread.delete(id),
   act: async (id, _scope, action) => (change[action]?.(id), ['1']),
   star: async () => {},

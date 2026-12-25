@@ -161,6 +161,12 @@ fn other(n: u32) -> u32 {
     3 - n
 }
 
+/// Sends a mail that is neither signed nor encrypted.
+fn send(w: &Window, id: RowId, rev: i64) -> Result<(RowId, i64), String> {
+    let key = crate::smime::Key::default();
+    tauri::async_runtime::block_on(c::send(w.state(), w.get(), id, rev, false, key))
+}
+
 #[test]
 fn reading_commands_answer_from_the_account_they_name() {
     let w = Window::new();
@@ -294,10 +300,7 @@ fn an_account_that_is_not_open_is_never_replaced_by_another() {
         c::act(w.state(), gone, ScopeName::Mail, trash),
         Err("signed-out".into())
     );
-    assert_eq!(
-        c::send(w.state(), w.get(), row(3, 1), 1, false),
-        Err("signed-out".into())
-    );
+    assert_eq!(send(&w, row(3, 1), 1), Err("signed-out".into()));
     assert!(c::list_drafts(w.state(), no(3)).is_err());
     assert_eq!(w.svc(1).unfinished().unwrap(), []);
     assert_eq!(w.svc(2).unfinished().unwrap(), []);
@@ -322,13 +325,13 @@ fn a_draft_is_kept_and_sent_in_its_account() {
         assert_eq!((rows.len(), rows[0].id), (1, Some(id(n))));
     }
 
-    let (out, _) = c::send(w.state(), w.get(), id(2), 1, false).unwrap();
+    let (out, _) = send(&w, id(2), 1).unwrap();
     assert_eq!(out.account, no(2));
     assert!(w.drafts(2).is_empty(), "queued");
     assert_eq!(w.drafts(1), ["Draft of 1"]);
     assert_eq!(w.svc(1).unfinished().unwrap(), []);
     // The first account queues one with the same outbox id.
-    let (same, _) = c::send(w.state(), w.get(), id(1), 1, false).unwrap();
+    let (same, _) = send(&w, id(1), 1).unwrap();
     assert_eq!(same.id, out.id);
     assert!(c::cancel_send(w.state(), out).unwrap());
     assert_eq!(w.drafts(2), ["Draft of 2"]);
@@ -393,7 +396,7 @@ fn a_new_mail_moves_to_the_other_account_with_its_files() {
         assert!(w.drafts(from).is_empty());
         assert_eq!(w.drafts(to), [format!("Draft of {from}")]);
 
-        c::send(w.state(), w.get(), moved.id.unwrap(), moved.rev, false).unwrap();
+        send(&w, moved.id.unwrap(), moved.rev).unwrap();
         assert_eq!(w.svc(from).unfinished().unwrap(), []);
         let queued = w.svc(to).unfinished().unwrap();
         assert_eq!(queued.len(), 1);
