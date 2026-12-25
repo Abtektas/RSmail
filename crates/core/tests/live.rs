@@ -396,6 +396,8 @@ async fn live_smtp_send_to_self() {
         from: None,
         rev: 0,
         removed: false,
+        sign: false,
+        encrypt: false,
     };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

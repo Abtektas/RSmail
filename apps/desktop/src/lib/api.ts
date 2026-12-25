@@ -123,6 +123,8 @@ export interface Settings {
   summary: SummarySettings;
   alwaysShowImages: boolean;
   undoSendSecs: number;
+  /** The PKCS#11 library the user chose; changed with `chooseCardLibrary`. */
+  cardLibrary: string | null;
   /** Ask GitHub once a day for a new version. */
   lookForUpdates: boolean;
 }
@@ -271,6 +273,56 @@ export interface BodyInfo {
   attachments: Attachment[];
   /** The characters to keep free for a summary that will probably come. */
   summaryRoom: number | null;
+  /** `null` for a mail without S/MIME. */
+  security: Security | null;
+}
+
+/** What S/MIME says about a mail. */
+export interface Security {
+  encrypted: boolean;
+  /** Its text can be shown. */
+  open: boolean;
+  signature: Signature | null;
+  /** The code of an S/MIME part that cannot be read. */
+  problem: string | null;
+}
+
+export interface Signature {
+  trust: 'good' | 'unknown-issuer' | 'other-sender' | 'broken' | 'unsupported';
+  name: string;
+  email: string;
+  issuer: string;
+}
+
+/** What the user did to unlock the smart card. */
+export interface CardKey {
+  pin: string | null;
+  /** They type it at the reader. */
+  pad: boolean;
+}
+
+export interface CardLibrary {
+  path: string | null;
+  chosen: boolean;
+}
+
+/** A certificate on the card. */
+export interface OwnCertificate {
+  name: string;
+  emails: string[];
+  issuer: string;
+  /** Unix seconds. */
+  until: number;
+  signs: boolean;
+  encrypts: boolean;
+}
+
+/** Someone that mail can be encrypted to. */
+export interface Correspondent {
+  email: string;
+  name: string;
+  issuer: string;
+  until: number;
 }
 
 export interface Segment {
@@ -323,6 +375,10 @@ export interface DraftDto {
   from: string | null;
   /** Sent or deleted in Gmail: it may have gone out already. */
   removed: boolean;
+  /** S/MIME, with the smart card of the user. */
+  sign: boolean;
+  /** S/MIME; such a draft stays on this computer. */
+  encrypt: boolean;
 }
 
 export interface DraftSummary {
@@ -335,6 +391,8 @@ export interface DraftSummary {
   updatedAt: number;
   rev: number;
   /** Gmail has the latest content. */
+  /** It will be encrypted, so the server does not get it. */
+  local: boolean;
   synced: boolean;
   /** Why Gmail refused it. */
   syncError: string | null;
@@ -460,7 +518,22 @@ export const api = {
   pickAttachments: (account: AccountNo) => invoke<AttachmentRef[]>('pick_attachments', { account }),
   /** Queues revision `rev` of the draft; returns the outbox id for `cancelSend`. */
   /** `again`: the user confirmed sending a draft that was sent or deleted in Gmail. */
-  send: (draftId: Id, rev: number, again: boolean) => invoke<Sending>('send', { draftId, rev, again }),
+  /** `key` unlocks the card for a mail to be signed. */
+  send: (draftId: Id, rev: number, again: boolean, key: CardKey = { pin: null, pad: false }) =>
+    invoke<Sending>('send', { draftId, rev, again, key }),
+  /** Fails with `smime:pin` when the card wants its PIN. */
+  openEncrypted: (msgid: Id, key: CardKey) => invoke<void>('open_encrypted', { msgid, key }),
+  trustSigner: (msgid: Id) => invoke<void>('trust_signer', { msgid }),
+  cardLibrary: () => invoke<CardLibrary>('card_library'),
+  /** Opens a system dialog; `false` when the user cancels. */
+  chooseCardLibrary: () => invoke<boolean>('choose_card_library'),
+  resetCardLibrary: () => invoke<void>('reset_card_library'),
+  cardCertificates: () => invoke<OwnCertificate[]>('card_certificates'),
+  correspondents: (account: AccountNo) => invoke<Correspondent[]>('correspondents', { account }),
+  forgetCorrespondent: (account: AccountNo, email: string) =>
+    invoke<void>('forget_correspondent', { account, email }),
+  /** Opens a system dialog; returns the addresses of the certificate. */
+  addCertificate: (account: AccountNo) => invoke<string[]>('add_certificate', { account }),
   cancelSend: (outboxId: Id) => invoke<boolean>('cancel_send', { outboxId }),
   addressSuggestions: (account: AccountNo, prefix: string) =>
     invoke<string[]>('address_suggestions', { account, prefix }),

@@ -87,6 +87,8 @@ impl Env {
             from: None,
             rev: 0,
             removed: false,
+            sign: false,
+            encrypt: false,
         };
         let id = self.f.store.save_draft(self.f.acct, &d).unwrap().id;
         (d, id)

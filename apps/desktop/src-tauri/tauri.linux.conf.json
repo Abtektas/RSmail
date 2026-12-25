@@ -4,6 +4,11 @@
     "targets": ["deb", "appimage"],
     "icon": ["icons/icon.png"],
     "category": "Productivity",
-    "shortDescription": "Gmail desktop client"
+    "shortDescription": "Mail client for Gmail and Microsoft 365",
+    "linux": {
+      "deb": {
+        "recommends": ["opensc"]
+      }
+    }
   }
 }

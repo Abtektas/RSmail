@@ -36,6 +36,7 @@
   import Toast from './lib/Toast.svelte';
   import UpdateBanner from './lib/UpdateBanner.svelte';
   import ConfirmDialog from './lib/ConfirmDialog.svelte';
+  import PinDialog from './lib/PinDialog.svelte';
   import ComposeHost from './lib/ComposeHost.svelte';
   import DraftsView from './lib/DraftsView.svelte';
   import Diagnostics from './lib/Diagnostics.svelte';
@@ -444,6 +445,7 @@
 <Toast />
 <ComposeHost />
 <ConfirmDialog />
+<PinDialog />
 
 <style>
   .renew {

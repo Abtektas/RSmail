@@ -25,6 +25,8 @@ export function emptyDraft(): DraftDto {
     rev: 0,
     from: null,
     removed: false,
+    sign: false,
+    encrypt: false,
   };
 }
 

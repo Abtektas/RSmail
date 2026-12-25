@@ -56,7 +56,7 @@ fn upgrade_from_v4(f: Fixture) -> Fixture {
     let path = f.dir.path().join("mail.db");
     drop(f.store);
     let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute_batch(common::UNDO_V11_TO_V8).unwrap();
+    conn.execute_batch(common::UNDO_V12_TO_V8).unwrap();
     conn.execute_batch(
         "DROP INDEX messages_sender_unchecked;
              ALTER TABLE messages DROP COLUMN sender_checked;

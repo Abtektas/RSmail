@@ -10,6 +10,7 @@ use roligmail_core::auth::SecretStore;
 use roligmail_core::events::{SyncHealth, SyncProblem};
 use roligmail_core::gmail::{Idle, ImapOps};
 use roligmail_core::service::MailService;
+use roligmail_core::smime::card::Card;
 use roligmail_core::sync::scheduler::SchedulerHandle;
 use serde_json::json;
 use std::collections::{BTreeMap, VecDeque};
@@ -129,6 +130,8 @@ pub struct AppState {
     /// The folder of the first account, with those of the others in it.
     data_dir: PathBuf,
     accounts: RwLock<BTreeMap<AccountNo, Account>>,
+    /// The smart card of the user, for all accounts.
+    card: Arc<Card>,
     /// The files of the last drop on the window.
     dropped: Mutex<Vec<PathBuf>>,
     /// The thread the window shows, focused or not.
@@ -144,6 +147,10 @@ impl AppState {
             data_dir,
             ..AppState::default()
         }
+    }
+
+    pub fn card(&self) -> Arc<Card> {
+        self.card.clone()
     }
 
     pub fn data_dir(&self) -> &Path {

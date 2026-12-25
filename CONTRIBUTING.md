@@ -27,6 +27,7 @@ Open an issue before a larger change, so that nobody does the work twice.
   older systems.
 - On Linux: WebKitGTK 4.1, the tray library and librsvg. On Debian and Ubuntu:
   `sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev`.
+  The tests of encrypted mail also need `openssl` and `softhsm2`; without them they do nothing.
 - For the desktop app: npm and Node.js 22 (22.22.2 or later), 24 (24.15 or
   later) or 26 and later. The test dependencies set these versions.
 

@@ -10,6 +10,9 @@ import { saveAll } from './composeStore';
 import ConfirmDialog from './ConfirmDialog.svelte';
 import { strings } from './strings';
 
+/** The card was not asked for. */
+const NO_KEY = { pin: null, pad: false };
+
 const flush = async () => {
   for (let i = 0; i < 8; i++) {
     await Promise.resolve();
@@ -79,7 +82,7 @@ test('send_saves_then_queues', async () => {
   await fireEvent.click(screen.getByRole('button', { name: strings.send }));
   await flush();
   expect(api.saveDraft).toHaveBeenCalled();
-  expect(send).toHaveBeenCalledWith('7', 0, false);
+  expect(send).toHaveBeenCalledWith('7', 0, false, NO_KEY);
   expect(onSent).toHaveBeenCalledWith(['42', 10], '7');
   expect(onClose).toHaveBeenCalled();
 });
@@ -279,7 +282,7 @@ test('send_of_a_changed_draft_shows_the_new_version', async () => {
   await flush();
   await fireEvent.click(screen.getByRole('button', { name: strings.send }));
   await flush();
-  expect(send).toHaveBeenCalledWith('9', 3, false);
+  expect(send).toHaveBeenCalledWith('9', 3, false, NO_KEY);
   expect(onreload).toHaveBeenCalledWith(fresh, null);
 });
 
@@ -312,7 +315,7 @@ test('draft_deleted_in_gmail_stays_in_the_panel', async () => {
   await fireEvent.click(screen.getAllByRole('button', { name: strings.send }).at(-1)!);
   await flush();
   expect(api.saveDraft).toHaveBeenCalledWith(expect.objectContaining({ id: null, rev: 0, html: '<p>one</p>' }));
-  expect(send).toHaveBeenCalledWith('7', 0, true);
+  expect(send).toHaveBeenCalledWith('7', 0, true, NO_KEY);
 });
 
 const paste = (el: Element, files: File[], data: Record<string, string> = {}) =>
@@ -478,7 +481,7 @@ test('edits_to_a_draft_sent_from_the_phone_ask_before_sending', async () => {
   expect(send).not.toHaveBeenCalled();
   await fireEvent.click(screen.getAllByRole('button', { name: strings.send }).at(-1)!);
   await flush();
-  expect(send).toHaveBeenCalledWith('9', 3, true);
+  expect(send).toHaveBeenCalledWith('9', 3, true, NO_KEY);
 });
 
 test('removed_draft_opened_later_still_asks', async () => {
@@ -619,7 +622,7 @@ describe('with two accounts', () => {
     expect(onreload).not.toHaveBeenCalled();
     await fireEvent.click(screen.getByRole('button', { name: strings.send }));
     await flush();
-    expect(send).toHaveBeenCalledWith('1-7', 0, false);
+    expect(send).toHaveBeenCalledWith('1-7', 0, false, NO_KEY);
   });
 
   test('an_answer_and_a_single_account_have_no_choice', async () => {

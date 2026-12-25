@@ -73,6 +73,18 @@ pub(super) fn trash_copies(tx: &Connection, acct: AccountId, id: DraftId) -> Res
     Ok(())
 }
 
+/// For a draft that will be encrypted: the server must not have its text.
+pub(super) fn keep_local(tx: &Connection, acct: AccountId, id: DraftId) -> Result<()> {
+    trash_copies(tx, acct, id)?;
+    tx.execute(
+        "UPDATE drafts SET gm_msgid = NULL, gm_thrid = NULL, remote_digest = NULL,
+             synced_rev = 0, upload_mid = NULL, upload_rev = NULL
+         WHERE id = ?1",
+        [id.0],
+    )?;
+    Ok(())
+}
+
 fn link(tx: &Connection, id: DraftId, r: &RemoteDraft) -> Result<()> {
     tx.execute(
         "UPDATE drafts SET gm_msgid = ?2, gm_thrid = ?3, remote_digest = ?4 WHERE id = ?1",
@@ -177,7 +189,7 @@ impl Store {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT id FROM drafts
              WHERE account_id = ?1 AND rev > synced_rev AND upload_mid IS NULL
-               AND sync_after <= ?2 AND NOT {IN_OUTBOX}
+               AND sync_after <= ?2 AND NOT encrypt AND NOT {IN_OUTBOX}
              ORDER BY id"
         ))?;
         let rows = stmt.query_map(params![acct, now], |r| r.get(0).map(DraftId))?;
@@ -190,7 +202,7 @@ impl Store {
             &format!(
                 "SELECT MIN(at) FROM (
                      SELECT sync_after AS at FROM drafts
-                     WHERE account_id = ?1 AND rev > synced_rev AND NOT {IN_OUTBOX}
+                     WHERE account_id = ?1 AND rev > synced_rev AND NOT encrypt AND NOT {IN_OUTBOX}
                      UNION ALL
                      SELECT next_attempt_at FROM draft_trash WHERE account_id = ?1)"
             ),
@@ -206,7 +218,8 @@ impl Store {
         Ok(self.conn.execute(
             &format!(
                 "UPDATE drafts SET upload_mid = ?3, upload_rev = ?2
-                 WHERE id = ?1 AND rev = ?2 AND upload_mid IS NULL AND NOT {IN_OUTBOX}"
+                 WHERE id = ?1 AND rev = ?2 AND upload_mid IS NULL AND NOT encrypt
+                   AND NOT {IN_OUTBOX}"
             ),
             params![id.0, rev, message_id],
         )? == 1)
@@ -429,10 +442,11 @@ impl Store {
         let local = drafts::read(&tx, acct, id)?;
         match local {
             Some(local) if clean => {
-                // The kind and the forwarded message are known only here.
+                // Known only here.
                 let d = Draft {
                     kind: local.kind,
                     forward_of: local.forward_of,
+                    sign: local.sign,
                     ..d.clone()
                 };
                 drafts::write_content(&tx, id, &d)?;

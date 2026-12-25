@@ -25,7 +25,7 @@ const row = (id: string, subject: string, updatedAt: number): DraftSummary => ({
   attachments: 0,
   updatedAt,
   rev: 1,
-  synced: true,
+  local: false, synced: true,
   syncError: null,
 });
 

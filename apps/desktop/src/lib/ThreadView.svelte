@@ -12,6 +12,7 @@
   import Icon from './Icon.svelte';
   import LinkDialog from './LinkDialog.svelte';
   import ReplyBox from './ReplyBox.svelte';
+  import SecurityBar from './SecurityBar.svelte';
   import MessageFrame from './MessageFrame.svelte';
   import { openSaved } from './composeStore';
   import { strings } from './strings';
@@ -314,49 +315,55 @@
                   <button onclick={() => load(m.msgid)}>{strings.retry}</button>
                 </p>
               {:else}
-                {#if !m.draft && !body.info.spam}
-                  <!-- A translation does not send its text: only a kept summary can come then. -->
-                  <Summary
-                    msgid={m.msgid}
-                    sender={m.from.name || m.from.address || ''}
-                    source={texts[m.msgid] ?? (translated[m.msgid] ? '' : null)}
-                    room={body.info.summaryRoom}
-                    onoffer={(make) => (offers[m.msgid] = make)}
-                  />
+                {@const security = body.info.security}
+                {#if security}
+                  <SecurityBar msgid={m.msgid} {security} onchange={() => load(m.msgid)} />
                 {/if}
-                {#if body.info.remoteCount > 0 && !images[m.msgid] && !plain[m.msgid]}
-                  <div class="notice">
-                    <Icon name="image" />
-                    <span>{strings.imagesBlocked(body.info.remoteCount)}</span>
-                    <!-- Spam never loads remote content (Rust refuses it too). -->
-                    {#if !body.info.spam}
-                      <button onclick={() => (images[m.msgid] = true)}>{strings.showImages}</button>
-                      {#if m.from.address}
-                        <button onclick={() => allow(m)}>{strings.alwaysFor(shownAddress(m.from.address))}</button>
+                {#if !security || security.open}
+                  {#if !m.draft && !body.info.spam}
+                    <!-- A translation does not send its text: only a kept summary can come then. -->
+                    <Summary
+                      msgid={m.msgid}
+                      sender={m.from.name || m.from.address || ''}
+                      source={texts[m.msgid] ?? (translated[m.msgid] ? '' : null)}
+                      room={body.info.summaryRoom}
+                      onoffer={(make) => (offers[m.msgid] = make)}
+                    />
+                  {/if}
+                  {#if body.info.remoteCount > 0 && !images[m.msgid] && !plain[m.msgid]}
+                    <div class="notice">
+                      <Icon name="image" />
+                      <span>{strings.imagesBlocked(body.info.remoteCount)}</span>
+                      <!-- Spam and encrypted mail never load remote content (Rust refuses it too). -->
+                      {#if !body.info.spam && !security?.encrypted}
+                        <button onclick={() => (images[m.msgid] = true)}>{strings.showImages}</button>
+                        {#if m.from.address}
+                          <button onclick={() => allow(m)}>{strings.alwaysFor(shownAddress(m.from.address))}</button>
+                        {/if}
                       {/if}
-                    {/if}
-                  </div>
-                {/if}
-                {@const show = { plain: !!plain[m.msgid], images: !!images[m.msgid], quotes: !!quotes[m.msgid] }}
-                {@const shown = translated[m.msgid]}
-                {#if !m.draft}
-                  <TranslationBar msgid={m.msgid} {show} onshown={(t) => (translated[m.msgid] = t)} />
-                {/if}
-                <!-- Until another version is translated, the last one stays. -->
-                <MessageFrame
-                  msgid={m.msgid}
-                  {...shown?.show ?? show}
-                  lang={shown?.lang}
-                  {onlink}
-                  onquotes={() => (quotes[m.msgid] = true)}
-                  ontext={(t, hidden) => {
-                    texts[m.msgid] ??= t;
-                    // The plain view does not show what a reply quotes.
-                    if (!show.plain) hides[m.msgid] = hidden;
-                  }}
-                />
-                {#if body.info.attachments.length}
-                  <Attachments msgid={m.msgid} items={body.info.attachments} />
+                    </div>
+                  {/if}
+                  {@const show = { plain: !!plain[m.msgid], images: !!images[m.msgid], quotes: !!quotes[m.msgid] }}
+                  {@const shown = translated[m.msgid]}
+                  {#if !m.draft}
+                    <TranslationBar msgid={m.msgid} {show} onshown={(t) => (translated[m.msgid] = t)} />
+                  {/if}
+                  <!-- Until another version is translated, the last one stays. -->
+                  <MessageFrame
+                    msgid={m.msgid}
+                    {...shown?.show ?? show}
+                    lang={shown?.lang}
+                    {onlink}
+                    onquotes={() => (quotes[m.msgid] = true)}
+                    ontext={(t, hidden) => {
+                      texts[m.msgid] ??= t;
+                      // The plain view does not show what a reply quotes.
+                      if (!show.plain) hides[m.msgid] = hidden;
+                    }}
+                  />
+                  {#if body.info.attachments.length}
+                    <Attachments msgid={m.msgid} items={body.info.attachments} />
+                  {/if}
                 {/if}
               {/if}
             </section>

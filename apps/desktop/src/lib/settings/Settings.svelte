@@ -22,6 +22,7 @@
   import Accounts from './Accounts.svelte';
   import General from './General.svelte';
   import Mail from './Mail.svelte';
+  import Encryption from './Encryption.svelte';
   import Summaries from './Summaries.svelte';
   import Translation from './Translation.svelte';
   import Advanced from './Advanced.svelte';
@@ -29,10 +30,12 @@
   let { email }: { email: string } = $props();
 
   const text = strings.prefs;
-  const PAGES = { general: General, accounts: Accounts, mail: Mail, summaries: Summaries, translation: Translation, advanced: Advanced };
+  const PAGES = { general: General, accounts: Accounts, mail: Mail, summaries: Summaries, translation: Translation, encryption: Encryption, advanced: Advanced };
   type Name = keyof typeof PAGES;
-  // Both are made by macOS.
-  const names = (Object.keys(PAGES) as Name[]).filter((n) => !linux || (n !== 'summaries' && n !== 'translation'));
+  // The first two are made by macOS; the app there cannot load the library of a smart card.
+  const names = (Object.keys(PAGES) as Name[]).filter((n) =>
+    linux ? n !== 'summaries' && n !== 'translation' : n !== 'encryption',
+  );
 
   let page = $state<Name>('general');
   const Page = $derived(PAGES[page]);

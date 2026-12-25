@@ -125,6 +125,8 @@ fn draft(svc: &MailService<FakeImap>, dir: &tempfile::TempDir) -> Draft {
         from: None,
         rev: 0,
         removed: false,
+        sign: false,
+        encrypt: false,
     }
 }
 

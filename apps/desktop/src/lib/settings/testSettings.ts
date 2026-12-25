@@ -11,5 +11,6 @@ export const defaults: Settings = {
   summary: { onRequest: false, translate: false, length: 'normal', mails: 'most' },
   alwaysShowImages: false,
   undoSendSecs: 10,
+  cardLibrary: null,
   lookForUpdates: true,
 };

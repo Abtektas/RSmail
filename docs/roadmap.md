@@ -27,7 +27,6 @@ As of 2026-12-25, for contributors and for agents that work on the code. What is
 
 | What | State |
 |---|---|
-| S/MIME: read, sign and encrypt mail with a key on a smart card (PKCS#11, for example OpenSC) | [Pull request 72](https://github.com/Abtektas/Roligmail/pull/72) |
 | A Linux package to download | CI builds a `.deb`; none is published |
 
 ### Planned
