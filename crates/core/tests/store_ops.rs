@@ -997,3 +997,50 @@ fn small_views_page_through_their_threads_once() {
     assert_eq!(all(View::Trash), [105, 104, 103, 102, 101, 100]);
     assert_eq!(all(View::Spam), [205, 204, 203, 202, 201, 200]);
 }
+
+#[test]
+fn unread_filter_keeps_what_was_read_meanwhile() {
+    let mut f = fixture();
+    let metas: Vec<_> = (1..=8u64)
+        .map(|i| {
+            let seen = if i % 2 == 0 {
+                Flags::SEEN
+            } else {
+                Flags::empty()
+            };
+            meta(i, i, i as i64, seen, &[INBOX])
+        })
+        .collect();
+    f.store.upsert_messages(f.acct, f.all_mail, &metas).unwrap();
+    let primary = || View::Inbox(Category::Primary);
+    let list = |f: &Fixture, keep: &[u64]| {
+        let mut out = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page = f
+                .store
+                .list_unread_threads(f.acct, primary(), keep, cursor, 2)
+                .unwrap();
+            let Some(last) = page.last() else { break };
+            cursor = Some(ThreadCursor {
+                last_date: last.last_date,
+                thrid: last.thrid,
+            });
+            out.extend(page.iter().map(|t| t.thrid));
+        }
+        out
+    };
+    assert_eq!(list(&f, &[]), [7, 5, 3, 1]);
+    for (thrid, action) in [
+        (5, Action::MarkRead),
+        (3, Action::MarkRead),
+        (7, Action::Archive),
+    ] {
+        f.store
+            .apply_action(f.acct, thrid, Scope::Mail, action)
+            .unwrap();
+    }
+    assert_eq!(list(&f, &[]), [1]);
+    // Archived mail leaves the Inbox, kept or not.
+    assert_eq!(list(&f, &[5, 7]), [5, 1]);
+}

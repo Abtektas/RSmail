@@ -21,8 +21,8 @@ Ids are decimal strings, because they do not fit a JSON number.
 | `list_attachments` | `thread_id`, `limit`, `offset`, `include_spam_trash` | File name, type, size, message id. Never the content |
 
 The query syntax is the local search of the app: words, `"phrases"`, `from:`,
-`to:`, `subject:`, `has:attachment`. Operators that only Gmail understands are
-an error, not an empty result. With `include_spam_trash`, `in:spam` and
+`to:`, `subject:`, `has:attachment`, `is:unread`, `is:starred`. Operators that
+only Gmail understands are an error, not an empty result. With `include_spam_trash`, `in:spam` and
 `in:trash` search that folder alone.
 
 ## Limits (defaults chosen here)

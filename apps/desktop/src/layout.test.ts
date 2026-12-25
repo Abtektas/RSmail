@@ -8,7 +8,7 @@ vi.mock('./lib/api', async (orig) => ({
 }));
 
 import App from './App.svelte';
-import { api, type Appearance, type Thread } from './lib/api';
+import { api, onEvent, type Appearance, type Thread } from './lib/api';
 import { appearance } from './lib/appearance';
 import { defaults } from './lib/settings/testSettings';
 import { strings } from './lib/strings';
@@ -143,13 +143,52 @@ test('stars_in_the_list_and_the_starred_view', async () => {
   vi.mocked(api.listThreads).mockResolvedValue([1, 2].map((i) => ({ ...mail(i), starred: true })));
   await fireEvent.click(screen.getByRole('button', { name: strings.views.starred }));
   await flush();
-  expect(api.listThreads).toHaveBeenLastCalledWith('starred', null, 100);
+  expect(api.listThreads).toHaveBeenLastCalledWith('starred', null, 100, null);
   await fireEvent.click(inRow(1, unstar));
   await flush();
   expect(screen.queryByText('Sender 1')).toBeNull();
   expect(row(2)).toBeTruthy();
   await fireEvent.click(screen.getByRole('button', { name: strings.undo }));
   expect(undo).toHaveBeenLastCalledWith(['5']);
+});
+
+test('the_unread_filter_keeps_what_is_read_until_it_is_off', async () => {
+  const act = vi.spyOn(api, 'act').mockResolvedValue(['5']);
+  render(App);
+  await flush();
+  const heading = () => screen.getByRole('heading', { level: 1, name: /^(Inbox|Unread|Sent)$/ }).textContent;
+  const filter = () => screen.getByRole('button', { name: strings.onlyUnread });
+  vi.mocked(api.listThreads).mockResolvedValue([1, 2, 3].map((i) => ({ ...mail(i), unread: true })));
+  await fireEvent.click(filter());
+  await flush();
+  expect(api.listThreads).toHaveBeenLastCalledWith('primary', null, 100, []);
+  expect([filter().getAttribute('aria-pressed'), heading()]).toEqual(['true', strings.unread]);
+
+  await fireEvent.click(row(2));
+  await flush();
+  const name = strings.actionTips.mark_read;
+  await fireEvent.click(within(row(3).closest<HTMLElement>('.row')!).getByRole('button', { name, hidden: true }));
+  await flush();
+  expect(act).toHaveBeenLastCalledWith('3', 'mail', 'mark_read');
+  const [, changed] = vi.mocked(onEvent).mock.calls.filter((c) => c[0] === 'threads-changed').at(-1)!;
+  changed(null as never);
+  await later(1000);
+  expect(api.listThreads).toHaveBeenLastCalledWith('primary', null, 100, ['2', '3']);
+
+  // Off with another folder, and what was kept is forgotten.
+  await fireEvent.click(screen.getByRole('button', { name: strings.views.sent }));
+  await flush();
+  expect(api.listThreads).toHaveBeenLastCalledWith('sent', null, 100, null);
+  expect(heading()).toBe(strings.views.sent);
+  vi.mocked(api.listThreads).mockResolvedValue([]);
+  await fireEvent.click(screen.getByRole('button', { name: strings.views.inbox }));
+  await flush();
+  expect(filter().getAttribute('aria-pressed')).toBe('false');
+  expect(screen.getByText(strings.emptyView)).toBeTruthy();
+  await fireEvent.click(filter());
+  await flush();
+  expect(api.listThreads).toHaveBeenLastCalledWith('primary', null, 100, []);
+  expect(screen.getByText(strings.noUnread)).toBeTruthy();
 });
 
 test('a_narrow_window_covers_the_list_and_search_uncovers_it', async () => {

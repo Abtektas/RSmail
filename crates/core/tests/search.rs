@@ -243,6 +243,48 @@ fn has_attachment_filters() {
 }
 
 #[test]
+fn is_unread_and_is_starred_filter() {
+    use roligmail_core::search::parse_query;
+    let mut f = fixture();
+    let both = Flags::SEEN | Flags::FLAGGED;
+    let metas = [
+        meta(1, 1, 100, Flags::empty(), &[]),
+        // A thread with one starred and one unread message.
+        meta(2, 2, 200, both, &["\\Starred"]),
+        meta(3, 2, 300, Flags::empty(), &[]),
+        meta(4, 3, 400, Flags::FLAGGED, &["\\Starred"]),
+        meta(5, 4, 500, Flags::SEEN, &[]),
+    ];
+    f.store.upsert_messages(f.acct, f.all_mail, &metas).unwrap();
+    let trash = f.store.ensure_special_folder(f.acct, "\\Trash").unwrap();
+    let gone = [meta(6, 6, 600, Flags::FLAGGED, &[])];
+    f.store.upsert_messages(f.acct, trash, &gone).unwrap();
+    for id in [1, 2, 4, 5, 6] {
+        f.store.set_body_text(f.acct, id, "invoice").unwrap();
+    }
+    let ids = |q: &str| -> Vec<u64> {
+        let q = parse_query(q);
+        assert!(!q.server_only);
+        let mut ids: Vec<u64> = f
+            .store
+            .search_local(f.acct, &q, 10)
+            .unwrap()
+            .iter()
+            .map(|h| h.gm_msgid)
+            .collect();
+        ids.sort_unstable();
+        ids
+    };
+    assert_eq!(ids("is:unread"), [1, 3, 4]);
+    assert_eq!(ids("IS:Starred"), [2, 4]);
+    assert_eq!(ids("is:starred is:unread"), [4]);
+    assert_eq!(ids("invoice is:unread"), [1, 4]);
+    assert_eq!(ids("invoice is:starred"), [2, 4]);
+    assert_eq!(ids("is:starred in:trash"), [6]);
+    assert!(parse_query("is:important").server_only);
+}
+
+#[test]
 fn markup_in_a_plain_part_is_not_indexed() {
     use roligmail_core::mime;
     let mut f = fixture();

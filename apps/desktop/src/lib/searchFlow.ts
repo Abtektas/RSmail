@@ -33,7 +33,9 @@ export function isServerOnly(q: string): boolean {
     const m = tok.match(/^([A-Za-z_]+):(.+)$/);
     if (!m) return false;
     const op = m[1].toLowerCase();
-    if (op === 'has' && m[2].toLowerCase() === 'attachment') return false;
+    const value = m[2].toLowerCase();
+    if (op === 'has' && value === 'attachment') return false;
+    if (op === 'is' && (value === 'unread' || value === 'starred')) return false;
     return SERVER_OPS.has(op);
   });
 }

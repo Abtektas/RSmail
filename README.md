@@ -13,13 +13,15 @@ so reading, searching and moving between messages never waits on the network.
 
 - Sign in with an app password or with Google (OAuth); background sync over
   IMAP with IDLE, plus a sync health indicator.
-- Inbox (Primary and Promotions), Sent, All Mail, Spam and Trash views.
+- Inbox (Primary and Promotions), Starred, Sent, All Mail, Spam and Trash
+  views. The Inbox can show only unread mail.
 - Thread view with sanitised HTML or plain text; remote images blocked until
   allowed, per message or per sender.
 - Warning when a link's text and target differ.
 - Open and save attachments, with a warning for executable files.
 - Search on this Mac with highlighting, and Gmail server search.
-- Archive, delete, spam, restore, delete forever and read/unread, with undo.
+- Archive, delete, spam, restore, delete forever, read/unread and stars, with
+  undo.
 - Write, reply and forward with formatting, attachments and inline images; undo
   a send for 5 to 30 seconds. Drafts sync with Gmail.
 - Notifications for new mail, a menu bar icon with the unread count, and start
@@ -48,6 +50,7 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
 | Core, app and window code | Automated tests with made-up mail, in CI on every pull request. Tests that need WebKit, the Keychain or a real account are run by hand |
 | Sync, search, reading | In use with a real mailbox of about 50,000 mails |
 | Archive, delete, spam, undo | By hand on a real account, when they were built |
+| Stars | By hand on a real account on 2026-12-25: set and removed in the list and in an open mail, and undone; Gmail had each change |
 | Sending, with undo | By hand on a real account: undo when it was built (2026-12-14); a mail to the own address with an undo time of 30 seconds, from the installed app, on 2026-12-24 |
 | Forwarding | One mail with 4 inline images and a file, to the own address, on 2026-12-25: all arrived unchanged, with the colours and layout of the original. See the known problems |
 | Uploading, replacing and removing a draft | Once on a real account. The later fixes have automated tests only |
@@ -60,7 +63,7 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
 
 ### Not tested
 
-- Stars, with a real account.
+- A star set in Gmail that shows up here.
 - Sending after a sign-in with an app password.
 - Dropping a file on the composer, and "Sign in again" with a real account.
 - Editing a synced draft on a phone.
@@ -73,7 +76,7 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
 
 - A signed and notarised download.
 - More than one account.
-- Labels and filters.
+- Labels, and filters like those of Gmail that sort new mail.
 - Linux and Windows.
 - A one-week trial without Gmail in the browser, the exit criterion of F4 in the
   [roadmap](docs/roadmap.md).

@@ -1,5 +1,5 @@
 import { vi } from 'vitest';
-import { run, type SearchApi, type SearchState } from './searchFlow';
+import { isServerOnly, run, type SearchApi, type SearchState } from './searchFlow';
 import type { Hit } from './api';
 
 const hit = (thrid: string): Hit => ({
@@ -65,4 +65,9 @@ test('server_only_query_skips_local_wait', async () => {
   expect(api.searchLocal).not.toHaveBeenCalled();
   expect(api.searchServer).toHaveBeenCalledWith('label:work older_than:1y', 50, []);
   expect(updates.at(-1)).toMatchObject({ local: [], server: [hit('5')], serverPending: false });
+});
+
+test('is_unread_and_is_starred_are_answered_here', () => {
+  for (const q of ['is:unread', 'IS:Starred invoice', 'has:attachment']) expect(isServerOnly(q)).toBe(false);
+  for (const q of ['is:important', 'is:unread label:work']) expect(isServerOnly(q)).toBe(true);
 });

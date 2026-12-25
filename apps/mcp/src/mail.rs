@@ -146,8 +146,8 @@ impl Mailbox {
         let mut q = parse_query(query);
         if q.server_only {
             return Err(ToolError(
-                "local search knows only words, \"phrases\", from:, to:, subject: and \
-                 has:attachment"
+                "local search knows only words, \"phrases\", from:, to:, subject:, \
+                 has:attachment, is:unread and is:starred"
                     .into(),
             ));
         }
