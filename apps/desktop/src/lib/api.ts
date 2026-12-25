@@ -42,6 +42,7 @@ export interface Appearance {
   theme: 'system' | 'light' | 'dark';
   density: 'comfortable' | 'compact';
   textSize: 'small' | 'normal' | 'large';
+  mailWidth: 'comfortable' | 'full';
 }
 
 /** Which version of a mail the frame shows. */

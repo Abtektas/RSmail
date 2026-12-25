@@ -29,6 +29,7 @@
 
 <Pick id="set-theme" name={look.theme} value={settings.appearance.theme} options={options(look.themes)} onpick={(theme) => paint({ theme })} />
 <Pick id="set-density" name={look.density} value={settings.appearance.density} options={options(look.densities)} onpick={(density) => paint({ density })} />
+<Pick id="set-width" name={look.mailWidth} value={settings.appearance.mailWidth} options={options(look.mailWidths)} onpick={(mailWidth) => paint({ mailWidth })} />
 <Pick id="set-size" name={look.textSize} value={settings.appearance.textSize} options={options(look.textSizes)} onpick={(textSize) => paint({ textSize })} />
 <Switch id="set-login" name={text.login} note={text.loginNote} on={mac.login} disabled={!mac.loginPossible} onswitch={(on) => run(() => api.setOpenAtLogin(on))} />
 

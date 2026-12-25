@@ -136,6 +136,8 @@ export const strings = {
     themes: { system: 'System', light: 'Light', dark: 'Dark' },
     density: 'Mail list',
     densities: { comfortable: 'Comfortable', compact: 'Compact' },
+    mailWidth: 'Mail width',
+    mailWidths: { comfortable: 'Comfortable', full: 'Full width' },
     textSize: 'Text size',
     textSizes: { small: 'Small', normal: 'Normal', large: 'Large' },
   },

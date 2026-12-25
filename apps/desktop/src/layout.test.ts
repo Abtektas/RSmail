@@ -13,7 +13,7 @@ import { appearance } from './lib/appearance';
 import { defaults } from './lib/settings/testSettings';
 import { strings } from './lib/strings';
 
-const look: Appearance = { theme: 'system', density: 'comfortable', textSize: 'normal' };
+const look: Appearance = { theme: 'system', density: 'comfortable', textSize: 'normal', mailWidth: 'comfortable' };
 const now = Math.floor(Date.now() / 1000);
 const mail = (i: number): Thread => ({
   thrid: String(i),

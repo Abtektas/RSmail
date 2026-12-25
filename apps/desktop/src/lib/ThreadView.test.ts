@@ -30,6 +30,7 @@ import { get } from 'svelte/store';
 import { emptyDraft } from './compose';
 import { composer } from './composeStore';
 import ThreadView from './ThreadView.svelte';
+import { appearance } from './appearance';
 import { strings } from './strings';
 
 const flush = async () => {
@@ -121,6 +122,18 @@ test('archive_closes_view', async () => {
   await flush();
   expect(act).toHaveBeenCalledWith('3', 'mail', 'archive');
   expect(onclose).toHaveBeenCalledTimes(1);
+});
+
+test('full_width_follows_the_setting_at_once', async () => {
+  getThread.mockResolvedValue(thread('1', false));
+  const { container } = render(ThreadView, { thrid: '1', onclose: () => {} });
+  await flush();
+  const full = () => [...container.querySelectorAll('.page, .answer')].map((e) => e.classList.contains('full'));
+  expect(full()).toEqual([false, false]);
+  appearance.update((a) => ({ ...a, mailWidth: 'full' }));
+  await flush();
+  expect(full()).toEqual([true, true]);
+  appearance.update((a) => ({ ...a, mailWidth: 'comfortable' }));
 });
 
 test('toolbar_follows_scope_prop_over_thread_scope', async () => {
