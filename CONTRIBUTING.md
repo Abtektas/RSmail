@@ -5,6 +5,16 @@ Bug reports, feature ideas and pull requests are welcome.
 Report security vulnerabilities privately, as described in
 [SECURITY.md](SECURITY.md), never in a public issue.
 
+## What to work on
+
+- [Open work](docs/roadmap.md#open-work): what is being built, planned and wanted,
+  and small jobs to start with.
+- [Status](README.md#status): what is not tested, what is missing and the known
+  problems. Trying something on the "Not tested" list and reporting the result
+  helps too.
+
+Open an issue before a larger change, so that nobody does the work twice.
+
 ## Requirements
 
 - macOS or Linux. CI runs the Rust checks on both. Translation and summaries
@@ -112,8 +122,8 @@ cargo test --workspace
 
 CI also scans the commits for secrets with gitleaks.
 
-CI does not run the frontend checks yet. If you change `apps/desktop`, run them
-yourself:
+CI runs the frontend checks too. If you change `apps/desktop`, run them before you
+push:
 
 ```sh
 cd apps/desktop

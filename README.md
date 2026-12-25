@@ -8,7 +8,8 @@ so reading, searching and moving between messages never waits on the network.
 
 > **Status:** early development, used by one person on one Mac. Reading,
 > triaging, writing and sending work. There is no download yet. What is tested,
-> missing and known to be wrong: [Status](#status).
+> missing and known to be wrong: [Status](#status). What comes next:
+> [Open work](docs/roadmap.md#open-work).
 
 ## Features
 
@@ -48,6 +49,8 @@ so reading, searching and moving between messages never waits on the network.
 ## Status
 
 As of 2026-12-25. This list is kept by hand; correct it when something changes.
+Planned features and jobs to pick up are in the roadmap, under
+[Open work](docs/roadmap.md#open-work).
 
 ### Tested
 
@@ -67,7 +70,7 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
 | MCP server while the app is syncing | About 850 calls on a real mailbox during a full sync of 37 seconds, on 2026-12-25: no errors |
 | Summaries | 45 real mails: 40 had the right sender and main point, 5 had a wrong fact |
 | Linux | The built app on Ubuntu 24.04 (X11) with made-up mail, on 2026-12-25: reading a hostile mail without a request to its server, saving a draft on quit, a notification and a click on it, open at login, dark theme; the sign-in store with GNOME Keyring |
-| S/MIME | Automated tests on Linux with a card made of software (SoftHSM), against OpenSSL in both directions: encryption with AES (CBC, GCM) and 3DES, RSA keys, signatures that are good, changed or of someone else |
+| S/MIME | Automated tests on Linux with a card made of software (SoftHSM), against OpenSSL in both directions: encryption with AES (CBC, GCM) and 3DES, RSA keys, signatures that are good, changed or of someone else. The built app on Ubuntu 24.04 opened an encrypted mail with that card and its PIN on 2026-12-25 |
 
 ### Not tested
 
@@ -82,6 +85,11 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
   two. Adding, switching and removing an account, choosing the sender of a new
   mail, the account in a notification and the settings of each account have
   automated tests with made-up mail only.
+- The built Mac app since the work on Linux and Microsoft 365: on macOS only the
+  automated tests ran.
+- Whether the fix for quiet Gmail connections stops the dropped connections seen
+  on one network. The log would say `IDLE connection failed`.
+- VoiceOver by ear, and the window's place with an external display.
 - A star set in Gmail that shows up here.
 - Sending after a sign-in with an app password.
 - Dropping a file on the composer, and "Sign in again" with a real account.
@@ -107,6 +115,9 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
   encrypted mail. What was decrypted stays in memory only, so the card is needed
   again after a restart.
 - Labels, and filters like those of Gmail that sort new mail.
+- Sending from another address of the same account ("Send mail as" in Gmail). Only
+  a draft that was started in Gmail with such an address keeps it.
+- The window in other languages than English.
 - Windows, and a Linux package to download. On Linux there are no translations and
   summaries: macOS makes them. A local model is
   [planned](docs/f6-local-llm.md#linux-translation-and-summaries) for them; help is
@@ -130,6 +141,18 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
 - The draft of an encrypted mail is kept on this computer only, but not encrypted.
   If its draft was synced before "Encrypt" was chosen, that copy goes to the
   Trash of the mail server.
+- If the open mail is removed on another device, it stays in the reading pane while
+  the list goes on to its neighbour.
+- Microsoft 365: the Promotions tab is there but always empty, as Exchange has no
+  such category. A search with a word that only Gmail knows, such as `label:` or
+  `older_than:`, finds nothing.
+- Mail texts are downloaded in the background up to 2 GB a day for each account, so
+  a larger mailbox needs more than one day until all of it can be searched here.
+- If Roligmail is also in the macOS list of apps to open at login, for example
+  through the Dock menu, its window opens at login.
+- Seen once and not explained: on 2026-12-25 the app closed about 50 seconds after
+  the first start of a new version, without a crash report. It may have been a
+  normal quit.
 - Every replaced version of a synced draft stays in Gmail's Trash for 30 days.
 - The notice that a quoted mail can hold text you did not see also appears for
   harmless mail, such as a newsletter with a hidden preview line. It does not

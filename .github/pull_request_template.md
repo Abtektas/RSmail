@@ -9,5 +9,5 @@
 ## Checklist
 
 - [ ] `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass
-- [ ] For changes in `apps/desktop`: `npm run check`, `npm test` and `npm run build` pass there (CI does not run these)
+- [ ] For changes in `apps/desktop`: `npm run check`, `npm test` and `npm run build` pass there
 - [ ] No credentials, tokens, real mail or personal data in the diff, commits or screenshots
