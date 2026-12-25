@@ -25,9 +25,9 @@ pub enum ComposeError {
     MissingAttachment(String),
     #[error("this mail is already being sent")]
     AlreadyQueued,
-    #[error("this draft was changed in Gmail; check the new version first")]
+    #[error("this draft was changed elsewhere; check the new version first")]
     Changed,
-    #[error("this draft was sent or deleted in Gmail; it may have gone out already")]
+    #[error("this draft was sent or deleted elsewhere; it may have gone out already")]
     Removed,
 }
 

@@ -87,7 +87,7 @@ test('signed_out_before_the_window_listened_shows_the_banner', async () => {
 
 test('a_refused_app_password_is_asked_for_again_over_the_window', async () => {
   const state = vi.spyOn(api, 'health').mockResolvedValue(health({ kind: 'signed_out' }));
-  vi.spyOn(api, 'signInWays').mockResolvedValue({ google: true, appPassword: true });
+  vi.spyOn(api, 'signInWays').mockResolvedValue({ google: true, appPassword: true, microsoft: null });
   const google = vi.spyOn(api, 'signIn').mockResolvedValue({ number: 1, email: 'u@example.com', open: true });
   const signIn = vi.spyOn(api, 'signInAppPassword').mockResolvedValue({ number: 1, email: 'u@example.com', open: true });
   render(App);
@@ -335,7 +335,7 @@ test('a_notification_of_the_other_account_switches_to_it', async () => {
 
 test('an_added_account_is_shown_unless_the_user_left_the_sign_in', async () => {
   vi.spyOn(api, 'health').mockResolvedValue(health(null));
-  vi.spyOn(api, 'signInWays').mockResolvedValue({ google: false, appPassword: false });
+  vi.spyOn(api, 'signInWays').mockResolvedValue({ google: false, appPassword: false, microsoft: null });
   const third = { number: 3, email: 'w@example.com', open: true };
   let answer = (_: Account) => {};
   const signIn = vi.spyOn(api, 'signInAppPassword').mockImplementation(() => new Promise((ok) => (answer = ok)));
@@ -369,7 +369,7 @@ test('an_added_account_is_shown_unless_the_user_left_the_sign_in', async () => {
 
 test('after_a_removal_another_account_or_the_sign_in_shows', async () => {
   vi.spyOn(api, 'health').mockResolvedValue(health(null));
-  vi.spyOn(api, 'signInWays').mockResolvedValue({ google: true, appPassword: false });
+  vi.spyOn(api, 'signInWays').mockResolvedValue({ google: true, appPassword: false, microsoft: null });
   vi.mocked(api.accounts).mockResolvedValue([FIRST, SECOND]);
   render(App);
   await flush();

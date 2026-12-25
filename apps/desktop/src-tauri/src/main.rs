@@ -146,6 +146,7 @@ fn main() {
             commands::sign_in,
             commands::sign_in_ways,
             commands::sign_in_app_password,
+            commands::sign_in_microsoft,
             commands::health,
             commands::unread_counts,
             commands::list_threads,

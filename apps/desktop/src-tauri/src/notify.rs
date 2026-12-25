@@ -127,7 +127,7 @@ fn send_failed_note(account: AccountNo, draft_id: i64) -> Note {
         id: note_id(account, format!("{SEND_FAILED}{draft_id}")),
         title: "Message not sent".into(),
         subtitle: None,
-        body: "Gmail refused it. The message is back in Drafts.".into(),
+        body: "The mail server refused it. The message is back in Drafts.".into(),
     }
 }
 

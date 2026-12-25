@@ -88,7 +88,8 @@ const change = {
 Object.assign(api, {
   accounts: async () => accounts,
   signIn: async (number) => signIn(number, 'google@x.example'),
-  signInWays: async () => ({ google: true, appPassword: false }),
+  signInWays: async () => ({ google: true, appPassword: false, microsoft: null }),
+  signInMicrosoft: async (number) => signIn(number, 'microsoft@x.example'),
   signInAppPassword: async (number, email) => signIn(number, email),
   unsent: async (number) => ({ drafts: number === 1 ? ['Lunch on Sunday', ''] : [], sends: number === 1 ? ['Minutes'] : [], actions: 0 }),
   removeAccount: async (number) => void (accounts = accounts.filter((a) => a.number !== number)),

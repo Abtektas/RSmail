@@ -100,7 +100,7 @@ pub async fn push(
         let built = match build_draft(&draft, &from, blobs, now) {
             Ok(b) if b.raw.len() <= MAX_APPEND_BYTES => b,
             Ok(_) => {
-                store.refuse_upload(*id, draft.rev, "too large for Gmail Drafts")?;
+                store.refuse_upload(*id, draft.rev, "too large for a draft on the mail server")?;
                 tracing::warn!(draft = id.0, class = "too_large", "draft not uploaded");
                 continue;
             }

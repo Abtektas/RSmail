@@ -30,6 +30,9 @@ pub enum AuthError {
     /// The mail on this Mac belongs to another account, named here.
     #[error("this Mac holds the mail of {0}")]
     OtherAccount(String),
+    /// The mail of this address is here, but from another provider.
+    #[error("the mail of {0} is here from another provider")]
+    OtherProvider(String),
 }
 
 /// Top-level error of the core crate.
@@ -94,6 +97,7 @@ impl CoreError {
             Self::Auth(AuthError::NotAnAddress) => "auth not_an_address".into(),
             Self::Auth(AuthError::PasswordRejected) => "auth password_rejected".into(),
             Self::Auth(AuthError::OtherAccount(_)) => "auth other_account".into(),
+            Self::Auth(AuthError::OtherProvider(_)) => "auth other_provider".into(),
             Self::Parse(_) => "parse".into(),
             Self::Compose(_) => "compose".into(),
             Self::Throttled => "throttled".into(),

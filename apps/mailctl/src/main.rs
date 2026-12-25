@@ -216,7 +216,7 @@ async fn run(args: &[String]) -> std::result::Result<(), Failure> {
     Ok(())
 }
 
-async fn sync(svc: &MailService<roligmail_core::gmail::GmailSession>, once: bool) -> Result<()> {
+async fn sync(svc: &MailService<roligmail_core::session::Session>, once: bool) -> Result<()> {
     if once {
         let r = svc.sync_once().await?;
         println!(

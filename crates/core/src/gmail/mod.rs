@@ -2,7 +2,7 @@
 
 pub mod labels;
 mod parse;
-pub(crate) use parse::{format_mailbox, read_sender, trusted_sender};
+pub(crate) use parse::{format_mailbox, is_plain_address, read_sender, trusted_sender};
 mod patience;
 mod session;
 

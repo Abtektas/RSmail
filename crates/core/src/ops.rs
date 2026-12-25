@@ -221,7 +221,7 @@ fn settle(
         store.set_uid(acct, *msgid, *folder, *uid)?;
     }
     let threads = store.revert_messages(acct, &out.missing)?;
-    store.fail_op_row(op.id, "message not found in Gmail")?;
+    store.fail_op_row(op.id, "message not found on the mail server")?;
     log_failure(op, "not_found");
     report.failed += 1;
     report.threads.extend(&threads);

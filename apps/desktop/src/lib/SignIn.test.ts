@@ -21,7 +21,7 @@ const submit = async () => {
 afterEach(() => vi.restoreAllMocks());
 
 test('without_a_google_client_file_the_app_password_is_asked_for', async () => {
-  vi.spyOn(api, 'signInWays').mockResolvedValue({ google: false, appPassword: false });
+  vi.spyOn(api, 'signInWays').mockResolvedValue({ google: false, appPassword: false, microsoft: null });
   const signIn = vi.spyOn(api, 'signInAppPassword').mockResolvedValue({ number: 1, email: 'u@example.com', open: true });
   const onsignedin = vi.fn();
   render(SignIn, { onsignedin });
@@ -37,7 +37,7 @@ test('without_a_google_client_file_the_app_password_is_asked_for', async () => {
 });
 
 test('with_a_google_client_file_both_ways_are_offered', async () => {
-  vi.spyOn(api, 'signInWays').mockResolvedValue({ google: true, appPassword: false });
+  vi.spyOn(api, 'signInWays').mockResolvedValue({ google: true, appPassword: false, microsoft: null });
   render(SignIn, { onsignedin: vi.fn() });
   await flush();
   expect(screen.queryByLabelText(text.password)).toBeNull();
@@ -53,7 +53,7 @@ test('with_a_google_client_file_both_ways_are_offered', async () => {
 });
 
 test('a_refusal_is_explained_and_can_be_corrected', async () => {
-  vi.spyOn(api, 'signInWays').mockResolvedValue({ google: false, appPassword: false });
+  vi.spyOn(api, 'signInWays').mockResolvedValue({ google: false, appPassword: false, microsoft: null });
   const signIn = vi.spyOn(api, 'signInAppPassword');
   render(SignIn, { onsignedin: vi.fn() });
   await flush();
@@ -73,7 +73,7 @@ test('a_refusal_is_explained_and_can_be_corrected', async () => {
 });
 
 test('while_the_check_runs_the_button_keeps_the_focus_and_does_nothing', async () => {
-  vi.spyOn(api, 'signInWays').mockResolvedValue({ google: false, appPassword: false });
+  vi.spyOn(api, 'signInWays').mockResolvedValue({ google: false, appPassword: false, microsoft: null });
   const signIn = vi.spyOn(api, 'signInAppPassword').mockReturnValue(new Promise(() => {}));
   render(SignIn, { onsignedin: vi.fn() });
   await flush();
@@ -89,7 +89,7 @@ test('while_the_check_runs_the_button_keeps_the_focus_and_does_nothing', async (
 });
 
 test('the_app_password_can_be_chosen_while_google_waits', async () => {
-  vi.spyOn(api, 'signInWays').mockResolvedValue({ google: true, appPassword: false });
+  vi.spyOn(api, 'signInWays').mockResolvedValue({ google: true, appPassword: false, microsoft: null });
   let fail = (_: string) => {};
   vi.spyOn(api, 'signIn').mockReturnValue(new Promise((_, no) => (fail = no)));
   render(SignIn, { onsignedin: vi.fn() });
@@ -108,7 +108,7 @@ test('the_app_password_can_be_chosen_while_google_waits', async () => {
 });
 
 test('google_cannot_be_chosen_while_the_app_password_is_checked', async () => {
-  vi.spyOn(api, 'signInWays').mockResolvedValue({ google: true, appPassword: true });
+  vi.spyOn(api, 'signInWays').mockResolvedValue({ google: true, appPassword: true, microsoft: null });
   let refuse = (_: string) => {};
   vi.spyOn(api, 'signInAppPassword').mockReturnValue(new Promise((_, no) => (refuse = no)));
   render(SignIn, { onsignedin: vi.fn() });
@@ -120,4 +120,25 @@ test('google_cannot_be_chosen_while_the_app_password_is_checked', async () => {
   refuse('password-rejected');
   await flush();
   expect(screen.getByRole('alert').textContent).toBe(strings.signInErrors['password-rejected']);
+});
+
+test('microsoft_is_asked_with_the_registration_of_the_organisation', async () => {
+  vi.spyOn(api, 'signInWays').mockResolvedValue({ google: true, appPassword: false, microsoft: null });
+  const signIn = vi.spyOn(api, 'signInMicrosoft').mockRejectedValueOnce('needs-admin:65001');
+  const onsignedin = vi.fn();
+  render(SignIn, { onsignedin });
+  await flush();
+  await fireEvent.click(screen.getByText(strings.microsoft.use));
+  await type(strings.microsoft.client, 'app-id');
+  await type(strings.microsoft.tenant, 'company.example');
+  await fireEvent.click(screen.getByText(strings.microsoft.submit));
+  await flush();
+  expect(signIn).toHaveBeenCalledWith(null, { client: 'app-id', tenant: 'company.example' });
+  expect(screen.getByRole('alert').textContent).toBe(strings.needsAdmin('65001'));
+
+  const account = { number: 1, email: 'u@company.example', open: true };
+  signIn.mockResolvedValueOnce(account);
+  await fireEvent.click(screen.getByText(strings.microsoft.submit));
+  await flush();
+  expect(onsignedin).toHaveBeenCalledWith(account);
 });

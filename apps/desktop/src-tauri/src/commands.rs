@@ -15,7 +15,7 @@ use roligmail_core::auth::KeychainStore;
 use roligmail_core::compose::DraftId;
 use roligmail_core::lock::private_dir;
 use roligmail_core::mime::{Disposition, PartInfo};
-use roligmail_core::service::{MailService, UndoToken};
+use roligmail_core::service::{MailService, MicrosoftClient, UndoToken};
 use roligmail_core::store::OutboxId;
 use roligmail_core::{AuthError, CoreError};
 use std::path::{Path, PathBuf};
@@ -88,12 +88,43 @@ pub async fn sign_in(
 /// Which ways to sign in the window can offer, for `account` or a new one.
 #[tauri::command]
 pub fn sign_in_ways(state: State<'_, AppState>, account: Option<AccountNo>) -> dto::SignInWays {
+    let svc = account.and_then(|a| state.service(a));
+    let svc = svc.as_ref();
     dto::SignInWays {
         google: client_secret().is_some(),
-        app_password: account
-            .and_then(|a| state.service(a))
-            .is_some_and(|s| s.uses_app_password().unwrap_or(false)),
+        app_password: svc.is_some_and(|s| s.uses_app_password().unwrap_or(false)),
+        microsoft: svc
+            .and_then(|s| s.microsoft_client().ok().flatten())
+            .map(|c| dto::MicrosoftClient {
+                client: c.id,
+                tenant: c.tenant.unwrap_or_default(),
+            }),
     }
+}
+
+/// Browser sign-in at Microsoft with the app registration `client`; may fail
+/// with a code of [`sign_in_error`]. An empty `tenant`: any organisation.
+/// `account` is as for [`sign_in`].
+#[tauri::command]
+pub async fn sign_in_microsoft(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account: Option<AccountNo>,
+    client: String,
+    tenant: String,
+) -> CmdResult<dto::Account> {
+    let tenant = Some(tenant.trim().to_owned()).filter(|t| !t.is_empty());
+    let client = MicrosoftClient { id: client, tenant };
+    let svc = MailService::login_microsoft(state.data_dir(), account, &client)
+        .await
+        .map_err(|e| match e {
+            CoreError::Parse(_) => "not-an-entra-id".into(),
+            CoreError::Auth(AuthError::Network(_)) => "microsoft-offline".into(),
+            e => sign_in_error(e),
+        })?;
+    let account = account_of(&svc);
+    state.start(&app, svc);
+    Ok(account)
 }
 
 /// Sign-in with an app password; may fail with a code of [`sign_in_error`].
@@ -198,6 +229,8 @@ fn sign_in_error(e: CoreError) -> String {
         CoreError::Auth(AuthError::NotAnAppPassword) => "not-an-app-password".into(),
         CoreError::Auth(AuthError::PasswordRejected) => "password-rejected".into(),
         CoreError::Auth(AuthError::OtherAccount(email)) => format!("other-account:{email}"),
+        CoreError::Auth(AuthError::OtherProvider(_)) => "other-provider".into(),
+        CoreError::Auth(AuthError::NeedsAdmin(code)) => format!("needs-admin:{code}"),
         e => err(e),
     }
 }

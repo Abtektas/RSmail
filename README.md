@@ -1,9 +1,9 @@
 # Roligmail
 
-A fast, quiet Gmail desktop client for macOS, written in Rust. A Linux version is
-being built.
+A fast, quiet desktop client for Gmail and Microsoft 365 on macOS and Linux,
+written in Rust.
 
-No ads, no clutter: mail is synced over IMAP into a local SQLite database,
+No ads, no clutter: mail is synced into a local SQLite database,
 so reading, searching and moving between messages never waits on the network.
 
 > **Status:** early development, used by one person on one Mac. Reading,
@@ -12,19 +12,20 @@ so reading, searching and moving between messages never waits on the network.
 
 ## Features
 
-- Sign in with an app password or with Google (OAuth); background sync over
-  IMAP with IDLE, plus a sync health indicator.
+- Gmail over IMAP, with an app password or Google sign-in (OAuth), and
+  Microsoft 365 over Microsoft Graph, with Microsoft Entra ID. Background sync
+  and a sync health indicator.
 - Inbox (Primary and Promotions), Starred, Sent, All Mail, Spam and Trash
   views. The Inbox can show only unread mail.
 - Thread view with sanitised HTML or plain text; remote images blocked until
   allowed, per message or per sender.
 - Warning when a link's text and target differ.
 - Open and save attachments, with a warning for executable files.
-- Search on this Mac with highlighting, and Gmail server search.
+- Search on this Mac with highlighting, and the search of the mail server.
 - Archive, delete, spam, restore, delete forever, read/unread and stars, with
   undo.
 - Write, reply and forward with formatting, attachments and inline images; undo
-  a send for 5 to 30 seconds. Drafts sync with Gmail.
+  a send for 5 to 30 seconds. Drafts sync with the mail server.
 - Notifications for new mail, a menu bar icon with the unread count, and start
   at login.
 - Keyboard navigation in lists (`j`/`k`, arrows, Enter).
@@ -65,6 +66,8 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
 
 ### Not tested
 
+- Microsoft 365 with a real account: everything about it ran against a made-up
+  server only. How long the first sync of a large mailbox takes is not known.
 - Linux: sign-in, sync and sending with a real account, attachments, Wayland, a
   tray in GNOME or KDE, KWallet, waking from sleep, an ARM computer, and other
   distributions than Ubuntu 24.04.
@@ -86,8 +89,9 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
 - A signed and notarised download.
 - With several accounts: one inbox and one search for all. See the
   [plan](docs/f7-accounts.md).
-- Microsoft 365. The core has the sign-in with Microsoft Entra ID, but nothing in
-  the app uses it yet, and it was tried against a test server only.
+- Microsoft 365: mails and drafts of more than 3 MB, with their attachments, do
+  not go out. New mail is looked for every 20 seconds. Shared mailboxes, and an
+  app registration that every organisation can use.
 - Labels, and filters like those of Gmail that sort new mail.
 - Windows, and a Linux package to download. On Linux there are no translations and
   summaries: macOS makes them.
@@ -158,6 +162,21 @@ letters.
 **With Google.** This needs your own Google Cloud OAuth client; see
 [docs/setup-gcp.md](docs/setup-gcp.md). The button appears when
 `~/.config/mailclient/client_secret.json` exists.
+
+**With Microsoft 365.** This needs an app registration in Microsoft Entra ID,
+which the administrator of the organisation may have to make or approve:
+
+1. Entra admin centre → App registrations → New registration. Choose the
+   accounts that may sign in.
+2. Under Authentication, add the platform "Mobile and desktop applications" with
+   the redirect URI `http://localhost`.
+3. Under API permissions, add the delegated permissions `Mail.ReadWrite`,
+   `Mail.Send`, `User.Read` and `offline_access` of Microsoft Graph.
+4. In Roligmail, choose "Use Microsoft 365" and enter the application (client)
+   ID and, for a registration of one organisation, the tenant ID.
+
+There is no client secret, and none of the ids is one. Archive moves a mail to
+the Archive folder.
 
 **More accounts.** Settings → Accounts adds and removes them; the sidebar switches
 between them. Removing an account deletes its mail from this Mac, not from Gmail.

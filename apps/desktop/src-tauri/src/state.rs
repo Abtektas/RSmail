@@ -8,7 +8,7 @@ use roligmail_core::CoreError;
 use roligmail_core::accounts::{self, AccountNo, InAccount};
 use roligmail_core::auth::SecretStore;
 use roligmail_core::events::{SyncHealth, SyncProblem};
-use roligmail_core::gmail::{GmailSession, Idle, ImapOps};
+use roligmail_core::gmail::{Idle, ImapOps};
 use roligmail_core::service::MailService;
 use roligmail_core::sync::scheduler::SchedulerHandle;
 use serde_json::json;
@@ -30,7 +30,7 @@ const CLOSING: Duration = Duration::from_secs(45);
 /// How many sync events the Diagnostics screen can show.
 const HISTORY: usize = 100;
 
-pub type Service = MailService<GmailSession>;
+pub type Service = MailService<roligmail_core::session::Session>;
 
 /// One `SyncStatus`, and when it came (Unix seconds).
 #[derive(Debug, Clone, PartialEq, Eq)]
