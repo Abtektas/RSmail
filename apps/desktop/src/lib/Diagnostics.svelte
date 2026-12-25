@@ -1,12 +1,15 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, onEvent, type Diagnostics, type SyncEvent, type SyncProblem } from './api';
+  import { api, onEvent, shownAccount, type AccountNo, type Diagnostics, type OfAccount, type SyncEvent, type SyncProblem } from './api';
+  import { openAccounts, signingIn } from './accounts';
   import { formatFullDate } from './format';
   import { span } from './healthStatus';
   import { strings } from './strings';
 
   const text = strings.diag;
 
+  /** Starts with the one whose mail the window shows. */
+  let account = $state<AccountNo>(shownAccount());
   let data = $state<Diagnostics | null>(null);
   let loadError = $state<string | null>(null);
   /** Why the last button did nothing; stays when a load succeeds. */
@@ -27,22 +30,32 @@
     loading = true;
     do {
       again = false;
+      const of = account;
       try {
-        data = await api.diagnostics();
-        loadError = null;
+        const read = await api.diagnostics(of);
+        // The user may have chosen another account meanwhile.
+        if (of === account) [data, loadError] = [read, null];
       } catch (e) {
-        loadError = String(e);
+        if (of === account) loadError = String(e);
       }
       now = Date.now() / 1000;
     } while (again);
     loading = false;
   }
 
+  function choose(number: AccountNo) {
+    account = number;
+    data = null;
+    loadError = buttonError = null;
+    syncing = false;
+    void load();
+  }
+
   onMount(() => {
     void load();
     const offs = [
-      onEvent('sync-status', () => {
-        syncing = false;
+      onEvent<OfAccount>('sync-status', (h) => {
+        if (h.account === account) syncing = false;
         void load();
       }),
       ...(['sync-busy', 'threads-changed', 'op-failed', 'outbox-changed', 'sent', 'send-failed'] as const).map((n) =>
@@ -70,7 +83,7 @@
 
   async function syncNow() {
     syncing = true;
-    if (!(await run(api.syncNow))) syncing = false;
+    if (!(await run(() => api.syncNow(account)))) syncing = false;
   }
 
   function connection(d: Diagnostics): string {
@@ -99,6 +112,14 @@
 
 <div class="diagnostics">
   <h1>{strings.diagnostics}</h1>
+  {#if $openAccounts.length > 1}
+    <label class="account">
+      {strings.account}
+      <select value={account} onchange={(e) => choose(Number(e.currentTarget.value))}>
+        {#each $openAccounts as a (a.number)}<option value={a.number}>{a.email}</option>{/each}
+      </select>
+    </label>
+  {/if}
   {#each [loadError, buttonError] as error}
     {#if error}<p class="warn" role="alert">{error}</p>{/if}
   {/each}
@@ -124,6 +145,10 @@
       <dt>{text.problem}</dt>
       <dd class:warn={!!data.health.problem}>
         {data.health.problem ? problemText(data.health.problem) : text.none}
+        {#if data.health.problem?.kind === 'signed_out'}
+          {@const again = $openAccounts.find((a) => a.number === account)}
+          {#if again}<button onclick={() => signingIn.set({ again })}>{strings.signInAgain}</button>{/if}
+        {/if}
       </dd>
       <dt>{text.pendingBodies}</dt>
       <dd class="tabular">{data.health.pendingBodies}</dd>
@@ -196,6 +221,24 @@
   h2 {
     margin: 26px 0 6px;
     font-size: 15px;
+  }
+  .account {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 0 14px;
+    color: var(--mute);
+    font-size: 13px;
+  }
+  .account select {
+    min-width: 0;
+    height: 28px;
+    padding: 0 6px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--ink);
+    font: inherit;
   }
   .buttons {
     display: flex;

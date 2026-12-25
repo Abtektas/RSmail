@@ -29,6 +29,21 @@ const mails = [
 const starred = new Set(['1-2', '1-5', '2-1']);
 const unread = new Set(q.has('none') ? [] : ['1-2', '1-4', '2-3']);
 
+// With several accounts the second is signed out.
+const health = async (number = shownAccount()) => ({
+  lastSuccessAt: now,
+  connected: number !== 2,
+  warning: null,
+  pendingBodies: 0,
+  syncBusy: false,
+  pendingOps: 0,
+  failedOps: 0,
+  problem: number === 2 ? { kind: 'signed_out' } : null,
+});
+const senders = { 1: ['news@x.example'], 2: ['club@x.example'] };
+let nextDraft = 1;
+let saved;
+
 const threads = () =>
   mails.map(([name, subject], i) => {
     const thrid = `${shownAccount()}-${i + 1}`;
@@ -78,7 +93,14 @@ Object.assign(api, {
   unsent: async (number) => ({ drafts: number === 1 ? ['Lunch on Sunday', ''] : [], sends: number === 1 ? ['Minutes'] : [], actions: 0 }),
   removeAccount: async (number) => void (accounts = accounts.filter((a) => a.number !== number)),
   settings: async () => [{ ...defaults, appearance }, { login: false, loginPossible: false, language: 'en' }],
-  health: async () => ({ lastSuccessAt: now, connected: true, warning: null, pendingBodies: 0, syncBusy: false, pendingOps: 0, failedOps: 0, problem: null }),
+  health,
+  diagnostics: async (number) => ({ health: await health(number), history: [], actions: [], notifications: 'allowed', version: '0.0.0' }),
+  syncNow: async () => {},
+  notificationPermission: async () => 'allowed',
+  storage: async (number) => ({ messages: number * 1234, mailBytes: number * 5e8, imageBytes: 2e6, summaries: 12, translations: 0 }),
+  clearKept: async () => {},
+  allowedSenders: async (number) => senders[number] ?? [],
+  forgetSender: async (number, sender) => void (senders[number] = senders[number].filter((s) => s !== sender)),
   unreadCounts: async () => ({ primary: [...unread].filter((id) => id.startsWith(`${shownAccount()}-`)).length, promotions: Number(q.get('p') ?? 1823), spam: 0 }),
   listThreads: async (view, _cursor, _limit, keep) =>
     threads().filter((t) => (!keep || t.unread || keep.includes(t.thrid)) && (view !== 'starred' || t.starred)),
@@ -89,6 +111,12 @@ Object.assign(api, {
   star: async () => {},
   undo: async () => {},
   listDrafts: async () => [],
+  saveDraft: async (draft) => (saved = { ...draft, id: draft.id ?? `${draft.account}-${nextDraft++}`, rev: draft.rev + 1 }),
+  moveDraft: async (_id, _rev, account) => (saved = { ...saved, account, id: `${account}-${nextDraft++}`, rev: 1, from: null }),
+  getDraft: async () => null,
+  draftClosed: async () => {},
+  discardDraft: async () => {},
+  addressSuggestions: async () => [],
   threadOpen: async () => {},
   takeTarget: async () => null,
   summary: async () => ({ kind: 'none' }),

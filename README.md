@@ -63,8 +63,10 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
 
 ### Not tested
 
-- Several accounts: adding, switching and removing have automated tests with
-  made-up mail only, not yet a second real account, the Keychain or the built app.
+- Several accounts: no second real account was tried yet, nor the Keychain with
+  two. Adding, switching and removing an account, choosing the sender of a new
+  mail, the account in a notification and the settings of each account have
+  automated tests with made-up mail only.
 - A star set in Gmail that shows up here.
 - Sending after a sign-in with an app password.
 - Dropping a file on the composer, and "Sign in again" with a real account.
@@ -77,8 +79,8 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
 ### Missing
 
 - A signed and notarised download.
-- With several accounts: one inbox and one search for all, the account in a
-  notification, and a choice of sender. See the [plan](docs/f7-accounts.md).
+- With several accounts: one inbox and one search for all. See the
+  [plan](docs/f7-accounts.md).
 - Labels, and filters like those of Gmail that sort new mail.
 - Linux and Windows.
 - A one-week trial without Gmail in the browser, the exit criterion of F4 in the

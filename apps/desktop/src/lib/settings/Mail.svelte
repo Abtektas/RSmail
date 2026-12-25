@@ -1,24 +1,13 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import { api } from '../api';
+  import { openAccounts } from '../accounts';
   import { strings } from '../strings';
   import Pick from './Pick.svelte';
-  import Row from './Row.svelte';
+  import Senders from './Senders.svelte';
   import type { PageProps } from './Settings.svelte';
 
   let { settings, change, run }: PageProps = $props();
 
   const text = strings.prefs;
-  let senders = $state<string[]>([]);
-
-  const load = async () => void (senders = await api.allowedSenders());
-  onMount(() => void run(load));
-
-  const forget = (sender: string) =>
-    run(async () => {
-      await api.forgetSender(sender);
-      await load();
-    });
 </script>
 
 <Pick
@@ -41,11 +30,8 @@
   onpick={(undoSendSecs) => change({ undoSendSecs })}
 />
 
-{#if senders.length && !settings.alwaysShowImages}
-  <h2>{text.senders}</h2>
-  {#each senders as sender (sender)}
-    <Row name={sender}>
-      <button class="plain" aria-label="{text.remove}: {sender}" onclick={() => forget(sender)}>{text.remove}</button>
-    </Row>
+{#if !settings.alwaysShowImages}
+  {#each $openAccounts as account (account.number)}
+    <Senders {account} several={$openAccounts.length > 1} {run} />
   {/each}
 {/if}

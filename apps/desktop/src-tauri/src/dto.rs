@@ -307,8 +307,17 @@ impl From<Permission> for PermissionName {
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Target {
-    Thread { account: AccountNo, thrid: MailId },
-    Primary,
+    Thread {
+        account: AccountNo,
+        thrid: MailId,
+    },
+    Primary {
+        account: AccountNo,
+    },
+    /// The account alone: what the window shows of it stays.
+    Account {
+        account: AccountNo,
+    },
     Diagnostics,
 }
 
