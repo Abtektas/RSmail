@@ -19,6 +19,8 @@ Open an issue before a larger change, so that nobody does the work twice.
 
 - macOS or Linux. CI runs the Rust checks on both. Translation and summaries
   exist on macOS only, and the tests of what needs them are ignored on Linux.
+  Bringing both to Linux is [planned](docs/f6-local-llm.md#linux-translation-and-summaries)
+  and open to contributors.
 - Rust, current stable, with `rustfmt` and `clippy`.
 - On macOS: Xcode 26 or later, or its Command Line Tools: `crates/apple-bridge` compiles
   a small Swift library against the macOS 26 SDK. The result still starts on

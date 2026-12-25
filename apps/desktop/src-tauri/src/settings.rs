@@ -34,6 +34,8 @@ pub struct Settings {
     /// [`Settings::undo_secs`].
     #[serde(deserialize_with = "secs")]
     pub undo_send_secs: i64,
+    /// Ask GitHub once a day for a new version of Roligmail.
+    pub look_for_updates: bool,
 }
 
 /// The same for a number.
@@ -167,6 +169,7 @@ impl Default for Settings {
             summary: Summary::default(),
             always_show_images: false,
             undo_send_secs: UNDO_SEND_SECS,
+            look_for_updates: true,
         }
     }
 }

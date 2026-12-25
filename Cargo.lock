@@ -3838,6 +3838,7 @@ dependencies = [
  "ammonia",
  "apple-native-keyring-store",
  "async-imap",
+ "aws-lc-rs",
  "base64 0.23.1",
  "bitflags",
  "futures-util",

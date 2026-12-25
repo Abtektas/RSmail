@@ -72,7 +72,7 @@ beforeEach(() => {
   vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(600);
   vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(340);
   vi.spyOn(api, 'accounts').mockResolvedValue([{ number: 1, email: 'u@example.com', open: true }]);
-  vi.spyOn(api, 'settings').mockResolvedValue([{ ...defaults, appearance: look }, { login: false, loginPossible: false, language: 'en' }]);
+  vi.spyOn(api, 'settings').mockResolvedValue([{ ...defaults, appearance: look }, { login: false, loginPossible: false, language: 'en', version: '0.1.0', updates: true }]);
   vi.spyOn(api, 'health').mockResolvedValue({
     lastSuccessAt: null,
     connected: true,
@@ -237,7 +237,7 @@ test('a_narrow_window_covers_the_list_and_search_uncovers_it', async () => {
 });
 
 test('settings_open_with_the_shortcut_and_give_way_to_a_mail', async () => {
-  const mac = { login: false, loginPossible: false, language: 'en' };
+  const mac = { login: false, loginPossible: false, language: 'en', version: '0.1.0', updates: true };
   let saved = { ...defaults, appearance: look };
   vi.mocked(api.settings).mockImplementation(async () => [saved, mac]);
   const save = vi.spyOn(api, 'changeSettings').mockImplementation(async (change) => {

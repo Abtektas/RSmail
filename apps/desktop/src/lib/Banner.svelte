@@ -6,8 +6,8 @@
 
   const SHOW_MS = 6000;
 
-  /** `failures` makes this the failed-action banner: it shows the newest failure for 6 s and nothing otherwise. */
-  let { children, failures = false }: { children?: Snippet; failures?: boolean } = $props();
+  /** `failures` makes this the failed-action banner: it shows the newest failure for 6 s and nothing otherwise. `calm`: good news, not a problem. */
+  let { children, failures = false, calm = false }: { children?: Snippet; failures?: boolean; calm?: boolean } = $props();
 
   let failure = $state<string | null>(null);
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -46,7 +46,7 @@
 </script>
 
 {#if !failures}
-  <div class="banner" role="status">{@render children?.()}</div>
+  <div class="banner" class:calm role="status">{@render children?.()}</div>
 {:else if failure}
   <div class="banner" role="status">{failure}</div>
 {/if}
@@ -62,11 +62,17 @@
     border-bottom: 1px solid var(--line);
     font-size: 14px;
   }
+  .calm {
+    background: var(--accbg);
+  }
   .banner :global(button) {
     margin-left: auto;
     border: 1px solid var(--line);
     border-radius: 6px;
     background: var(--bg);
     padding: 3px 10px;
+  }
+  .banner :global(button + button) {
+    margin-left: 0;
   }
 </style>
