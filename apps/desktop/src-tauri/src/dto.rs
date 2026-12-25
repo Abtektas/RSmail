@@ -371,6 +371,8 @@ pub struct BodyInfo {
     pub remote_count: u32,
     pub spam: bool,
     pub attachments: Vec<Attachment>,
+    /// The characters to keep free for a summary that will probably come.
+    pub summary_room: Option<usize>,
 }
 
 #[derive(Serialize)]

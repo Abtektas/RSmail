@@ -80,6 +80,16 @@ impl Options {
         }
     }
 
+    /// About as many characters as a summary has, so that the window can keep
+    /// its place free. The kept ones of normal length had 94 to 185.
+    pub fn usual_chars(self) -> usize {
+        match self.length {
+            Length::Short => 100,
+            Length::Normal => 190,
+            Length::Long => 380,
+        }
+    }
+
     /// Characters; a longer answer is no summary.
     fn max_summary(self) -> usize {
         match self.length {

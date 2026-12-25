@@ -53,6 +53,7 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
 | Uploading, replacing and removing a draft | Once on a real account. The later fixes have automated tests only |
 | Sign-in with an app password | Real account, also after a restart |
 | Notifications | Real account, before the app was renamed. Not since |
+| Open at login | After a restart of the Mac on 2026-12-25: the app opened by itself and synced; mails and drafts were intact |
 | Translation | Turkish and Norwegian to English in the built app |
 | MCP server while the app is syncing | About 850 calls on a real mailbox during a full sync of 37 seconds, on 2026-12-25: no errors |
 | Summaries | 45 real mails: 40 had the right sender and main point, 5 had a wrong fact |
@@ -63,8 +64,7 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
 - Dropping a file on the composer, and "Sign in again" with a real account.
 - Editing a synced draft on a phone.
 - An Apple Shortcut as a command.
-- Notifications and "Open at login" since the app was renamed, and waking after
-  a long sleep.
+- Notifications since the app was renamed, and waking after a long sleep.
 - Another person's Mac or account, an Intel Mac, and macOS versions other than
   the developer's.
 

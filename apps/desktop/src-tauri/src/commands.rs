@@ -8,6 +8,7 @@ use crate::platform::macos::{sanitize_filename, set_quarantine};
 use crate::platform::notifications;
 use crate::settings::SettingsFile;
 use crate::state::{AppState, Service};
+use crate::summary;
 use roligmail_core::mime::{Disposition, PartInfo};
 use roligmail_core::service::{MailService, UndoToken, default_data_dir};
 use roligmail_core::store::OutboxId;
@@ -183,7 +184,11 @@ pub fn mark_read(state: State<'_, AppState>, thrid: String) -> CmdResult<()> {
 /// Makes the body local (downloading it if needed) and reports what the
 /// toolbar shows. The frame then loads `mail://localhost/msg/<id>.html`.
 #[tauri::command]
-pub async fn load_body(state: State<'_, AppState>, msgid: String) -> CmdResult<dto::BodyInfo> {
+pub async fn load_body(
+    state: State<'_, AppState>,
+    settings: State<'_, SettingsFile>,
+    msgid: String,
+) -> CmdResult<dto::BodyInfo> {
     let svc = svc(&state)?;
     let id = dto::parse_id(&msgid)?;
     let parsed = match svc.cached_body(id).map_err(err)? {
@@ -194,9 +199,11 @@ pub async fn load_body(state: State<'_, AppState>, msgid: String) -> CmdResult<d
         .render_message(id, false, false)
         .map_err(err)?
         .ok_or("body missing")?;
+    let spam = svc.in_spam(id).map_err(err)?;
     Ok(dto::BodyInfo {
+        summary_room: summary::room(&svc, id, &parsed, &settings.get()),
         remote_count: rendered.remote_count,
-        spam: svc.in_spam(id).map_err(err)?,
+        spam,
         attachments: parsed
             .parts
             .iter()

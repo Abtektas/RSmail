@@ -4,7 +4,7 @@ import { vi } from 'vitest';
 
 const { getThread, loadBody, markRead, act, openLink, draftOfMessage, newReply, summaries, ...translation } = vi.hoisted(() => ({
   summaries: {
-    summary: vi.fn(async (): Promise<unknown> => ({ kind: 'none' })),
+    summary: vi.fn(async (_id: string, _text: string | null): Promise<unknown> => ({ kind: 'none' })),
     summarize: vi.fn(),
     stopSummary: vi.fn(async () => {}),
   },
@@ -378,18 +378,27 @@ test('never_is_not_undone_by_a_late_offer', async () => {
   expect(screen.queryByText(words.never)).toBeNull();
 });
 
-async function openLong(spam = false, draft = false) {
+async function openBeforeText(spam: boolean, draft: boolean, summaryRoom: number | null) {
   summaries.summarize.mockClear();
   summaries.stopSummary.mockClear();
   summaries.summary.mockClear();
-  loadBody.mockReset().mockResolvedValue({ remoteCount: 0, spam, attachments: [] });
+  loadBody.mockReset().mockResolvedValue({ remoteCount: 0, spam, attachments: [], summaryRoom });
   getThread.mockReset().mockResolvedValue({ thrid: '7', subject: 'Roof', scope: 'mail', messages: [{ ...mail('1', false), draft }] });
   const view = render(ThreadView, { thrid: '7', onclose: () => {} });
   await flush();
+  return view;
+}
+
+async function openLong(spam = false, draft = false, summaryRoom: number | null = null) {
+  const view = await openBeforeText(spam, draft, summaryRoom);
+  await sendText();
+  return view;
+}
+
+async function sendText() {
   const frame = document.querySelector('iframe')!.contentWindow;
   window.dispatchEvent(new MessageEvent('message', { data: { text: 'What it shows' }, source: frame }));
   await flush();
-  return view;
 }
 
 /** Names and facts in it are elements of their own. */
@@ -397,7 +406,7 @@ const summaryText = () => screen.getByLabelText(strings.summary.title).querySele
 
 test('a_summary_is_made_and_shown_as_text', async () => {
   let finish = (_: unknown) => {};
-  summaries.summary.mockResolvedValue({ kind: 'possible', onRequest: false });
+  summaries.summary.mockResolvedValue({ kind: 'possible', onRequest: false, room: 190 });
   summaries.summarize.mockReturnValue(new Promise((ok) => (finish = ok)));
   await openLong();
   expect(summaries.summarize).toHaveBeenCalledExactlyOnceWith('1', 'What it shows');
@@ -417,7 +426,7 @@ test('a_kept_summary_needs_no_model', async () => {
 });
 
 test('on_request_a_summary_waits_for_a_click', async () => {
-  summaries.summary.mockResolvedValue({ kind: 'possible', onRequest: true });
+  summaries.summary.mockResolvedValue({ kind: 'possible', onRequest: true, room: 190 });
   summaries.summarize.mockResolvedValue('Ann needs a roof.');
   await openLong();
   expect(summaries.summarize).not.toHaveBeenCalled();
@@ -429,7 +438,7 @@ test('on_request_a_summary_waits_for_a_click', async () => {
 });
 
 test('a_request_that_fails_gets_an_answer', async () => {
-  summaries.summary.mockResolvedValue({ kind: 'possible', onRequest: true });
+  summaries.summary.mockResolvedValue({ kind: 'possible', onRequest: true, room: 190 });
   summaries.summarize.mockResolvedValue(null);
   await openLong();
   await fireEvent.click(screen.getByText(strings.summary.make));
@@ -437,21 +446,66 @@ test('a_request_that_fails_gets_an_answer', async () => {
   expect(screen.getByText(strings.summary.failed)).toBeTruthy();
 });
 
-test('without_a_summary_nothing_shows', async () => {
-  summaries.summary.mockResolvedValue({ kind: 'possible', onRequest: false });
+const card = () => screen.queryByLabelText(strings.summary.title);
+
+test('a_mail_that_gets_no_summary_shows_no_card', async () => {
+  for (const answer of [Promise.resolve({ kind: 'none' }), Promise.reject('signed-out')]) {
+    summaries.summary.mockReturnValue(answer);
+    // Also where one was expected.
+    for (const room of [null, 190]) {
+      const view = await openLong(false, false, room);
+      expect(card()).toBeNull();
+      view.unmount();
+    }
+  }
+});
+
+test('the_card_has_its_place_before_the_summary_comes', async () => {
+  let finish = (_: unknown) => {};
+  summaries.summary.mockImplementation(async (_, text) => (text === null ? { kind: 'none' } : { kind: 'possible', onRequest: false, room: 190 }));
+  summaries.summarize.mockReturnValue(new Promise((ok) => (finish = ok)));
+  await openBeforeText(false, false, 190);
+  const place = card()!;
+  const room = () => place.querySelector<HTMLElement>('.text')!.dataset.room!.length;
+  expect(room()).toBe(190);
+  expect(screen.getByText(strings.summary.busy)).toBeTruthy();
+  await sendText();
+  finish('Ann needs a roof.');
+  await flush();
+  expect(card()).toBe(place);
+  expect(room()).toBe(190);
+  expect(summaryText()).toBe('Ann needs a roof.');
+});
+
+test('a_summary_that_fails_leaves_the_card_in_its_place', async () => {
+  summaries.summary.mockResolvedValue({ kind: 'possible', onRequest: false, room: 190 });
   for (const answer of [Promise.resolve(null), Promise.reject('no summary')]) {
     summaries.summarize.mockReturnValue(answer);
-    const view = await openLong();
-    expect(screen.queryByLabelText(strings.summary.title)).toBeNull();
+    const view = await openLong(false, false, 190);
+    expect(screen.getByText(strings.summary.failed)).toBeTruthy();
     view.unmount();
   }
-  summaries.summary.mockRejectedValue('signed-out');
-  await openLong();
-  expect(screen.queryByLabelText(strings.summary.title)).toBeNull();
+});
+
+test('a_translation_that_opens_first_keeps_no_place', async () => {
+  summaries.summary.mockResolvedValue({ kind: 'none' });
+  translation.translationOffer.mockResolvedValueOnce({ ...offer, always: true });
+  translation.translate.mockReset().mockResolvedValue(done);
+  await openBeforeText(false, false, 190);
+  await flush();
+  expect(src()).toContain('lang=en');
+  expect(card()).toBeNull();
+});
+
+test('a_place_for_a_mail_that_sends_no_text_closes', async () => {
+  summaries.summary.mockResolvedValue({ kind: 'none' });
+  await openBeforeText(false, false, 190);
+  expect(card()).toBeTruthy();
+  await vi.waitFor(() => expect(card()).toBeNull(), { timeout: 4000 });
 });
 
 test('closing_a_mail_stops_its_summary', async () => {
-  summaries.summary.mockResolvedValue({ kind: 'possible', onRequest: false });
+  summaries.summary.mockResolvedValue({ kind: 'possible', onRequest: false, room: 190 });
   summaries.summarize.mockReturnValue(new Promise(() => {}));
   const view = await openLong();
   view.unmount();

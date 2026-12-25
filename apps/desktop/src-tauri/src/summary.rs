@@ -4,9 +4,10 @@
 use crate::commands::{CmdResult, err, svc};
 use crate::dto;
 use crate::settings::{Settings, SettingsFile};
-use crate::state::AppState;
+use crate::state::{AppState, Service};
 use crate::translation;
 use crate::work::Work;
+use roligmail_core::mime::ParsedMessage;
 use roligmail_core::summary::{self, Cancel, Model, Outcome};
 use roligmail_core::translate;
 use serde::Serialize;
@@ -26,6 +27,8 @@ pub enum Summary {
     Possible {
         /// Only when the user asks for it.
         on_request: bool,
+        /// About as many characters as it will have.
+        room: usize,
     },
     Done {
         text: String,
@@ -65,6 +68,7 @@ pub async fn summary(
         Ok(if possible {
             Summary::Possible {
                 on_request: settings.summary.on_request,
+                room: options.usual_chars(),
             }
         } else {
             Summary::None
@@ -72,6 +76,19 @@ pub async fn summary(
     })
     .await
     .map_err(err)?
+}
+
+/// The characters to keep free over a mail that opens: with a summary that is
+/// kept or will probably be made without a click. Each error means none.
+pub fn room(svc: &Service, id: u64, parsed: &ParsedMessage, settings: &Settings) -> Option<usize> {
+    let options = settings.summary.options;
+    let kept = || matches!(svc.kept_summary(id, options), Ok(Some(_)));
+    let made = || {
+        !settings.summary.on_request
+            && summary::model() == Model::Ready
+            && svc.expects_summary(id, parsed, options).unwrap_or(false)
+    };
+    (settings.summaries && (kept() || made())).then(|| options.usual_chars())
 }
 
 /// Makes the summary of a mail and keeps it.
@@ -135,10 +152,13 @@ mod tests {
     fn answers_have_a_kind() {
         let json = |s| serde_json::to_value(s).unwrap();
         assert_eq!(json(Summary::None), serde_json::json!({"kind": "none"}));
-        let possible = Summary::Possible { on_request: true };
+        let possible = Summary::Possible {
+            on_request: true,
+            room: 190,
+        };
         assert_eq!(
             json(possible),
-            serde_json::json!({"kind": "possible", "onRequest": true})
+            serde_json::json!({"kind": "possible", "onRequest": true, "room": 190})
         );
         let done = Summary::Done { text: "a".into() };
         assert_eq!(json(done), serde_json::json!({"kind": "done", "text": "a"}));

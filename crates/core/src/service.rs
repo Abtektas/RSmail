@@ -719,6 +719,19 @@ where
         ))
     }
 
+    /// Whether [`Self::summary_request`] will probably have something to ask,
+    /// before a window has shown the mail: only for keeping a place free, as
+    /// `parsed` can hold text that its reader does not see.
+    pub fn expects_summary(
+        &self,
+        gm_msgid: u64,
+        parsed: &ParsedMessage,
+        options: summary::Options,
+    ) -> Result<bool> {
+        let text = render::reading_text(parsed);
+        Ok(self.summary_request(gm_msgid, &text, options)?.is_some())
+    }
+
     /// The summary of a mail, kept or made now with `summarize`. `None` when
     /// it gets none. May take seconds.
     pub fn summarize_message(

@@ -286,7 +286,14 @@
                 </p>
               {:else}
                 {#if !m.draft && !body.info.spam}
-                  <Summary msgid={m.msgid} sender={m.from.name || m.from.address || ''} source={texts[m.msgid] ?? null} onoffer={(make) => (offers[m.msgid] = make)} />
+                  <!-- A translation does not send its text: only a kept summary can come then. -->
+                  <Summary
+                    msgid={m.msgid}
+                    sender={m.from.name || m.from.address || ''}
+                    source={texts[m.msgid] ?? (translated[m.msgid] ? '' : null)}
+                    room={body.info.summaryRoom}
+                    onoffer={(make) => (offers[m.msgid] = make)}
+                  />
                 {/if}
                 {#if body.info.remoteCount > 0 && !images[m.msgid] && !plain[m.msgid]}
                   <div class="notice">

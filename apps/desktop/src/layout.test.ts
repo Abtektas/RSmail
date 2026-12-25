@@ -38,7 +38,7 @@ const withMessage = (id: string) => ({
 /** Opens mail 1 with a reply under it. */
 async function replyToFirst() {
   vi.mocked(api.getThread).mockImplementation(async (id) => withMessage(id));
-  vi.spyOn(api, 'loadBody').mockResolvedValue({ remoteCount: 1, spam: false, attachments: [] });
+  vi.spyOn(api, 'loadBody').mockResolvedValue({ remoteCount: 1, spam: false, attachments: [], summaryRoom: null });
   vi.spyOn(api, 'newReply').mockRejectedValue('offline');
   await fireEvent.click(row(1));
   await flush();
@@ -260,7 +260,7 @@ test('an_action_on_the_row_of_the_open_mail_closes_it', async () => {
 
 test('images_shown_once_are_blocked_again_on_return', async () => {
   vi.mocked(api.getThread).mockImplementation(async (id) => withMessage(id));
-  vi.spyOn(api, 'loadBody').mockResolvedValue({ remoteCount: 1, spam: false, attachments: [] });
+  vi.spyOn(api, 'loadBody').mockResolvedValue({ remoteCount: 1, spam: false, attachments: [], summaryRoom: null });
   render(App);
   await flush();
   await fireEvent.click(row(1));

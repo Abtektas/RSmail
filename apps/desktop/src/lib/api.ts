@@ -67,8 +67,8 @@ export type TranslationAnswer =
   | { kind: 'done'; subject: string; target: string }
   | { kind: 'notInstalled' | 'unsupported' | 'cancelled' };
 
-/** The summary over a mail; `possible`: `summarize` can make one, `onRequest` only after a click. */
-export type Summary = { kind: 'none' } | { kind: 'possible'; onRequest: boolean } | { kind: 'done'; text: string };
+/** The summary over a mail; `possible`: `summarize` can make one of about `room` characters, `onRequest` only after a click. */
+export type Summary = { kind: 'none' } | { kind: 'possible'; onRequest: boolean; room: number } | { kind: 'done'; text: string };
 
 /** How summaries are made. */
 export interface SummarySettings {
@@ -224,6 +224,8 @@ export interface BodyInfo {
   remoteCount: number;
   spam: boolean;
   attachments: Attachment[];
+  /** The characters to keep free for a summary that will probably come. */
+  summaryRoom: number | null;
 }
 
 export interface Segment {
