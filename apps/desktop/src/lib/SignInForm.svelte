@@ -5,8 +5,8 @@
   import { signInError } from './signInError';
   import { strings } from './strings';
 
-  /** Both ways to sign in. `email`: the account to sign in to again. */
-  let { email = null, onsignedin }: { email?: string | null; onsignedin: (account: Account) => void } = $props();
+  /** Both ways to sign in. `again`: the account to sign in to again, not a new one. */
+  let { again = null, onsignedin }: { again?: Account | null; onsignedin: (account: Account) => void } = $props();
   let checking = $state(false);
   /** Number of the Google sign-in that is waited for, or 0. It can wait for minutes, so the user may leave it. */
   let waiting = $state(0);
@@ -16,7 +16,7 @@
   let withPassword = $state(false);
 
   onMount(async () => {
-    ways = await api.signInWays().catch(() => ({ google: true, appPassword: false }));
+    ways = await api.signInWays(again?.number ?? null).catch(() => ({ google: true, appPassword: false }));
     // Without a Google client file only an app password can work.
     withPassword = !ways.google || ways.appPassword;
   });
@@ -26,8 +26,9 @@
     const mine = ++attempts;
     waiting = mine;
     error = null;
+    const done = onsignedin;
     try {
-      onsignedin(await api.signIn());
+      done(await api.signIn(again?.number ?? null));
     } catch (e) {
       if (waiting === mine) error = signInError(e);
     } finally {
@@ -50,7 +51,7 @@
 <!-- aria-disabled, not disabled: a disabled button would lose the focus. -->
 <div class="ways">
   {#if withPassword}
-    <AppPasswordForm {email} bind:busy={checking} {onsignedin} />
+    <AppPasswordForm {again} bind:busy={checking} {onsignedin} />
     {#if ways?.google}
       <button class="other" onclick={() => choose(false)} aria-disabled={checking}>{strings.appPassword.useGoogle}</button>
     {/if}

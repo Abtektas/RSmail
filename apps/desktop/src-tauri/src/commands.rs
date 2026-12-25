@@ -3,19 +3,20 @@
 
 use crate::dto::{self, MailId, RowId};
 use crate::logging;
-use crate::notify::Target;
+use crate::notify::{self, Target};
 use crate::platform::macos::{sanitize_filename, set_quarantine};
 use crate::platform::notifications;
 use crate::settings::SettingsFile;
 use crate::state::{AppState, Service};
-use crate::summary;
-use roligmail_core::accounts::{AccountNo, InAccount};
+use crate::{summary, tray};
+use roligmail_core::accounts::{self, AccountNo, InAccount};
+use roligmail_core::auth::KeychainStore;
 use roligmail_core::compose::DraftId;
 use roligmail_core::mime::{Disposition, PartInfo};
-use roligmail_core::service::{MailService, UndoToken, default_data_dir};
+use roligmail_core::service::{MailService, UndoToken};
 use roligmail_core::store::OutboxId;
 use roligmail_core::{AuthError, CoreError};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
@@ -44,25 +45,37 @@ fn client_secret() -> Option<PathBuf> {
     p.exists().then_some(p)
 }
 
-/// The account the window shows: the first, until it can switch.
-#[tauri::command]
-pub fn account(state: State<'_, AppState>) -> Option<dto::Account> {
-    state.service(AccountNo::FIRST).map(|s| account_of(&s))
+/// Every account on this Mac, in order.
+#[tauri::command(async)]
+pub fn accounts(state: State<'_, AppState>) -> Vec<dto::Account> {
+    let account = |(number, email)| dto::Account {
+        number,
+        email,
+        open: state.service(number).is_some(),
+    };
+    let all = accounts::list(state.data_dir());
+    all.into_iter().map(account).collect()
 }
 
 fn account_of(svc: &Service) -> dto::Account {
     dto::Account {
         number: svc.number(),
         email: svc.email().to_owned(),
+        open: true,
     }
 }
 
 /// Browser sign-in; "missing-client-secret" when there is no client file, or
-/// a code of [`sign_in_error`].
+/// a code of [`sign_in_error`]. An address that is not on this Mac yet
+/// becomes a new account; with `account`, only the address of that one will do.
 #[tauri::command]
-pub async fn sign_in(app: AppHandle, state: State<'_, AppState>) -> CmdResult<dto::Account> {
+pub async fn sign_in(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account: Option<AccountNo>,
+) -> CmdResult<dto::Account> {
     let secret = client_secret().ok_or_else(|| "missing-client-secret".to_owned())?;
-    let svc = MailService::login(&default_data_dir().map_err(err)?, &secret)
+    let svc = MailService::login(state.data_dir(), account, &secret)
         .await
         .map_err(sign_in_error)?;
     let account = account_of(&svc);
@@ -70,27 +83,28 @@ pub async fn sign_in(app: AppHandle, state: State<'_, AppState>) -> CmdResult<dt
     Ok(account)
 }
 
-/// Which ways to sign in the window can offer.
+/// Which ways to sign in the window can offer, for `account` or a new one.
 #[tauri::command]
-pub fn sign_in_ways(state: State<'_, AppState>) -> dto::SignInWays {
+pub fn sign_in_ways(state: State<'_, AppState>, account: Option<AccountNo>) -> dto::SignInWays {
     dto::SignInWays {
         google: client_secret().is_some(),
-        app_password: state
-            .service(AccountNo::FIRST)
+        app_password: account
+            .and_then(|a| state.service(a))
             .is_some_and(|s| s.uses_app_password().unwrap_or(false)),
     }
 }
 
 /// Sign-in with an app password; may fail with a code of [`sign_in_error`].
+/// `account` is as for [`sign_in`].
 #[tauri::command]
 pub async fn sign_in_app_password(
     app: AppHandle,
     state: State<'_, AppState>,
+    account: Option<AccountNo>,
     email: String,
     password: String,
 ) -> CmdResult<dto::Account> {
-    let dir = default_data_dir().map_err(err)?;
-    let svc = MailService::login_app_password(&dir, &email, &password)
+    let svc = MailService::login_app_password(state.data_dir(), account, &email, &password)
         .await
         .map_err(|e| match e {
             CoreError::Auth(AuthError::Network(_)) => "offline".into(),
@@ -99,6 +113,80 @@ pub async fn sign_in_app_password(
     let account = account_of(&svc);
     state.start(&app, svc);
     Ok(account)
+}
+
+/// What removing `account` would lose, for the question before it.
+#[tauri::command(async)]
+pub fn unsent(state: State<'_, AppState>, account: AccountNo) -> CmdResult<dto::Unsent> {
+    let left = accounts::unsent(state.data_dir(), account).map_err(err)?;
+    Ok(dto::Unsent {
+        drafts: left.drafts,
+        sends: left.sends,
+        actions: left.actions,
+    })
+}
+
+/// Removes `account` from this Mac: its sign-in, its mail and what was opened
+/// from it. The mail stays in Gmail. The window has asked the user. May fail
+/// with "sync-busy", or with "not-deleted" when the account is gone but not
+/// all of its files are.
+#[tauri::command]
+pub async fn remove_account(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account: AccountNo,
+) -> CmdResult<()> {
+    let secrets = Arc::new(KeychainStore::new().map_err(err)?);
+    let was_open = state.service(account).is_some();
+    let removed = state.remove(account, secrets).await;
+    if let Err(e) = &removed {
+        tracing::warn!(class = e.class(), %account, "account not removed");
+        if accounts::numbers(state.data_dir()).contains(&account) {
+            // Still whole: it goes on as before.
+            if was_open {
+                let svc = MailService::open_account(state.data_dir(), account).map_err(err)?;
+                state.start(&app, svc);
+            }
+            return Err(match e {
+                CoreError::SyncBusy => "sync-busy".into(),
+                e => err(e),
+            });
+        }
+    }
+    notify::withdraw_all(account);
+    tray::refresh(&app);
+    if let Ok(cache) = app.path().app_cache_dir() {
+        delete_opened(&cache.join(OPENED), account);
+    }
+    tracing::info!(%account, "account removed");
+    removed.map_err(|_| "not-deleted".into())
+}
+
+/// In the app cache: the attachments that were opened, each in a folder
+/// `<message id>-<part>`.
+const OPENED: &str = "attachments";
+
+/// Deletes the opened attachments of `account`.
+fn delete_opened(folder: &Path, account: AccountNo) {
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| opened_from(name) == Some(account))
+        {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// The account of a folder in [`OPENED`]. Versions with one account wrote no
+/// number.
+fn opened_from(name: &str) -> Option<AccountNo> {
+    let (msgid, _) = name.rsplit_once('-')?;
+    match msgid.parse::<MailId>() {
+        Ok(id) => Some(id.account),
+        Err(_) => msgid.parse::<u64>().ok().map(|_| AccountNo::FIRST),
+    }
 }
 
 /// Failures the window explains in its own words come back as a code.
@@ -311,6 +399,28 @@ mod tests {
     }
 
     #[test]
+    fn opened_files_go_with_their_account() {
+        let dir = tempfile::tempdir().unwrap();
+        // The third is from a version with one account only.
+        for name in ["1-77-0", "2-77-0", "77-0", "12-77-0", "other"] {
+            std::fs::create_dir(dir.path().join(name)).unwrap();
+            std::fs::write(dir.path().join(name).join("a.pdf"), "x").unwrap();
+        }
+        let left = || {
+            let mut names: Vec<_> = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        delete_opened(dir.path(), AccountNo::new(2).unwrap());
+        assert_eq!(left(), ["1-77-0", "12-77-0", "77-0", "other"]);
+        delete_opened(dir.path(), AccountNo::FIRST);
+        assert_eq!(left(), ["12-77-0", "other"]);
+    }
+
+    #[test]
     fn webview_has_no_opener_permission() {
         // The webview must not open URLs around the link confirmation.
         assert!(!include_str!("../capabilities/default.json").contains("opener:"));
@@ -406,7 +516,7 @@ pub fn open_attachment(
         .path()
         .app_cache_dir()
         .map_err(err)?
-        .join("attachments")
+        .join(OPENED)
         .join(format!("{msgid}-{idx}"));
     std::fs::create_dir_all(&dir).map_err(err)?;
     let path = dir.join(part_name(&info));
@@ -702,7 +812,10 @@ pub fn take_target(state: State<'_, AppState>) -> CmdResult<Option<dto::Target>>
     }
     let there = |thrid| of(&state, thrid).is_ok_and(|(svc, id)| svc.get_thread(id).is_ok());
     Ok(state.take_target().map(|target| match target {
-        Target::Thread(thrid) if there(thrid) => dto::Target::Thread { thrid },
+        Target::Thread(thrid) if there(thrid) => dto::Target::Thread {
+            account: thrid.account,
+            thrid,
+        },
         Target::Diagnostics => dto::Target::Diagnostics,
         _ => dto::Target::Primary,
     }))

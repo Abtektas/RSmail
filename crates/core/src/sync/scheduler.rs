@@ -118,6 +118,15 @@ impl SchedulerHandle {
         }
     }
 
+    /// Like dropping the handle, but returns only when nothing runs any more.
+    pub async fn stop(mut self) {
+        let _ = self.shutdown.send(true);
+        for t in std::mem::take(&mut self.tasks) {
+            t.abort();
+            let _ = t.await;
+        }
+    }
+
     /// Keeps `lock` until the handle is dropped.
     pub(crate) fn hold(mut self, lock: crate::lock::SyncLock) -> Self {
         self.lock = Some(lock);

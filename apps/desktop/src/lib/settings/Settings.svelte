@@ -17,6 +17,7 @@
   import { api, onEvent } from '../api';
   import { appearance } from '../appearance';
   import { strings } from '../strings';
+  import Accounts from './Accounts.svelte';
   import General from './General.svelte';
   import Mail from './Mail.svelte';
   import Summaries from './Summaries.svelte';
@@ -26,7 +27,7 @@
   let { email }: { email: string } = $props();
 
   const text = strings.prefs;
-  const PAGES = { general: General, mail: Mail, summaries: Summaries, translation: Translation, advanced: Advanced };
+  const PAGES = { general: General, accounts: Accounts, mail: Mail, summaries: Summaries, translation: Translation, advanced: Advanced };
   type Name = keyof typeof PAGES;
   const names = Object.keys(PAGES) as Name[];
 

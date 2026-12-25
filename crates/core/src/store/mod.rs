@@ -899,7 +899,7 @@ impl Store {
             .optional()?)
     }
 
-    /// The first account, if any (single-account for now).
+    /// The account of this database, if any: each holds one.
     pub fn first_account(&self) -> Result<Option<(AccountId, String)>> {
         Ok(self
             .conn

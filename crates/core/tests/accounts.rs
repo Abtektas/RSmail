@@ -114,3 +114,54 @@ async fn a_shown_mail_asks_its_own_account_for_images() {
         assert!(shown.html.contains(&address), "{}", shown.html);
     }
 }
+
+/// What the question before removing an account names.
+#[tokio::test]
+async fn what_has_not_reached_gmail_is_counted_for_one_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let (first, second) = (account(dir.path(), 1), account(dir.path(), 2));
+    second.svc.sync_once().await.unwrap();
+    let unsent = |a: &Account| accounts::unsent(dir.path(), a.svc.number()).unwrap();
+    assert_eq!(unsent(&second), accounts::Unsent::default());
+
+    let named = |subject: &str| Draft {
+        subject: subject.into(),
+        ..draft("bob@example.com")
+    };
+    second.svc.save_draft(named("Lunch")).unwrap();
+    let report = second.svc.save_draft(named("Report")).unwrap();
+    second.svc.send(report.id, report.rev, false, 10).unwrap();
+    second.svc.act(2, Scope::Mail, Action::Trash).unwrap();
+    let left = accounts::Unsent {
+        drafts: vec!["Lunch".into()],
+        sends: vec!["Report".into()],
+        actions: 1,
+    };
+    assert_eq!(unsent(&second), left);
+    assert_eq!(unsent(&first), accounts::Unsent::default());
+    let none = AccountNo::new(3).unwrap();
+    assert!(accounts::unsent(dir.path(), none).is_err());
+}
+
+/// A stopped sync writes nothing more, so its folder can go.
+#[tokio::test(start_paused = true)]
+async fn an_account_is_removed_beside_one_that_syncs() {
+    use roligmail_core::auth::MemoryStore;
+    let dir = tempfile::tempdir().unwrap();
+    let (first, second) = (account(dir.path(), 1), account(dir.path(), 2));
+    let syncs = [&first, &second].map(|a| a.svc.start_sync().unwrap());
+    let [keep, stop] = syncs;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let number = second.svc.number();
+    let remove = || accounts::remove(dir.path(), number, &MemoryStore::default());
+    assert!(matches!(remove(), Err(CoreError::SyncBusy)));
+
+    stop.stop().await;
+    drop(second);
+    remove().unwrap();
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert!(!number.folder(dir.path()).exists());
+    assert_eq!(accounts::numbers(dir.path()), [first.svc.number()]);
+    assert!(first.svc.get_thread(2).is_ok());
+    keep.shutdown().await;
+}

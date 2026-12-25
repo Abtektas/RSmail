@@ -9,7 +9,8 @@ vi.mock('./lib/api', async (orig) => ({
 }));
 
 import App from './App.svelte';
-import { api, type Health, type SyncProblem } from './lib/api';
+import { accounts } from './lib/accounts';
+import { api, showAccount, shownAccount, type Account, type Counts, type Health, type SyncProblem } from './lib/api';
 import { panels } from './lib/composeStore';
 import { strings } from './lib/strings';
 
@@ -49,18 +50,22 @@ beforeEach(() => {
     send[name] ??= cb;
     return Promise.resolve(() => {});
   });
-  vi.spyOn(api, 'account').mockResolvedValue({ number: 1, email: 'u@example.com' });
+  vi.spyOn(api, 'accounts').mockResolvedValue([{ number: 1, email: 'u@example.com', open: true }]);
   vi.spyOn(api, 'unreadCounts').mockResolvedValue({ primary: 0, promotions: 0, spam: 0 });
   vi.spyOn(api, 'listThreads').mockResolvedValue([]);
   vi.spyOn(api, 'listDrafts').mockResolvedValue([]);
   vi.spyOn(api, 'threadOpen').mockResolvedValue();
   vi.spyOn(api, 'takeTarget').mockResolvedValue(null);
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  accounts.set([]);
+  showAccount(1);
+});
 
 test('signed_out_before_the_window_listened_shows_the_banner', async () => {
   const state = vi.spyOn(api, 'health').mockResolvedValue(health({ kind: 'signed_out' }));
-  vi.spyOn(api, 'signIn').mockResolvedValue({ number: 1, email: 'u@example.com' });
+  vi.spyOn(api, 'signIn').mockResolvedValue({ number: 1, email: 'u@example.com', open: true });
   render(App);
   await flush();
   expect(screen.getByText(strings.signedOut)).toBeTruthy();
@@ -83,8 +88,8 @@ test('signed_out_before_the_window_listened_shows_the_banner', async () => {
 test('a_refused_app_password_is_asked_for_again_over_the_window', async () => {
   const state = vi.spyOn(api, 'health').mockResolvedValue(health({ kind: 'signed_out' }));
   vi.spyOn(api, 'signInWays').mockResolvedValue({ google: true, appPassword: true });
-  const google = vi.spyOn(api, 'signIn').mockResolvedValue({ number: 1, email: 'u@example.com' });
-  const signIn = vi.spyOn(api, 'signInAppPassword').mockResolvedValue({ number: 1, email: 'u@example.com' });
+  const google = vi.spyOn(api, 'signIn').mockResolvedValue({ number: 1, email: 'u@example.com', open: true });
+  const signIn = vi.spyOn(api, 'signInAppPassword').mockResolvedValue({ number: 1, email: 'u@example.com', open: true });
   render(App);
   await flush();
   await fireEvent.click(screen.getByText(strings.signInAgain));
@@ -104,7 +109,7 @@ test('a_refused_app_password_is_asked_for_again_over_the_window', async () => {
   await fireEvent.input(field, { target: { value: 'abcdefghijklmnop' } });
   await fireEvent.click(screen.getByText(strings.appPassword.submit));
   await flush();
-  expect(signIn).toHaveBeenCalledWith('u@example.com', 'abcdefghijklmnop');
+  expect(signIn).toHaveBeenCalledWith(1, 'u@example.com', 'abcdefghijklmnop');
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(screen.queryByText(strings.signedOut)).toBeNull();
 });
@@ -135,10 +140,10 @@ test('state_is_read_only_after_the_window_listens', async () => {
   vi.spyOn(api, 'health').mockResolvedValue(health(null));
   render(App);
   await flush();
-  expect(api.account).not.toHaveBeenCalled();
+  expect(api.accounts).not.toHaveBeenCalled();
   ready.forEach((r) => r());
   await flush();
-  expect(api.account).toHaveBeenCalled();
+  expect(api.accounts).toHaveBeenCalled();
 });
 
 const hello = (thrid: string) => ({ thrid, subject: `Hello ${thrid}`, scope: 'mail' as const, messages: [] });
@@ -152,7 +157,7 @@ test('a_clicked_notification_leaves_drafts_and_opens_its_thread', async () => {
   await flush();
   expect(screen.queryByRole('tab', { name: new RegExp(strings.views.primary) })).toBeNull();
 
-  vi.mocked(api.takeTarget).mockResolvedValueOnce({ kind: 'thread', thrid: '7' });
+  vi.mocked(api.takeTarget).mockResolvedValueOnce({ kind: 'thread', account: 1, thrid: '7' });
   send['open-target'](null);
   await flush();
   expect(screen.getByText('Hello 7')).toBeTruthy();
@@ -168,7 +173,7 @@ test('a_clicked_notification_leaves_drafts_and_opens_its_thread', async () => {
 test('a_click_that_launched_the_app_opens_its_thread', async () => {
   vi.spyOn(api, 'health').mockResolvedValue(health(null));
   vi.spyOn(api, 'getThread').mockImplementation(async (id) => hello(id));
-  vi.mocked(api.takeTarget).mockResolvedValueOnce({ kind: 'thread', thrid: '9' });
+  vi.mocked(api.takeTarget).mockResolvedValueOnce({ kind: 'thread', account: 1, thrid: '9' });
   render(App);
   await flush();
   expect(screen.getByText('Hello 9')).toBeTruthy();
@@ -185,7 +190,7 @@ test('diagnostics_opens_from_the_tray_and_from_the_sync_line', async () => {
     version: '1.2.3',
   });
   const shown = () => screen.queryByRole('heading', { name: strings.diagnostics });
-  vi.mocked(api.takeTarget).mockResolvedValueOnce({ kind: 'thread', thrid: '7' });
+  vi.mocked(api.takeTarget).mockResolvedValueOnce({ kind: 'thread', account: 1, thrid: '7' });
   render(App);
   await flush();
   expect(screen.getByText('Hello 7')).toBeTruthy();
@@ -207,8 +212,8 @@ test('diagnostics_opens_from_the_tray_and_from_the_sync_line', async () => {
 });
 
 test('diagnostics_asked_for_before_the_sign_in_opens_after_it', async () => {
-  vi.mocked(api.account).mockResolvedValue(null);
-  vi.spyOn(api, 'signIn').mockResolvedValue({ number: 1, email: 'u@example.com' });
+  vi.mocked(api.accounts).mockResolvedValue([]);
+  vi.spyOn(api, 'signIn').mockResolvedValue({ number: 1, email: 'u@example.com', open: true });
   vi.spyOn(api, 'health').mockResolvedValue(health(null));
   vi.spyOn(api, 'diagnostics').mockRejectedValue('not now');
   render(App);
@@ -243,4 +248,126 @@ test('before_a_quit_the_window_saves_and_then_answers', async () => {
   await flush();
   panels.delete(panel);
   expect(ready).toHaveBeenCalledOnce();
+});
+
+const FIRST = { number: 1, email: 'u@example.com', open: true };
+const SECOND = { number: 2, email: 'v@example.com', open: true };
+const accountButton = (a: typeof FIRST) => screen.queryByRole('button', { name: strings.accounts.show(a.email) });
+/** The account that each call of a command without an id would go to. */
+const asked = () => {
+  const of: number[] = [];
+  vi.mocked(api.listThreads).mockImplementation(async () => (of.push(shownAccount()), []));
+  return of;
+};
+
+test('one_account_shows_no_list_of_accounts', async () => {
+  vi.spyOn(api, 'health').mockResolvedValue(health(null));
+  vi.mocked(api.accounts).mockResolvedValue([FIRST, { ...SECOND, open: false }]);
+  render(App);
+  await flush();
+  expect(accountButton(FIRST)).toBeNull();
+  expect(screen.queryByRole('button', { name: strings.accounts.add })).toBeNull();
+});
+
+test('switching_shows_the_inbox_of_the_other_account', async () => {
+  vi.spyOn(api, 'health').mockImplementation(async () => health(shownAccount() === 2 ? { kind: 'signed_out' } : null));
+  vi.mocked(api.accounts).mockResolvedValue([FIRST, SECOND]);
+  const of = asked();
+  render(App);
+  await flush();
+  expect(accountButton(FIRST)!.getAttribute('aria-pressed')).toBe('true');
+  await fireEvent.click(screen.getByRole('button', { name: strings.views.sent }));
+  await flush();
+  expect(of).toEqual([1, 1]);
+
+  await fireEvent.click(accountButton(SECOND)!);
+  await flush();
+  expect(of).toEqual([1, 1, 2]);
+  expect(accountButton(SECOND)!.getAttribute('aria-pressed')).toBe('true');
+  expect(screen.getByRole('tab', { name: strings.views.primary })).toBeTruthy();
+  expect(screen.getByText(strings.signedOut)).toBeTruthy();
+
+  // Mail of the account that does not show is no reason to read the list again.
+  send['threads-changed']({ account: 1, ids: [] });
+  await flush();
+  expect(of).toEqual([1, 1, 2]);
+  send['threads-changed']({ account: 2, ids: [] });
+  await flush();
+  expect(of).toEqual([1, 1, 2, 2]);
+});
+
+test('an_answer_for_the_account_before_the_switch_is_dropped', async () => {
+  vi.spyOn(api, 'health').mockResolvedValue(health(null));
+  vi.mocked(api.accounts).mockResolvedValue([FIRST, SECOND]);
+  let late = (_: Counts) => {};
+  vi.mocked(api.unreadCounts).mockReturnValueOnce(new Promise((ok) => (late = ok)));
+  render(App);
+  await flush();
+  vi.mocked(api.unreadCounts).mockResolvedValue({ primary: 2, promotions: 0, spam: 0 });
+  await fireEvent.click(accountButton(SECOND)!);
+  await flush();
+  late({ primary: 71, promotions: 0, spam: 0 });
+  await flush();
+  expect(screen.getByRole('button', { name: `${strings.views.inbox}, 2` })).toBeTruthy();
+});
+
+test('a_notification_of_the_other_account_switches_to_it', async () => {
+  vi.spyOn(api, 'health').mockResolvedValue(health(null));
+  vi.spyOn(api, 'getThread').mockImplementation(async (id) => hello(id));
+  vi.mocked(api.accounts).mockResolvedValue([FIRST, SECOND]);
+  render(App);
+  await flush();
+  vi.mocked(api.takeTarget).mockResolvedValueOnce({ kind: 'thread', account: 2, thrid: '2-7' });
+  send['open-target'](null);
+  await flush();
+  expect(screen.getByText('Hello 2-7')).toBeTruthy();
+  expect([shownAccount(), accountButton(SECOND)!.getAttribute('aria-pressed')]).toEqual([2, 'true']);
+});
+
+test('an_added_account_is_shown_unless_the_user_left_the_sign_in', async () => {
+  vi.spyOn(api, 'health').mockResolvedValue(health(null));
+  vi.spyOn(api, 'signInWays').mockResolvedValue({ google: false, appPassword: false });
+  const third = { number: 3, email: 'w@example.com', open: true };
+  let answer = (_: Account) => {};
+  const signIn = vi.spyOn(api, 'signInAppPassword').mockImplementation(() => new Promise((ok) => (answer = ok)));
+  vi.mocked(api.accounts).mockResolvedValue([FIRST, SECOND]);
+  render(App);
+  await flush();
+  const add = async (a: Account) => {
+    await fireEvent.click(screen.getByRole('button', { name: strings.accounts.add }));
+    await flush();
+    await fireEvent.input(screen.getByLabelText(strings.appPassword.email), { target: { value: a.email } });
+    await fireEvent.input(screen.getByLabelText(strings.appPassword.password), { target: { value: 'abcdefghijklmnop' } });
+    await fireEvent.click(screen.getByText(strings.appPassword.submit));
+    await flush();
+    expect(signIn).toHaveBeenLastCalledWith(null, a.email, 'abcdefghijklmnop');
+  };
+  await add(third);
+  await fireEvent.click(screen.getByText(strings.cancel));
+  vi.mocked(api.accounts).mockResolvedValue([FIRST, SECOND, third]);
+  answer(third);
+  await flush();
+  expect(screen.getByText(strings.accounts.added(third.email))).toBeTruthy();
+  expect(accountButton(third)!.getAttribute('aria-pressed')).toBe('false');
+  expect(shownAccount()).toBe(1);
+
+  await add(third);
+  answer(third);
+  await flush();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(shownAccount()).toBe(3);
+});
+
+test('after_a_removal_another_account_or_the_sign_in_shows', async () => {
+  vi.spyOn(api, 'health').mockResolvedValue(health(null));
+  vi.spyOn(api, 'signInWays').mockResolvedValue({ google: true, appPassword: false });
+  vi.mocked(api.accounts).mockResolvedValue([FIRST, SECOND]);
+  render(App);
+  await flush();
+  accounts.set([SECOND]);
+  await flush();
+  expect(shownAccount()).toBe(2);
+  accounts.set([]);
+  await flush();
+  expect(screen.getByText(strings.signInButton)).toBeTruthy();
 });

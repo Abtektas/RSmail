@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Counts, Health, Page, View } from './api';
+  import type { Account, AccountNo, Counts, Health, Page, View } from './api';
   import { strings } from './strings';
   import { healthStatus } from './healthStatus';
   import { STAR } from './actionIcons';
@@ -15,6 +15,10 @@
     ondrafts = () => {},
     ondiagnostics = () => {},
     onsettings = () => {},
+    accounts = [],
+    account = null,
+    onaccount = () => {},
+    onadd = () => {},
   }: {
     view: View;
     counts: Counts | null;
@@ -27,6 +31,12 @@
     ondrafts?: () => void;
     ondiagnostics?: () => void;
     onsettings?: () => void;
+    /** Those that are open; shown when there is more than one. */
+    accounts?: Account[];
+    /** The one whose mail the window shows. */
+    account?: AccountNo | null;
+    onaccount?: (account: AccountNo) => void;
+    onadd?: () => void;
   } = $props();
 
   const inInbox = $derived(view === 'primary' || view === 'promotions');
@@ -55,6 +65,20 @@
 {/snippet}
 
 <nav data-tauri-drag-region>
+  {#if accounts.length > 1}
+    <div class="accounts" role="group" aria-label={strings.accounts.title}>
+      {#each accounts as a (a.number)}
+        <button class="item" aria-pressed={a.number === account} aria-label={strings.accounts.show(a.email)} title={a.email} onclick={() => onaccount(a.number)}>
+          <span class="letter" aria-hidden="true">{a.email[0]?.toUpperCase()}</span>
+          <span class="label">{a.email}</span>
+        </button>
+      {/each}
+      <button class="item add" aria-label={strings.accounts.add} title={strings.accounts.add} onclick={onadd}>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14" /><path d="M5 12h14" /></svg>
+        <span class="label">{strings.accounts.add}</span>
+      </button>
+    </div>
+  {/if}
   <button class="compose" aria-label={strings.newMail} title={strings.newMail} onclick={oncompose}>
     <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">{#each ICONS.compose as d}<path {d} />{/each}</svg>
     <span class="label">{strings.newMail}</span>
@@ -89,7 +113,34 @@
     padding: 52px 12px 12px; /* room for the window buttons */
     background: var(--side);
     border-right: 1px solid var(--line);
-    overflow: hidden;
+    overflow: hidden auto;
+  }
+  .accounts {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin-bottom: 12px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .letter {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    background: var(--line);
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .item[aria-pressed='true'] .letter {
+    background: var(--acc);
+    color: var(--onacc);
+  }
+  .add {
+    color: var(--ink2);
   }
   button {
     flex: none;
@@ -123,7 +174,8 @@
   .item:hover {
     background: var(--field);
   }
-  .item[aria-current='page'] {
+  .item[aria-current='page'],
+  .item[aria-pressed='true'] {
     background: var(--sel);
     font-weight: 600;
   }

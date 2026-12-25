@@ -40,7 +40,7 @@ beforeEach(async () => {
   };
   Element.prototype.scrollTo = () => {};
   Element.prototype.scrollIntoView = () => {};
-  vi.spyOn(api, 'account').mockResolvedValue({ number: 1, email: 'u@example.com' });
+  vi.spyOn(api, 'accounts').mockResolvedValue([{ number: 1, email: 'u@example.com', open: true }]);
   vi.spyOn(api, 'health').mockResolvedValue({
     lastSuccessAt: null,
     connected: true,
@@ -82,7 +82,7 @@ const open = async (target: Awaited<ReturnType<typeof api.takeTarget>>) => {
 };
 
 test('the_list_finds_a_command_and_runs_it_on_the_open_mail', async () => {
-  await open({ kind: 'thread', thrid: '7' });
+  await open({ kind: 'thread', account: 1, thrid: '7' });
   const run = vi.spyOn(api, 'runUserCommand').mockResolvedValue({ ok: true, text: '<b>42</b>', errorText: '' });
   await menu(null);
   const behind = vi.fn();
@@ -104,7 +104,7 @@ test('the_list_finds_a_command_and_runs_it_on_the_open_mail', async () => {
 });
 
 test('the_list_stars_the_open_mail_not_the_draft_under_it', async () => {
-  await open({ kind: 'thread', thrid: '7' });
+  await open({ kind: 'thread', account: 1, thrid: '7' });
   const star = vi.spyOn(api, 'star').mockResolvedValue();
   await menu(null);
   await fireEvent.click(screen.getByRole('option', { name: new RegExp(`^${strings.actionTips.star}\\b`) }));
@@ -128,7 +128,7 @@ test('without_an_open_mail_nothing_runs_on_one', async () => {
 });
 
 test('a_key_runs_a_command_that_can_be_cancelled_or_refused', async () => {
-  await open({ kind: 'thread', thrid: '7' });
+  await open({ kind: 'thread', account: 1, thrid: '7' });
   let fail = (_: string) => {};
   const run = vi.spyOn(api, 'runUserCommand').mockReturnValue(new Promise((_, no) => (fail = no)));
   const cancel = vi.spyOn(api, 'cancelUserCommand').mockResolvedValue();
@@ -157,10 +157,10 @@ test('a_key_runs_a_command_that_can_be_cancelled_or_refused', async () => {
 });
 
 test('another_mail_closes_the_list', async () => {
-  await open({ kind: 'thread', thrid: '7' });
+  await open({ kind: 'thread', account: 1, thrid: '7' });
   await menu(null);
   expect(screen.getByRole('combobox')).toBeTruthy();
-  vi.spyOn(api, 'takeTarget').mockResolvedValue({ kind: 'thread', thrid: '8' });
+  vi.spyOn(api, 'takeTarget').mockResolvedValue({ kind: 'thread', account: 1, thrid: '8' });
   events['open-target'](null);
   await flush();
   expect(screen.queryByRole('combobox')).toBeNull();

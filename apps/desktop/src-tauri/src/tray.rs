@@ -161,13 +161,21 @@ fn update(app: &AppHandle, change: impl FnOnce(&mut Status)) {
         // One at a time, so an older count cannot replace a newer one.
         static ORDER: Mutex<()> = Mutex::new(());
         let _order = ORDER.lock().unwrap();
-        let services = app.state::<AppState>().services();
+        let state = app.state::<AppState>();
+        let services = state.services();
         let unread = services
             .iter()
             .filter_map(|s| s.unread_threads(View::Inbox(Category::Primary)).ok())
             .sum();
         let text = count_text(unread);
-        let warns = app.state::<Mutex<Status>>().lock().unwrap().warns();
+        let warns = {
+            let known = state.numbers();
+            let status = app.state::<Mutex<Status>>();
+            let mut status = status.lock().unwrap();
+            // The trouble of an account ends with its removal.
+            status.0.retain(|account, _| known.contains(account));
+            status.warns()
+        };
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
             if let Some(w) = handle.get_webview_window("main") {

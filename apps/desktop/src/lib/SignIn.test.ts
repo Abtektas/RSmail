@@ -22,7 +22,7 @@ afterEach(() => vi.restoreAllMocks());
 
 test('without_a_google_client_file_the_app_password_is_asked_for', async () => {
   vi.spyOn(api, 'signInWays').mockResolvedValue({ google: false, appPassword: false });
-  const signIn = vi.spyOn(api, 'signInAppPassword').mockResolvedValue({ number: 1, email: 'u@example.com' });
+  const signIn = vi.spyOn(api, 'signInAppPassword').mockResolvedValue({ number: 1, email: 'u@example.com', open: true });
   const onsignedin = vi.fn();
   render(SignIn, { onsignedin });
   await flush();
@@ -31,8 +31,8 @@ test('without_a_google_client_file_the_app_password_is_asked_for', async () => {
   await type(text.email, 'u@example.com');
   await type(text.password, 'abcd efgh ijkl mnop');
   await submit();
-  expect(signIn).toHaveBeenCalledWith('u@example.com', 'abcd efgh ijkl mnop');
-  expect(onsignedin).toHaveBeenCalledWith({ number: 1, email: 'u@example.com' });
+  expect(signIn).toHaveBeenCalledWith(null, 'u@example.com', 'abcd efgh ijkl mnop');
+  expect(onsignedin).toHaveBeenCalledWith({ number: 1, email: 'u@example.com', open: true });
   expect(screen.getByLabelText<HTMLInputElement>(text.password).value).toBe('');
 });
 

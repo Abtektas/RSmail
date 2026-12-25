@@ -227,6 +227,18 @@ fn handle(app: &AppHandle, account: AccountNo, event: Event) {
         .for_each(|n| notifications::post(n, settings.notification_sound));
 }
 
+/// Withdraws every notification of an account that was removed.
+pub fn withdraw_all(account: AccountNo) {
+    if !notifications::available() {
+        return;
+    }
+    let mut ids = notifications::delivered();
+    ids.retain(|id| parts_of(id).0 == account);
+    if !ids.is_empty() {
+        notifications::withdraw(&ids);
+    }
+}
+
 /// The open thread, if the window has the focus.
 fn thread_in_sight(app: &AppHandle) -> Option<MailId> {
     let window = app.get_webview_window("main")?;

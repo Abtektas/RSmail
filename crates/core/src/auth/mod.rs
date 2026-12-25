@@ -87,6 +87,16 @@ impl TokenManager {
     }
 
     fn secret_key(&self) -> String {
-        format!("refresh_token:{}", self.email)
+        token_key(&self.email)
     }
+}
+
+fn token_key(email: &str) -> String {
+    format!("refresh_token:{email}")
+}
+
+/// Deletes what `email` signs in with, both ways.
+pub fn forget(secrets: &dyn SecretStore, email: &str) -> Result<()> {
+    secrets.delete(&login::password_key(email))?;
+    secrets.delete(&token_key(email))
 }

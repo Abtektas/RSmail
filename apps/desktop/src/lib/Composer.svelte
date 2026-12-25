@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from 'svelte';
   import type { Editor } from '@tiptap/core';
   import { api, onEvent, type AttachmentRef, type DraftDto, type Id, type Sending } from './api';
+  import { accounts, emailOf } from './accounts';
   import AddressInput from './AddressInput.svelte';
   import { DraftSession, losesFormatting, validate } from './compose';
   import { actionError } from './actions';
@@ -89,6 +90,8 @@
   let simplifies = $state(losesFormatting(userHtml));
 
   const problem = $derived(validate(d));
+  /** The window can show another account than the one that sends this. */
+  const from = $derived(d.from ?? ($accounts.length > 1 ? emailOf($accounts, d.account) : null));
   /** Pictures in the text are not listed as files. */
   const files = $derived(d.attachments.filter((a) => !a.contentId));
 
@@ -413,8 +416,8 @@
   </header>
 
   <div class="fields">
-    {#if d.from}
-      <p class="from">{strings.fromAddress(d.from)}</p>
+    {#if from}
+      <p class="from">{strings.fromAddress(from)}</p>
     {/if}
     <div class="row">
       <div class="grow">
