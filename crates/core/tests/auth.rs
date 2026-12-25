@@ -1,11 +1,11 @@
 use roligmail_core::auth::{
-    AppPassword, Login, MemoryStore, OAuthClient, SecretStore, TokenManager, pkce_challenge,
-    pkce_pair, xoauth2_payload,
+    AppPassword, Login, MICROSOFT_SCOPE, MemoryStore, OAuthClient, SecretStore, TokenManager,
+    pkce_challenge, pkce_pair, xoauth2_payload,
 };
 use roligmail_core::{AuthError, CoreError};
 use std::io::{Read, Write};
 use std::sync::Arc;
-use wiremock::matchers::{body_string_contains, method, path};
+use wiremock::matchers::{body_string_contains, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn client_for(server: &MockServer, dir: &tempfile::TempDir) -> OAuthClient {
@@ -105,7 +105,11 @@ async fn token_expiry_follows_the_wall_clock() {
         .await;
     let dir = tempfile::tempdir().unwrap();
     let before = std::time::SystemTime::now();
-    let t = client_for(&server, &dir).refresh("r1").await.unwrap();
+    let t = client_for(&server, &dir)
+        .refresh("r1")
+        .await
+        .unwrap()
+        .access;
     let left = t.expires_at.duration_since(before).unwrap();
     assert!((3590..=3601).contains(&left.as_secs()), "{left:?}");
 }
@@ -249,6 +253,218 @@ async fn sign_in_needs_verified_email() {
         assert!(matches!(r, Err(CoreError::Auth(AuthError::Network(_)))));
         assert_eq!(secrets.get("refresh_token:me@gmail.com").unwrap(), None);
     }
+}
+
+const CLIENT_ID: &str = "00000000-1111-2222-3333-444444444444";
+
+fn microsoft_for(server: &MockServer) -> OAuthClient {
+    OAuthClient::microsoft(CLIENT_ID, None)
+        .unwrap()
+        .with_token_uri(&format!("{}/token", server.uri()))
+        .with_me_uri(&format!("{}/me", server.uri()))
+}
+
+/// Plays the browser at Microsoft, which answers with `answer`.
+fn microsoft_browser(answer: &'static str) -> impl Fn(&url::Url) {
+    move |url| {
+        assert_eq!(url.host_str(), Some("login.microsoftonline.com"));
+        assert_eq!(url.path(), "/organizations/oauth2/v2.0/authorize");
+        let q: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(q["client_id"], CLIENT_ID);
+        assert_eq!(q["code_challenge_method"], "S256");
+        assert_eq!(q["scope"], MICROSOFT_SCOPE);
+        assert_eq!(q["prompt"], "select_account");
+        assert!(!q.contains_key("access_type"), "a word of Google");
+        let redirect = url::Url::parse(&q["redirect_uri"]).unwrap();
+        // Microsoft ignores the port only for this name.
+        assert_eq!(redirect.host_str(), Some("localhost"));
+        let addr = format!("127.0.0.1:{}", redirect.port().unwrap());
+        let state = q["state"].clone();
+        std::thread::spawn(move || {
+            let mut s = std::net::TcpStream::connect(&addr).unwrap();
+            write!(
+                s,
+                "GET /?state={state}&{answer} HTTP/1.1\r\nHost: {addr}\r\n\r\n"
+            )
+            .unwrap();
+            let _ = s.read_to_string(&mut String::new());
+        });
+    }
+}
+
+async fn microsoft_sign_in(
+    server: &MockServer,
+    secrets: &Arc<MemoryStore>,
+    answer: &'static str,
+) -> roligmail_core::Result<TokenManager> {
+    TokenManager::sign_in(
+        microsoft_for(server),
+        secrets.clone(),
+        microsoft_browser(answer),
+        |_| Ok(()),
+    )
+    .await
+}
+
+async fn mount_microsoft_code(server: &MockServer, me: serde_json::Value) {
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .and(body_string_contains("grant_type=authorization_code"))
+        .and(body_string_contains("code_verifier="))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "access_token": "a1", "expires_in": 60, "refresh_token": "r1", "token_type": "Bearer",
+        })))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/me"))
+        .and(header("authorization", "Bearer a1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(me))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn microsoft_signs_in_without_a_secret_and_replaces_the_refresh_token() {
+    let server = MockServer::start().await;
+    let me = serde_json::json!({
+        "mail": "Me@Company.example", "userPrincipalName": "me@company.onmicrosoft.example",
+    });
+    mount_microsoft_code(&server, me).await;
+    for (old, new) in [("r1", "r2"), ("r2", "r3")] {
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .and(body_string_contains("grant_type=refresh_token"))
+            .and(body_string_contains(format!("refresh_token={old}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": format!("a-{new}"), "expires_in": 60, "refresh_token": new,
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let secrets = Arc::new(MemoryStore::default());
+    let tm = microsoft_sign_in(&server, &secrets, "code=c0de")
+        .await
+        .unwrap();
+    assert_eq!(tm.email(), "me@company.example");
+    let key = "microsoft_refresh_token:me@company.example";
+    assert_eq!(secrets.get(key).unwrap().as_deref(), Some("r1"));
+    // Each token has less left than the margin, so each call asks for one.
+    assert_eq!(tm.access_token().await.unwrap(), "a-r2");
+    assert_eq!(tm.access_token().await.unwrap(), "a-r3");
+    assert_eq!(secrets.get(key).unwrap().as_deref(), Some("r3"));
+    for request in server.received_requests().await.unwrap() {
+        let body = String::from_utf8(request.body).unwrap();
+        assert!(!body.contains("client_secret"), "{body}");
+    }
+
+    // The same address at Google is another sign-in; removing takes both.
+    let google = "refresh_token:me@company.example";
+    assert_eq!(secrets.get(google).unwrap(), None);
+    secrets.set(google, "g").unwrap();
+    roligmail_core::auth::forget(&*secrets, "me@company.example").unwrap();
+    assert_eq!(secrets.get(key).unwrap(), None);
+    assert_eq!(secrets.get(google).unwrap(), None);
+}
+
+#[tokio::test]
+async fn an_account_without_a_mail_address_is_not_stored() {
+    let me = |mail, name| serde_json::json!({"mail": mail, "userPrincipalName": name});
+    let server = MockServer::start().await;
+    mount_microsoft_code(&server, me(None::<&str>, Some("Me@Company.example"))).await;
+    let secrets = Arc::new(MemoryStore::default());
+    let tm = microsoft_sign_in(&server, &secrets, "code=c0de")
+        .await
+        .unwrap();
+    assert_eq!(tm.email(), "me@company.example");
+
+    for bad in [me(None, None), me(Some("a b"), None), me(Some(""), None)] {
+        let server = MockServer::start().await;
+        mount_microsoft_code(&server, bad).await;
+        let r = microsoft_sign_in(&server, &secrets, "code=c0de").await;
+        assert!(matches!(r, Err(CoreError::Auth(AuthError::Network(_)))));
+        assert_eq!(secrets.get("microsoft_refresh_token:").unwrap(), None);
+    }
+}
+
+#[tokio::test]
+async fn what_only_the_organisation_can_change_is_told_apart() {
+    let server = MockServer::start().await;
+    let secrets = Arc::new(MemoryStore::default());
+    let mut errors = Vec::new();
+    for answer in [
+        "error=access_denied&error_description=AADSTS90094%3a+Administrator+consent",
+        "error=access_denied&error_description=AADSTS65004%3a+User+declined",
+        "error=access_denied&error_description=the+user+canceled",
+        "error=access_denied",
+    ] {
+        let r = microsoft_sign_in(&server, &secrets, answer).await;
+        errors.push(r.err().unwrap().class());
+    }
+    let denied = "auth denied";
+    assert_eq!(errors, ["auth needs_admin 90094", denied, denied, denied]);
+
+    for (error, description, class) in [
+        (
+            "invalid_grant",
+            "AADSTS700082: expired",
+            "auth invalid_grant",
+        ),
+        (
+            "interaction_required",
+            "AADSTS50076: MFA",
+            "auth invalid_grant",
+        ),
+        ("invalid_grant", "AADSTS50105: x", "auth needs_admin 50105"),
+        (
+            "interaction_required",
+            "AADSTS53003: x",
+            "auth needs_admin 53003",
+        ),
+        ("temporarily_unavailable", "AADSTS90033: x", "auth network"),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(path("/token"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                "error": error, "error_description": description, "error_codes": [1],
+            })))
+            .mount(&server)
+            .await;
+        let e = microsoft_for(&server).refresh("r1").await.unwrap_err();
+        assert_eq!(e.class(), class, "{description}");
+    }
+}
+
+#[test]
+fn an_id_cannot_change_the_address_of_the_sign_in() {
+    assert!(OAuthClient::microsoft(CLIENT_ID, Some("company.example")).is_ok());
+    for bad in ["", "..", "a/b", "a?b", "a#b", "a b", "a%2fb", "ä"] {
+        assert!(OAuthClient::microsoft(bad, None).is_err(), "{bad:?}");
+        assert!(
+            OAuthClient::microsoft(CLIENT_ID, Some(bad)).is_err(),
+            "{bad:?}"
+        );
+    }
+}
+
+/// Opens the real sign-in page. Stores nothing.
+///
+/// ROLIGMAIL_ENTRA_CLIENT=<client id> cargo test -p roligmail-core --test auth \
+///   microsoft_sign_in_live -- --ignored --nocapture
+#[tokio::test]
+#[ignore = "needs an app registration and a person at the browser; run by hand"]
+async fn microsoft_sign_in_live() {
+    let id = std::env::var("ROLIGMAIL_ENTRA_CLIENT").expect("ROLIGMAIL_ENTRA_CLIENT is set");
+    let tenant = std::env::var("ROLIGMAIL_ENTRA_TENANT").ok();
+    let client = OAuthClient::microsoft(&id, tenant.as_deref()).unwrap();
+    let tokens = client
+        .authorize(|url| println!("Open this page:\n{url}"))
+        .await
+        .unwrap();
+    let again = client.refresh(&tokens.refresh_token).await.unwrap();
+    assert!(again.refresh_token.is_some());
+    println!("signed in, and the token was refreshed");
 }
 
 /// On a worker of tokio, as the sync asks.
