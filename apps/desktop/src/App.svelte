@@ -22,7 +22,7 @@
     type View,
   } from './lib/api';
   import { strings } from './lib/strings';
-  import { accounts, loadAccounts, signingIn } from './lib/accounts';
+  import { loadAccounts, openAccounts, signingIn } from './lib/accounts';
   import Banner from './lib/Banner.svelte';
   import Sidebar from './lib/Sidebar.svelte';
   import SignIn from './lib/SignIn.svelte';
@@ -43,7 +43,6 @@
 
   /** The account whose mail shows; `null` when none is open, unset before that is known. */
   let account = $state<Account | null | undefined>(undefined);
-  const openAccounts = $derived($accounts.filter((a) => a.open));
 
   /** Shows the mail of `next`. A mail being written stays: it keeps its own account. */
   function showMailOf(next: Account | null) {
@@ -64,13 +63,13 @@
   }
 
   function switchTo(number: AccountNo) {
-    const next = openAccounts.find((a) => a.number === number);
+    const next = $openAccounts.find((a) => a.number === number);
     if (next) showMailOf(next);
   }
 
   // The account that shows was removed.
   $effect(() => {
-    const open = openAccounts;
+    const open = $openAccounts;
     untrack(() => {
       if (account && !open.some((a) => a.number === account?.number)) showMailOf(open[0] ?? null);
     });
@@ -168,11 +167,11 @@
         run: () => void runCommand(c, msgid!),
       })),
       { id: 'new', title: strings.newMail, run: () => openComposer(emptyDraft()) },
-      { id: 'sync', title: strings.diag.syncNow, run: () => void api.syncNow().catch(() => show('diagnostics')) },
+      { id: 'sync', title: strings.diag.syncNow, run: () => void api.syncNow(shownAccount()).catch(() => show('diagnostics')) },
       ...(['primary', 'promotions', 'starred'] as const).map(folder),
       go('drafts', strings.drafts, () => show('drafts')),
       ...(['sent', 'all', 'spam', 'trash'] as const).map(folder),
-      ...openAccounts
+      ...$openAccounts
         .filter((a) => a.number !== account?.number)
         .map((a) => go(`account-${a.number}`, a.email, () => switchTo(a.number))),
       { id: 'add-account', title: strings.accounts.add, run: () => signingIn.set({ again: null }) },
@@ -218,7 +217,8 @@
     // Its entries are for the mail that was open.
     palette = null;
     if (target.kind === 'diagnostics') return show('diagnostics');
-    if (target.kind === 'thread') switchTo(target.account);
+    switchTo(target.account);
+    if (target.kind === 'account') return;
     show('list');
     view = 'primary';
     if (target.kind === 'thread') open = { thrid: target.thrid };
@@ -317,7 +317,7 @@
       {health}
       {page}
       {draftCount}
-      accounts={openAccounts}
+      accounts={$openAccounts}
       account={account.number}
       onaccount={switchTo}
       onadd={() => signingIn.set({ again: null })}

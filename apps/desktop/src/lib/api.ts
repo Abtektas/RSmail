@@ -352,7 +352,7 @@ export interface Diagnostics {
 }
 
 /** Where a clicked notification or the tray menu leads. */
-export type Target = { kind: 'thread'; account: AccountNo; thrid: Id } | { kind: 'primary' } | { kind: 'diagnostics' };
+export type Target = { kind: 'thread'; account: AccountNo; thrid: Id } | { kind: 'primary'; account: AccountNo } | { kind: 'account'; account: AccountNo } | { kind: 'diagnostics' };
 
 /** Events come from every account; most name theirs. */
 export interface OfAccount {
@@ -393,7 +393,7 @@ export const api = {
   unsent: (account: AccountNo) => invoke<Unsent>('unsent', { account }),
   /** Deletes its sign-in and its mail on this Mac. Ask the user first. */
   removeAccount: (account: AccountNo) => invoke<void>('remove_account', { account }),
-  health: () => invoke<Health>('health', { account: shown }),
+  health: (account: AccountNo = shown) => invoke<Health>('health', { account }),
   unreadCounts: () => invoke<Counts>('unread_counts', { account: shown }),
   /** With `unread`, only conversations with unread mail, and those named in it. */
   listThreads: (view: View, cursor: Cursor | null, limit: number, unread: Id[] | null) =>
@@ -415,6 +415,8 @@ export const api = {
     invoke<void>('open_attachment', { msgid, idx, confirmed }),
   saveAttachment: (msgid: Id, idx: number) => invoke<string | null>('save_attachment', { msgid, idx }),
   saveDraft: (draft: DraftDto) => invoke<DraftDto>('save_draft', { draft }),
+  /** Another account sends it from now on. Returns the draft as it is there; after an error it is where it was. */
+  moveDraft: (id: Id, rev: number, to: AccountNo) => invoke<DraftDto>('move_draft', { id, rev, to }),
   getDraft: (id: Id) => invoke<DraftDto | null>('get_draft', { id }),
   listDrafts: () => invoke<DraftSummary[]>('list_drafts', { account: shown }),
   /** Every open draft is saved, as `save-now` asked: the app may quit. */
@@ -444,20 +446,20 @@ export const api = {
   threadOpen: (thrid: Id | null) => invoke<void>('thread_open', { thrid }),
   /** What the last click on a notification or in the tray opens; `null` if none waits. */
   takeTarget: () => invoke<Target | null>('take_target'),
-  diagnostics: () => invoke<Diagnostics>('diagnostics', { account: shown }),
+  diagnostics: (account: AccountNo) => invoke<Diagnostics>('diagnostics', { account }),
   /** Rejects when no sync runs in this process. */
-  syncNow: () => invoke<void>('sync_now', { account: shown }),
+  syncNow: (account: AccountNo) => invoke<void>('sync_now', { account }),
   showLogFile: () => invoke<void>('show_log_file'),
   settings: () => invoke<[Settings, Mac]>('settings'),
   /** Applies at once; rejects when the change could not be saved. */
   changeSettings: (change: SettingsChange) => invoke<void>('change_settings', { change }),
   setOpenAtLogin: (on: boolean) => invoke<void>('set_open_at_login', { on }),
   notificationPermission: () => invoke<Permission>('notification_permission'),
-  allowedSenders: () => invoke<string[]>('allowed_senders', { account: shown }),
-  forgetSender: (sender: string) => invoke<void>('forget_sender', { account: shown, sender }),
-  storage: () => invoke<Storage>('storage', { account: shown }),
+  allowedSenders: (account: AccountNo) => invoke<string[]>('allowed_senders', { account }),
+  forgetSender: (account: AccountNo, sender: string) => invoke<void>('forget_sender', { account, sender }),
+  storage: (account: AccountNo) => invoke<Storage>('storage', { account }),
   /** Deletes what comes back when it is needed. */
-  clearKept: (what: Kept) => invoke<void>('clear_kept', { account: shown, what }),
+  clearKept: (account: AccountNo, what: Kept) => invoke<void>('clear_kept', { account, what }),
   showDataFolder: () => invoke<void>('show_data_folder'),
   openNotificationSettings: () => invoke<void>('open_notification_settings'),
   /** `text`: what the frame of the mail shows; without it only a kept summary is found. */

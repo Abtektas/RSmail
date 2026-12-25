@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import type { Editor } from '@tiptap/core';
-  import { api, onEvent, type AttachmentRef, type DraftDto, type Id, type Sending } from './api';
-  import { accounts, emailOf } from './accounts';
+  import { api, onEvent, type AccountNo, type AttachmentRef, type DraftDto, type Id, type Sending } from './api';
+  import { accounts, emailOf, openAccounts } from './accounts';
   import AddressInput from './AddressInput.svelte';
   import { DraftSession, losesFormatting, validate } from './compose';
   import { actionError } from './actions';
@@ -38,7 +38,7 @@
     /** Save soon even if the user types nothing (e.g. after a reply mode switch). */
     unsaved?: boolean;
     /** Gmail's version replaced the draft and nothing here is unsaved: show `d` instead. */
-    onreload?: (d: DraftDto, caret: number | null) => void;
+    onreload?: (d: DraftDto, caret?: number | null) => void;
     /** Where to put the cursor in the text; `null` leaves the focus alone, unset is a panel the user opened. */
     caret?: number | null;
   } = $props();
@@ -92,6 +92,14 @@
   const problem = $derived(validate(d));
   /** The window can show another account than the one that sends this. */
   const from = $derived(d.from ?? ($accounts.length > 1 ? emailOf($accounts, d.account) : null));
+  /** Who can send this instead. An answer belongs to the account that got the mail. */
+  const senders = $derived(
+    !inline && onreload && d.kind === 'new' && !d.inReplyTo && $openAccounts.some((a) => a.number !== d.account)
+      ? $accounts.filter((a) => a.open || a.number === d.account)
+      : [],
+  );
+  /** On its way to another account: nothing may be typed or dropped meanwhile. */
+  let moving = $state(false);
   /** Pictures in the text are not listed as files. */
   const files = $derived(d.attachments.filter((a) => !a.contentId));
 
@@ -124,7 +132,7 @@
     }
     api
       .onFileDrop((paths) => {
-        if (takesDrop(panel)) track(attachPaths(paths));
+        if (!moving && takesDrop(panel)) track(attachPaths(paths));
       })
       .then((un) => (closed ? un() : (unlistenDrop = un)))
       .catch(() => {});
@@ -350,6 +358,32 @@
     }
   }
 
+  /** Gives the mail to another account, and shows it again as it is there. */
+  async function sendFrom(account: AccountNo) {
+    if (busy || account === d.account) return;
+    busy = moving = true;
+    error = null;
+    try {
+      await settle();
+      if (failed()) return;
+      await split;
+      // Its row is gone: only the window has the text.
+      if (session.draft.id === null && session.draft.removed) await session.save();
+      const { id, rev } = session.draft;
+      const moved = id === null ? { ...session.draft, account, from: null } : await api.moveDraft(id, rev, account);
+      done = true;
+      // Replaced meanwhile: the mail is in Drafts.
+      if (!closed) onreload?.(moved);
+    } catch (e) {
+      fail(String(e));
+      busy = false;
+      // Refused because Gmail has a newer version? Show that one.
+      if (await reload()) showToast(strings.draftReloaded, null);
+    } finally {
+      moving = false;
+    }
+  }
+
   /** A file on its way did not make it: stay open, so the user sees why. */
   function failed(): boolean {
     if (error !== null) busy = false;
@@ -406,6 +440,7 @@
   class:inline
   role="dialog"
   tabindex="-1"
+  inert={moving}
   aria-label={d.subject || strings.newMessage}
   {onkeydown}
   onfocusout={retryReload}
@@ -416,7 +451,25 @@
   </header>
 
   <div class="fields">
-    {#if from}
+    {#if senders.length}
+      <label class="sender">
+        {strings.from}
+        <select
+          value={d.account}
+          disabled={busy}
+          onchange={(e) => {
+            const to = Number(e.currentTarget.value);
+            // The old one shows until the mail has moved.
+            e.currentTarget.value = String(d.account);
+            void sendFrom(to);
+          }}
+        >
+          {#each senders as a (a.number)}
+            <option value={a.number}>{a.number === d.account ? (d.from ?? a.email) : a.email}</option>
+          {/each}
+        </select>
+      </label>
+    {:else if from}
       <p class="from">{strings.fromAddress(from)}</p>
     {/if}
     <div class="row">
@@ -674,6 +727,25 @@
     padding: 6px 0 0;
     color: var(--ink2);
     font-size: 13px;
+  }
+  .sender {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 0 0;
+    color: var(--ink2);
+    font-size: 13px;
+  }
+  .sender select {
+    min-width: 0;
+    max-width: 100%;
+    height: 28px;
+    padding: 0 6px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--ink);
+    font: inherit;
   }
   .notice {
     margin: 0;

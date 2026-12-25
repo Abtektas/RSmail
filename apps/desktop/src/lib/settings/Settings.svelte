@@ -15,6 +15,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api, onEvent } from '../api';
+  import { accounts } from '../accounts';
   import { appearance } from '../appearance';
   import { strings } from '../strings';
   import Accounts from './Accounts.svelte';
@@ -89,7 +90,7 @@
 
 <div class="settings">
   <h1>{strings.settings}</h1>
-  <p>{strings.signedInAs(email)}</p>
+  {#if $accounts.length < 2}<p>{strings.signedInAs(email)}</p>{/if}
   <div class="tabs" role="tablist" aria-label={strings.settings} tabindex="-1" {onkeydown}>
     {#each names as name (name)}
       <button

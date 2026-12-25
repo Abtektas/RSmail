@@ -163,7 +163,7 @@ test('a_clicked_notification_leaves_drafts_and_opens_its_thread', async () => {
   expect(screen.getByText('Hello 7')).toBeTruthy();
   expect(api.threadOpen).toHaveBeenLastCalledWith('7');
 
-  vi.mocked(api.takeTarget).mockResolvedValueOnce({ kind: 'primary' });
+  vi.mocked(api.takeTarget).mockResolvedValueOnce({ kind: 'primary', account: 1 });
   send['open-target'](null);
   await flush();
   expect(screen.queryByText('Hello 7')).toBeNull();
@@ -322,6 +322,15 @@ test('a_notification_of_the_other_account_switches_to_it', async () => {
   await flush();
   expect(screen.getByText('Hello 2-7')).toBeTruthy();
   expect([shownAccount(), accountButton(SECOND)!.getAttribute('aria-pressed')]).toEqual([2, 'true']);
+
+  // About many mails, or not about a mail.
+  for (const [kind, account] of [['primary', 1], ['account', 2]] as const) {
+    vi.mocked(api.takeTarget).mockResolvedValueOnce({ kind, account });
+    send['open-target'](null);
+    await flush();
+    expect(shownAccount()).toBe(account);
+    expect(screen.queryByText('Hello 2-7')).toBeNull();
+  }
 });
 
 test('an_added_account_is_shown_unless_the_user_left_the_sign_in', async () => {

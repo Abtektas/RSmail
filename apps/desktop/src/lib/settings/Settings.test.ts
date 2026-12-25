@@ -2,7 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { vi } from 'vitest';
 
-const events = vi.hoisted((): Record<string, () => void> => ({}));
+const events = vi.hoisted((): Record<string, (p?: unknown) => void> => ({}));
 vi.mock('../api', async (orig) => ({
   ...(await orig<typeof import('../api')>()),
   onEvent: vi.fn(async (name: string, f: () => void) => {
@@ -11,7 +11,7 @@ vi.mock('../api', async (orig) => ({
   }),
 }));
 
-import { api, type Mac, type Settings as Data } from '../api';
+import { api, type Health, type Mac, type Settings as Data } from '../api';
 import { get } from 'svelte/store';
 import { accounts, signingIn } from '../accounts';
 import { emptyDraft } from '../compose';
@@ -23,6 +23,16 @@ import { defaults } from './testSettings';
 
 const text = strings.prefs;
 let saved: Data;
+const healthy: Health = {
+  lastSuccessAt: 1,
+  connected: true,
+  warning: null,
+  pendingBodies: 0,
+  syncBusy: false,
+  pendingOps: 0,
+  failedOps: 0,
+  problem: null,
+};
 
 const flush = async () => {
   for (let i = 0; i < 20; i++) {
@@ -33,6 +43,8 @@ const flush = async () => {
 
 beforeEach(() => {
   saved = structuredClone(defaults);
+  accounts.set([{ number: 1, email: 'u@example.com', open: true }]);
+  vi.spyOn(api, 'health').mockResolvedValue(healthy);
   vi.spyOn(api, 'settings').mockImplementation(async () => [saved, { login: false, loginPossible: true, language: 'tr' }]);
   vi.spyOn(api, 'changeSettings').mockImplementation(async (change) => {
     saved = { ...saved, ...change };
@@ -120,7 +132,7 @@ test('images_undo_and_senders', async () => {
   expect(api.changeSettings).toHaveBeenLastCalledWith({ undoSendSecs: 30 });
   await fireEvent.click(screen.getByRole('button', { name: `${text.remove}: a@x.no` }));
   await flush();
-  expect(forget).toHaveBeenCalledWith('a@x.no');
+  expect(forget).toHaveBeenCalledWith(1, 'a@x.no');
   expect(screen.queryByText('a@x.no')).toBeNull();
   await pick(text.images, text.always);
   expect(api.changeSettings).toHaveBeenLastCalledWith({ alwaysShowImages: true });
@@ -170,7 +182,7 @@ test('what_is_kept_can_be_deleted', async () => {
   expect(button(text.storage.translations).disabled).toBe(true);
   await fireEvent.click(button(text.storage.summaries));
   await flush();
-  expect(clear).toHaveBeenCalledExactlyOnceWith('summaries');
+  expect(clear).toHaveBeenCalledExactlyOnceWith(1, 'summaries');
   expect(api.storage).toHaveBeenCalledTimes(2);
 });
 
@@ -181,6 +193,59 @@ test('arrow_keys_go_through_the_tabs', async () => {
   await fireEvent.keyDown(tab('general'), { key: 'ArrowLeft' });
   expect(tab('advanced').getAttribute('aria-selected')).toBe('true');
   expect(document.activeElement).toBe(tab('advanced'));
+});
+
+describe('two accounts', () => {
+  const both = [
+    { number: 1, email: 'a@x.no', open: true },
+    { number: 2, email: 'b@x.no', open: true },
+  ];
+  beforeEach(() => accounts.set(both));
+
+  test('each_has_its_own_storage', async () => {
+    vi.mocked(api.storage).mockImplementation(async (n) => ({
+      messages: n * 100,
+      mailBytes: 1024,
+      imageBytes: 0,
+      summaries: n - 1,
+      translations: 0,
+    }));
+    const clear = vi.spyOn(api, 'clearKept').mockResolvedValue();
+    await open('advanced');
+    expect(screen.getByText('100 mails, 1 KB')).toBeTruthy();
+    expect(screen.getByText('200 mails, 1 KB')).toBeTruthy();
+    expect(screen.getAllByText(text.storage.folder)).toHaveLength(1);
+    const button = (email: string) =>
+      screen.getByRole('button', { name: `${strings.delete}: ${text.storage.summaries}, ${email}` }) as HTMLButtonElement;
+    expect(button('a@x.no').disabled).toBe(true);
+    await fireEvent.click(button('b@x.no'));
+    await flush();
+    expect(clear).toHaveBeenCalledExactlyOnceWith(2, 'summaries');
+  });
+
+  test('a_sender_is_forgotten_only_in_its_account', async () => {
+    vi.mocked(api.allowedSenders).mockImplementation(async () => ['news@x.no']);
+    const forget = vi.spyOn(api, 'forgetSender').mockResolvedValue();
+    await open('mail');
+    expect(both.map(({ email }) => !!screen.getByText(text.sendersOf(email)))).toEqual([true, true]);
+    await fireEvent.click(screen.getByRole('button', { name: `${text.remove}: news@x.no, b@x.no` }));
+    await flush();
+    expect(forget).toHaveBeenCalledExactlyOnceWith(2, 'news@x.no');
+  });
+
+  test('one_that_is_signed_out_offers_the_sign_in', async () => {
+    vi.mocked(api.health).mockImplementation(async (n) => ({ ...healthy, problem: n === 2 ? { kind: 'signed_out' } : null }));
+    await open('accounts');
+    const again = (email: string) => screen.queryByRole('button', { name: `${strings.signInAgain}: ${email}` });
+    expect([again('a@x.no'), !!again('b@x.no')]).toEqual([null, true]);
+    await fireEvent.click(again('b@x.no')!);
+    expect(get(signingIn)).toEqual({ again: both[1] });
+    signingIn.set(null);
+    events['sync-status']({ account: 1, ...healthy, problem: { kind: 'signed_out' } });
+    events['sync-status']({ account: 2, ...healthy });
+    await flush();
+    expect([!!again('a@x.no'), again('b@x.no')]).toEqual([true, null]);
+  });
 });
 
 describe('accounts', () => {
@@ -208,7 +273,7 @@ describe('accounts', () => {
   test('one_can_be_added_or_signed_in_to_again', async () => {
     await fireEvent.click(screen.getByRole('button', { name: words.add }));
     expect(get(signingIn)).toEqual({ again: null });
-    await fireEvent.click(screen.getByRole('button', { name: strings.signInAgain }));
+    await fireEvent.click(screen.getByRole('button', { name: `${strings.signInAgain}: b@x.no` }));
     expect(get(signingIn)).toEqual({ again: all[1] });
     signingIn.set(null);
   });
