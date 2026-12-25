@@ -2,6 +2,7 @@
 //! no cookies, no referrer, images only, public addresses only, bounded
 //! size. Every redirect hop is checked again.
 
+use crate::mime::{IMAGE_TYPE_BYTES, image_type};
 use crate::{CoreError, Result};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
@@ -83,6 +84,10 @@ impl RemoteFetcher {
     }
 
     /// Returns the image's MIME type and bytes.
+    ///
+    /// Some servers call every file `application/octet-stream`. Without an
+    /// `image/` type the first bytes decide: PNG, JPEG, GIF or WebP, or it is
+    /// refused.
     pub async fn fetch_image(&self, url: &str) -> Result<(String, Vec<u8>)> {
         let mut url = reqwest::Url::parse(url).map_err(|_| refused("not a URL"))?;
         for _ in 0..=MAX_REDIRECTS {
@@ -130,9 +135,7 @@ impl RemoteFetcher {
                         .to_ascii_lowercase()
                 })
                 .unwrap_or_default();
-            if !mime.starts_with("image/") {
-                return Err(refused(format!("not an image: {mime}")));
-            }
+            let named = mime.starts_with("image/");
             if resp
                 .content_length()
                 .is_some_and(|n| n as usize > MAX_BYTES)
@@ -149,8 +152,18 @@ impl RemoteFetcher {
                 if body.len() > MAX_BYTES {
                     return Err(refused("remote image too large"));
                 }
+                // Enough to know: do not load the rest of a page or a file.
+                if !named && body.len() >= IMAGE_TYPE_BYTES && image_type(&body).is_none() {
+                    break;
+                }
             }
-            return Ok((mime, body));
+            if named {
+                return Ok((mime, body));
+            }
+            return match image_type(&body) {
+                Some(kind) => Ok((format!("image/{kind}"), body)),
+                None => Err(refused(format!("not an image: {mime}"))),
+            };
         }
         Err(refused("too many redirects"))
     }

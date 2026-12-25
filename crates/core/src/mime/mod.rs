@@ -428,6 +428,9 @@ pub fn parts_bytes(raw: &[u8], idxs: &[u32]) -> Option<Vec<Vec<u8>>> {
     .flatten()
 }
 
+/// How many first bytes [`image_type`] looks at, at most.
+pub const IMAGE_TYPE_BYTES: usize = 12;
+
 /// `png`, `jpeg`, `gif` or `webp`, by the first bytes.
 pub fn image_type(bytes: &[u8]) -> Option<&'static str> {
     match bytes {
