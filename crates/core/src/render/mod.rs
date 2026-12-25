@@ -48,7 +48,8 @@ pub struct Rendered {
     pub html: String,
     /// Value of the document's `Content-Security-Policy` header.
     pub csp: String,
-    /// Remote references removed; above zero the UI offers "Show images".
+    /// Remote references removed; above zero the UI offers "Show images". Zero
+    /// with `Allow`: what is still blocked then, no click can show.
     pub remote_count: u32,
     /// Originals of the proxied images, in `n` order (`Allow` only).
     pub remote_urls: Vec<String>,
@@ -164,7 +165,10 @@ fn body(parsed: &ParsedMessage, gm_msgid: u64, opts: &RenderOpts) -> Body {
                 html: s.html,
                 styles,
                 themed: !has_own_colours(html),
-                remote_count: s.removed + css_removed,
+                remote_count: match opts.remote {
+                    RemotePolicy::Block => s.removed + css_removed,
+                    RemotePolicy::Allow => 0,
+                },
                 remote_urls: s.proxied,
             }
         }
@@ -179,10 +183,16 @@ fn body(parsed: &ParsedMessage, gm_msgid: u64, opts: &RenderOpts) -> Body {
 }
 
 fn document(body: Body) -> Rendered {
-    let scheme = if body.themed { "light dark" } else { "light" };
+    // Last and `!important`: a mail that asks for dark itself would get the dark
+    // page without the dark rules that `light_only` turned off.
+    let scheme = if body.themed {
+        "light dark"
+    } else {
+        "light !important"
+    };
     let (styles, content) = (body.styles, body.html);
     let html = format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>{BASE_CSS}:root{{color-scheme: {scheme};}}</style><style>{styles}</style></head><body>{content}<script>{FRAME_SCRIPT}</script></body></html>"
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>{BASE_CSS}</style><style>{styles}</style><style>:root{{color-scheme: {scheme};}}</style></head><body>{content}<script>{FRAME_SCRIPT}</script></body></html>"
     );
     Rendered {
         html,
@@ -255,6 +265,7 @@ const BLOCKED_IMG: &str = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/20
 const MAX_OWN_IMAGES: usize = 200;
 
 fn sanitize(html: &str, parts: &[PartInfo], gm_msgid: u64, policy: RemotePolicy) -> Sanitized {
+    let html = &open_noscript(html);
     let own: HashMap<String, u32> = parts
         .iter()
         .rev()
@@ -327,6 +338,56 @@ fn sanitize(html: &str, parts: &[PartInfo], gm_msgid: u64, policy: RemotePolicy)
         removed,
         proxied,
     }
+}
+
+/// Renames each `<noscript>`. Our parser takes its content for one text, as a
+/// browser that runs scripts does, so the reader would see markup. The scripts
+/// of a mail never run, so its content is ordinary content.
+fn open_noscript(html: &str) -> Cow<'_, str> {
+    const NAME: &str = "noscript";
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::new();
+    let mut pos = 0;
+    for (at, _) in lower.match_indices(NAME) {
+        if lower[..at].ends_with('<') || lower[..at].ends_with("</") {
+            out.push_str(&html[pos..at]);
+            out.push_str("nojs");
+            pos = at + NAME.len();
+        }
+    }
+    if pos == 0 {
+        return Cow::Borrowed(html);
+    }
+    out.push_str(&html[pos..]);
+    Cow::Owned(out)
+}
+
+/// Answers `prefers-color-scheme` as a light window does: a mail with its own
+/// colours is a light card in both themes. Its dark rules alone would leave
+/// dark text on a dark page, as the sanitiser drops attributes they need.
+fn light_only(css: &str) -> String {
+    const NAME: &str = "prefers-color-scheme";
+    let lower = css.to_ascii_lowercase();
+    let mut out = String::with_capacity(css.len());
+    let mut pos = 0;
+    for (at, _) in lower.match_indices(NAME) {
+        let Some(value) = lower[at + NAME.len()..].trim_start().strip_prefix(':') else {
+            continue;
+        };
+        let value = value.trim_start();
+        let (word, answer) = if value.starts_with("dark") {
+            ("dark", "max-width:0")
+        } else if value.starts_with("light") {
+            ("light", "min-width:0")
+        } else {
+            continue;
+        };
+        out.push_str(&css[pos..at]);
+        out.push_str(answer);
+        pos = css.len() - value.len() + word.len();
+    }
+    out.push_str(&css[pos..]);
+    out
 }
 
 /// Removes CSS escapes (`\\75`, `\\u`, `\\` + newline), so an escaped
@@ -462,7 +523,7 @@ fn style_blocks(html: &str) -> (String, u32) {
             .find("</style")
             .map_or(html.len(), |c| open_end + c);
         let (css, k) = strip_remote_css(&html[open_end..close]);
-        out.push_str(&css.replace("</", "<\\/"));
+        out.push_str(&light_only(&css).replace("</", "<\\/"));
         out.push('\n');
         n += k;
         pos = close.max(open_end);

@@ -88,6 +88,8 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
   `<style>` elements and background pictures from other servers are left out, and
   without its background picture a mail also loses its colours. In 10 of 1,184
   real mails a few words, such as the label of a button, became hard to read.
+- A mail with colours of its own is always shown light, also in the dark theme and
+  if it has dark colours too.
 - Every replaced version of a synced draft stays in Gmail's Trash for 30 days.
 - The notice that a quoted mail can hold text you did not see also appears for
   harmless mail, such as a newsletter with a hidden preview line. It does not

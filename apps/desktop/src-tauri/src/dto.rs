@@ -367,7 +367,7 @@ impl From<ThreadDetail> for ThreadDetailDto {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BodyInfo {
-    /// Remote references blocked under the current policy.
+    /// Remote references blocked, zero where images are allowed.
     pub remote_count: u32,
     pub spam: bool,
     pub attachments: Vec<Attachment>,

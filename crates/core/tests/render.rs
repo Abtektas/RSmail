@@ -134,7 +134,7 @@ fn plain_mode_escapes() {
 #[test]
 fn styled_mail_keeps_light_card_plain_follows_theme() {
     let r = render(&corpus("hostile.eml"), 1, &BLOCK);
-    assert!(r.html.contains("color-scheme: light;"));
+    assert!(r.html.contains("color-scheme: light !important;"));
     let plain = mime::ParsedMessage {
         text: Some("hi".into()),
         html: None,
@@ -143,6 +143,60 @@ fn styled_mail_keeps_light_card_plain_follows_theme() {
     };
     let r = render(&plain, 1, &BLOCK);
     assert!(r.html.contains("color-scheme: light dark;"));
+}
+
+#[test]
+fn a_light_card_does_not_use_the_dark_rules_of_a_mail() {
+    let css = "@media (prefers-color-scheme: dark){html{background:#151515}}\
+        @media screen and (PREFERS-color-scheme :\n dark ) and (hover){p{color:#eee}}\
+        @media (prefers-color-scheme:light){p{color:#111}}\
+        :root{color-scheme:light dark!important}";
+    let html = render(
+        &html_mail(format!("<style>{css}</style><p>é</p>")),
+        1,
+        &BLOCK,
+    )
+    .html;
+    assert!(html.contains("@media (max-width:0){html{background:#151515}}"));
+    assert!(html.contains("screen and (max-width:0 ) and (hover){p"));
+    assert!(html.contains("@media (min-width:0){p{color:#111}}"));
+    let ours = html.find("color-scheme: light !important").unwrap();
+    assert!(ours > html.find("color-scheme:light dark").unwrap());
+}
+
+#[test]
+fn the_content_of_noscript_is_content_not_markup_as_text() {
+    let parsed = html_mail(
+        "<p>a</p><NoScript> <style>#x .y{display:none}</style><b>shown</b>\
+         <img src=\"https://e.example/a.png\"><script>alert(1)</script></noscript ><p>noscript</p>"
+            .into(),
+    );
+    let r = render(&parsed, 1, &BLOCK);
+    let body = r.html.split_once("<body>").unwrap().1;
+    let body = body.split_once("<script>").unwrap().0;
+    assert!(body.contains("<b>shown</b>"), "{body}");
+    assert!(body.contains("<p>noscript</p>"), "{body}");
+    for bad in ["&lt;", "alert", "e.example", "display:none"] {
+        assert!(!body.contains(bad), "{bad} in {body}");
+    }
+    assert_eq!(r.remote_count, 1);
+}
+
+#[test]
+fn allowed_images_leave_nothing_to_offer() {
+    let parsed = html_mail(
+        "<div style=\"background:url(https://e.example/b.png)\" background=\"https://e.example/c.png\">\
+         <img src=\"https://e.example/a.png\"></div>"
+            .into(),
+    );
+    assert_eq!(render(&parsed, 1, &BLOCK).remote_count, 3);
+    let opts = RenderOpts {
+        plain: false,
+        remote: RemotePolicy::Allow,
+    };
+    let r = render(&parsed, 1, &opts);
+    assert_eq!((r.remote_count, r.remote_urls.len()), (0, 1));
+    assert!(!r.html.contains("e.example"), "{}", r.html);
 }
 
 #[test]
