@@ -96,6 +96,15 @@ impl TokenManager {
         Ok(token)
     }
 
+    /// Forgets `token`, which the server did not take, so that the next call
+    /// gets a new one.
+    pub(crate) async fn drop_access_token(&self, token: &str) {
+        let mut cached = self.cached.lock().await;
+        if cached.as_ref().is_some_and(|t| t.token == token) {
+            *cached = None;
+        }
+    }
+
     fn secret_key(&self) -> String {
         token_key(self.client.provider(), &self.email)
     }

@@ -163,11 +163,15 @@ pub(crate) fn trusted_sender(m: &Message<'_>) -> Option<(Option<String>, String)
     };
     let address = mailbox.address()?;
     let written = written_address(&raw_from(m))?;
-    let ok = address == written
-        && address.matches('@').count() == 1
-        && !address.contains(|c: char| "<>\"".contains(c) || c.is_whitespace() || is_invisible(c));
+    let ok = address == written && is_plain_address(address);
     let name = mailbox.name().filter(|n| !n.trim().is_empty());
     ok.then(|| (name.map(str::to_owned), address.to_owned()))
+}
+
+/// Whether `address` is one address and reads as what it is.
+pub(crate) fn is_plain_address(address: &str) -> bool {
+    address.matches('@').count() == 1
+        && !address.contains(|c: char| "<>\"".contains(c) || c.is_whitespace() || is_invisible(c))
 }
 
 /// An address holding one does not read as what it is. Unlike a name, it has

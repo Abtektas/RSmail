@@ -53,10 +53,17 @@ export type View = 'primary' | 'promotions' | 'starred' | 'sent' | 'all' | 'spam
 /** What the main area shows: the threads of a view, or a page of its own. */
 export type Page = 'list' | 'drafts' | 'diagnostics' | 'settings';
 
-/** `google`: a Google client file is there. `appPassword`: the account uses one. */
+/** `google`: a Google client file is there. `appPassword`: the account uses one. `microsoft`: the account is there. */
 export interface SignInWays {
   google: boolean;
   appPassword: boolean;
+  microsoft: MicrosoftClient | null;
+}
+
+/** An app registration in Microsoft Entra ID. `tenant` may be empty: any organisation. */
+export interface MicrosoftClient {
+  client: string;
+  tenant: string;
 }
 
 /** How the window looks; kept in `settings.json`. */
@@ -390,6 +397,8 @@ export const api = {
   signInWays: (account: AccountNo | null) => invoke<SignInWays>('sign_in_ways', { account }),
   signInAppPassword: (account: AccountNo | null, email: string, password: string) =>
     invoke<Account>('sign_in_app_password', { account, email, password }),
+  signInMicrosoft: (account: AccountNo | null, { client, tenant }: MicrosoftClient) =>
+    invoke<Account>('sign_in_microsoft', { account, client, tenant }),
   unsent: (account: AccountNo) => invoke<Unsent>('unsent', { account }),
   /** Deletes its sign-in and its mail on this Mac. Ask the user first. */
   removeAccount: (account: AccountNo) => invoke<void>('remove_account', { account }),

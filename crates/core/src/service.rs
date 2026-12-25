@@ -3,7 +3,7 @@
 //! reads, fetching what is missing on demand.
 
 use crate::accounts::{self, AccountNo, InAccount};
-use crate::auth::{AppPassword, KeychainStore, Login, OAuthClient, TokenManager};
+use crate::auth::{AppPassword, KeychainStore, Login, OAuthClient, Provider, TokenManager};
 use crate::blobs::{BlobHash, BlobStore};
 use crate::compose::import;
 use crate::compose::mime::{ComposeError, MAX_SEND_BYTES, build, random_hex};
@@ -12,6 +12,7 @@ use crate::compose::{AttachmentRef, Draft, DraftId, DraftKind, DraftSync, SavedD
 use crate::events::{CoreEvent, EventBus, SyncHealth};
 use crate::gmail::{GmailSession, Idle, ImapOps, SpecialUse, trusted_sender};
 use crate::lock::{SyncLock, private_dir};
+use crate::microsoft::{GraphSender, GraphSession, Mailbox};
 use crate::mime::{self, ParsedMessage, PartInfo};
 use crate::ops;
 use crate::outbox;
@@ -19,6 +20,7 @@ use crate::remote::RemoteFetcher;
 use crate::render::{self, RemotePolicy, RenderOpts, Rendered, Translate};
 use crate::repair;
 use crate::search::{SearchHit, parse_query};
+use crate::session::Session;
 use crate::smtp::{GmailSmtp, NoSmtp, SmtpSender};
 use crate::store::{
     Action, Applied, BodyState, InboxMessage, Kept, MessageSummary, OpId, OutboxId, Scope, Store,
@@ -41,8 +43,11 @@ use std::time::Duration;
 use tokio::sync::{Notify, broadcast};
 
 const CLIENT_SECRET_KEY: &str = "client_secret_path";
-/// How the account signs in: [`APP_PASSWORD`], else with Google.
+/// How the account signs in: [`APP_PASSWORD`], [`MICROSOFT`], else with Google.
 const SIGN_IN_KEY: &str = "sign_in";
+const MICROSOFT: &str = "microsoft";
+const MICROSOFT_CLIENT_KEY: &str = "microsoft_client";
+const MICROSOFT_TENANT_KEY: &str = "microsoft_tenant";
 const APP_PASSWORD: &str = "app_password";
 /// Longest wait for one on-demand IMAP step (connect, or select + fetch).
 const ON_DEMAND_TIMEOUT: Duration = Duration::from_secs(20);
@@ -80,6 +85,14 @@ pub struct ThreadDetail {
     /// The view the newest message sits in; actions on the thread work
     /// there.
     pub scope: Scope,
+}
+
+/// An app registration in Microsoft Entra ID. Neither part is a secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MicrosoftClient {
+    pub id: String,
+    /// The organisation: its id or a domain of it. `None`: any.
+    pub tenant: Option<String>,
 }
 
 /// What `undo` needs to take an action back. Kept by the caller, in
@@ -188,6 +201,76 @@ fn signs_in_with_password(store: &Store) -> Result<bool> {
     Ok(store.kv_get(SIGN_IN_KEY)?.as_deref() == Some(APP_PASSWORD))
 }
 
+fn provider(store: &Store) -> Result<Provider> {
+    Ok(match store.kv_get(SIGN_IN_KEY)?.as_deref() {
+        Some(MICROSOFT) => Provider::Microsoft,
+        _ => Provider::Google,
+    })
+}
+
+fn microsoft_client(store: &Store) -> Result<Option<MicrosoftClient>> {
+    let tenant = store.kv_get(MICROSOFT_TENANT_KEY)?;
+    Ok(store
+        .kv_get(MICROSOFT_CLIENT_KEY)?
+        .map(|id| MicrosoftClient {
+            id,
+            tenant: tenant.filter(|t| !t.is_empty()),
+        }))
+}
+
+/// [`accounts::holder`], but not an account at the other provider: its mail
+/// has other ids, and would be taken for deleted.
+fn same_provider(
+    data_dir: &Path,
+    account: Option<AccountNo>,
+    email: &str,
+    wanted: Provider,
+) -> Result<Option<(AccountNo, String)>> {
+    let found = accounts::holder(data_dir, account, email)?;
+    if let Some((number, stored)) = &found {
+        let store = Store::open(&number.folder(data_dir).join("mail.db"))?;
+        // A mailbox nobody has signed in to yet has no provider.
+        let used =
+            store.kv_get(SIGN_IN_KEY)?.is_some() || store.kv_get(CLIENT_SECRET_KEY)?.is_some();
+        if used && provider(&store)? != wanted {
+            return Err(AuthError::OtherProvider(stored.clone()).into());
+        }
+    }
+    Ok(found)
+}
+
+/// The account for `email`, new or not, and its folder. The provider knows
+/// the right spelling of the address.
+fn take_as_spelled(
+    data_dir: &Path,
+    account: Option<AccountNo>,
+    email: &str,
+) -> Result<(AccountNo, PathBuf)> {
+    let (number, stored) = accounts::take(data_dir, account, email)?;
+    let folder = number.folder(data_dir);
+    if stored != email {
+        let mut store = Store::open(&folder.join("mail.db"))?;
+        if let Some((acct, _)) = store.first_account()? {
+            store.rename_account(acct, email)?;
+        }
+    }
+    Ok((number, folder))
+}
+
+/// Best effort: the window says what it waits for.
+fn open_browser(url: &reqwest::Url) {
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let mut command = std::process::Command::new(opener);
+    command.arg(url.as_str());
+    // On Linux it can last as long as the browser, and the answer of the
+    // browser is waited for meanwhile.
+    std::thread::spawn(move || command.status());
+}
+
 /// A typed address, as an account is stored.
 fn typed_address(typed: &str) -> Result<String> {
     let typed = typed.trim();
@@ -197,7 +280,7 @@ fn typed_address(typed: &str) -> Result<String> {
     Ok(typed.to_ascii_lowercase())
 }
 
-impl MailService<GmailSession> {
+impl MailService<Session> {
     /// Opens the service for account `number` of `data_dir`.
     pub fn open_account(data_dir: &Path, number: AccountNo) -> Result<Self> {
         Ok(Self::open(&number.folder(data_dir))?.with_number(number))
@@ -208,6 +291,13 @@ impl MailService<GmailSession> {
         let store = Store::open(&data_dir.join("mail.db"))?;
         let (_, email) = store.first_account()?.ok_or(AuthError::InvalidGrant)?;
         let secrets = Arc::new(KeychainStore::new()?);
+        if provider(&store)? == Provider::Microsoft {
+            let client = microsoft_client(&store)?.ok_or(AuthError::InvalidGrant)?;
+            drop(store);
+            let client = OAuthClient::microsoft(&client.id, client.tenant.as_deref())?;
+            let tokens = TokenManager::new(client, secrets, &email);
+            return Self::for_microsoft(data_dir, &email, tokens);
+        }
         let login = if signs_in_with_password(&store)? {
             let email = email.clone();
             Login::AppPassword { secrets, email }
@@ -236,25 +326,12 @@ impl MailService<GmailSession> {
         let tm = TokenManager::sign_in(
             OAuthClient::from_file(&client_secret)?,
             Arc::new(KeychainStore::new()?),
-            |url| {
-                // Best effort: the caller also prints nothing secret here.
-                let _ = std::process::Command::new("open")
-                    .arg(url.as_str())
-                    .status();
-            },
-            |email| accounts::holder(data_dir, account, email).map(drop),
+            open_browser,
+            |email| same_provider(data_dir, account, email, Provider::Google).map(drop),
         )
         .await?;
         let email = tm.email().to_owned();
-        let (number, stored) = accounts::take(data_dir, account, &email)?;
-        let folder = number.folder(data_dir);
-        if stored != email {
-            // Google knows the right spelling.
-            let mut store = Store::open(&folder.join("mail.db"))?;
-            if let Some((acct, _)) = store.first_account()? {
-                store.rename_account(acct, &email)?;
-            }
-        }
+        let (number, folder) = take_as_spelled(data_dir, account, &email)?;
         let svc = Self::for_gmail(&folder, &email, tm.into())?.with_number(number);
         {
             let mut store = svc.lock();
@@ -275,7 +352,7 @@ impl MailService<GmailSession> {
         let password = AppPassword::parse(typed)?;
         let email = typed_address(email)?;
         // The spelling already stored stays.
-        let email = match accounts::holder(data_dir, account, &email)? {
+        let email = match same_provider(data_dir, account, &email, Provider::Google)? {
             Some((_, stored)) => stored,
             None => email,
         };
@@ -303,9 +380,50 @@ impl MailService<GmailSession> {
         let smtp = Arc::new(GmailSmtp::new(login.clone(), email.clone()));
         Ok(Self::with_connector(data_dir, &email.clone(), move || {
             let (login, email) = (login.clone(), email.clone());
-            async move { GmailSession::connect(&email, &login).await }
+            async move {
+                let session = GmailSession::connect(&email, &login).await?;
+                Ok(Session::Gmail(Box::new(session)))
+            }
         })?
         .with_smtp(smtp))
+    }
+
+    /// Browser sign-in at Microsoft with the app registration `client`, which
+    /// is remembered. `account` is as for [`MailService::login`].
+    pub async fn login_microsoft(
+        data_dir: &Path,
+        account: Option<AccountNo>,
+        client: &MicrosoftClient,
+    ) -> Result<Self> {
+        let tm = TokenManager::sign_in(
+            OAuthClient::microsoft(&client.id, client.tenant.as_deref())?,
+            Arc::new(KeychainStore::new()?),
+            open_browser,
+            |email| same_provider(data_dir, account, email, Provider::Microsoft).map(drop),
+        )
+        .await?;
+        let email = tm.email().to_owned();
+        let (number, folder) = take_as_spelled(data_dir, account, &email)?;
+        let svc = Self::for_microsoft(&folder, &email, tm)?.with_number(number);
+        {
+            let mut store = svc.lock();
+            store.kv_set(MICROSOFT_CLIENT_KEY, client.id.trim())?;
+            let tenant = client.tenant.as_deref().unwrap_or_default();
+            store.kv_set(MICROSOFT_TENANT_KEY, tenant.trim())?;
+            store.kv_set(SIGN_IN_KEY, MICROSOFT)?;
+        }
+        Ok(svc)
+    }
+
+    fn for_microsoft(data_dir: &Path, email: &str, tokens: TokenManager) -> Result<Self> {
+        private_dir(data_dir)?;
+        let mailbox = Mailbox::open(data_dir, Arc::new(tokens))?;
+        let sender = Arc::new(GraphSender::new(mailbox.clone()));
+        Ok(Self::with_connector(data_dir, email, move || {
+            let mailbox = mailbox.clone();
+            async move { Ok(Session::Microsoft(GraphSession::connect(mailbox).await?)) }
+        })?
+        .with_smtp(sender))
     }
 }
 
@@ -363,6 +481,16 @@ where
     /// The row id of the account in its own database.
     pub fn account(&self) -> AccountId {
         self.acct
+    }
+
+    /// The app registration that the account signs in with, if it is at
+    /// Microsoft.
+    pub fn microsoft_client(&self) -> Result<Option<MicrosoftClient>> {
+        let store = self.lock();
+        match provider(&store)? {
+            Provider::Microsoft => microsoft_client(&store),
+            Provider::Google => Ok(None),
+        }
     }
 
     /// Whether the account signs in with an app password, not with Google.
@@ -1323,7 +1451,7 @@ where
     /// reconnects: after sleep or a network change the old one can be
     /// half-open and would otherwise hang every later call.
     async fn with_conn<T>(&self, op: impl AsyncFnOnce(&mut S) -> Result<T>) -> Result<T> {
-        let timed_out = || CoreError::Imap("Gmail did not answer in time".into());
+        let timed_out = || CoreError::Imap("the mail server did not answer in time".into());
         let mut slot = self.on_demand.lock().await;
         let mut conn = match slot.take() {
             Some(c) => c,
@@ -1405,7 +1533,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(&dir.path().join("mail.db")).unwrap();
         store.ensure_account("u@example.com").unwrap();
-        let open = || MailService::<GmailSession>::open(dir.path());
+        let open = || MailService::<Session>::open(dir.path());
         assert!(matches!(
             open().err().unwrap(),
             CoreError::Auth(AuthError::InvalidGrant)

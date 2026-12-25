@@ -161,6 +161,15 @@ pub struct SignInWays {
     pub google: bool,
     /// The account signs in with an app password.
     pub app_password: bool,
+    /// The account is at Microsoft and signs in with this app registration.
+    pub microsoft: Option<MicrosoftClient>,
+}
+
+/// See [`roligmail_core::service::MicrosoftClient`].
+#[derive(Serialize)]
+pub struct MicrosoftClient {
+    pub client: String,
+    pub tenant: String,
 }
 
 #[derive(Serialize)]

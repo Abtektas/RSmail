@@ -19,7 +19,7 @@ use crate::sync::drafts;
 use crate::{AccountId, Result};
 
 const CHANGED_IN_GMAIL: &str =
-    "this draft was sent, changed or deleted in Gmail; check it before you send it again";
+    "this draft was sent, changed or deleted elsewhere; check it before you send it again";
 
 /// Seconds to wait before attempt `n + 1` after `n` failed attempts.
 fn backoff(attempts: u32) -> i64 {
