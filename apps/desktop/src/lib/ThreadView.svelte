@@ -3,7 +3,7 @@
   import { typingIn } from './keys';
   import { appearance } from './appearance';
   import { api, type ActionName, type BodyInfo, type Id, type Message, type Scope, type ThreadDetail } from './api';
-  import { performReporting, toolbarActions } from './actions';
+  import { performReporting, reportActionError, toolbarActions } from './actions';
   import { ACTION_ICONS } from './actionIcons';
   import { formatFullDate, formatListDate, senderName, senderNames } from './format';
   import { linkTarget, shownAddress, type LinkTarget } from './linkTarget';
@@ -93,6 +93,10 @@
   export function commands(): PaletteItem[] {
     if (!thread) return [];
     const item = (id: string, title: string, run: () => void) => ({ id, title, hint: strings.commands.mail, run });
+    const starItem = (m: Message) => {
+      const action = m.starred ? 'unstar' : 'star';
+      return item(action, strings.actionTips[action], () => void star(m));
+    };
     const answers = answered
       ? [
           item('reply', strings.reply, () => startReply('reply')),
@@ -100,8 +104,11 @@
           item('forward', strings.forward, () => startReply('forward')),
         ]
       : [];
+    const id = current();
+    const shown = thread.messages.find((m) => m.msgid === id);
     return [
       ...answers,
+      ...(shown && stars ? [starItem(shown)] : []),
       ...toolbarActions(scope ?? thread.scope).map((a) => item(a, strings.actionTips[a], () => void act(a))),
     ];
   }
@@ -191,6 +198,20 @@
     if (done && id === thrid && CLOSING.includes(action)) onclose();
   }
 
+  /** Mail in Spam and Trash gets no star. */
+  const stars = $derived((scope ?? thread?.scope) === 'mail');
+
+  async function star(m: Message) {
+    const on = !m.starred;
+    const subject = thread?.subject || strings.noSubject;
+    try {
+      await api.star(m.msgid, on);
+      m.starred = on;
+    } catch {
+      reportActionError(on ? 'star' : 'unstar', subject);
+    }
+  }
+
   // Every link asks first: mail CSS and markup decide what the reader sees,
   // so only the real target, shown outside the frame, can be trusted.
   function onlink(url: string) {
@@ -262,7 +283,15 @@
                   </div>
                 </div>
                 <div class="side">
-                  <time class="tabular">{formatFullDate(m.date)}</time>
+                  <div class="when">
+                    <time class="tabular">{formatFullDate(m.date)}</time>
+                    {#if stars && !m.draft}
+                      {@const tip = strings.actionTips[m.starred ? 'unstar' : 'star']}
+                      <button class="star" class:starred={m.starred} title={tip} aria-label={tip} onclick={() => star(m)}>
+                        <Icon name="star" />
+                      </button>
+                    {/if}
+                  </div>
                   {#if m.draft}
                     <button class="edit" onclick={() => edit(m)}>{strings.editDraft}</button>
                   {:else if body?.state === 'ready'}
@@ -336,6 +365,7 @@
               <Avatar sender={m.from} size={28} />
               <b>{#if m.draft}<span class="draft">{strings.draftLabel}</span>{/if}<bdi>{senderName(m.from)}</bdi></b>
               <span class="snip">{m.snippet ?? ''}</span>
+              {#if m.starred}<span class="starred" role="img" aria-label={strings.starred}><Icon name="star" /></span>{/if}
               <time class="tabular">{formatListDate(m.date, now)}</time>
             </button>
           {/if}
@@ -475,6 +505,33 @@
     font-size: 13px;
     color: var(--mute);
     white-space: nowrap;
+  }
+  .when {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .star {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    margin-right: -6px;
+    padding: 0;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--mute);
+  }
+  .star:hover {
+    background: var(--hover);
+  }
+  .star.starred {
+    color: var(--star);
+  }
+  .collapsed .starred {
+    flex: none;
+    display: flex;
   }
   .links {
     display: flex;

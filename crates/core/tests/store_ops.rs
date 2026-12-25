@@ -1,9 +1,10 @@
 mod common;
 
-use common::{fixture, meta};
+use common::{Fixture, fixture, meta};
 use roligmail_core::CoreError;
 use roligmail_core::store::{
-    Action, Category, Flags, FolderState, OpKind, Prior, Scope, Store, Unfinished, View,
+    Action, Category, Flags, FolderState, OpKind, Prior, Scope, Store, ThreadCursor, Unfinished,
+    View,
 };
 
 fn prior(msgid: u64, folder: i64) -> Prior {
@@ -50,6 +51,8 @@ fn kinds_round_trip() {
         OpKind::DeleteForever,
         OpKind::SetSeen(true),
         OpKind::SetSeen(false),
+        OpKind::SetStarred(true),
+        OpKind::SetStarred(false),
     ];
     for k in kinds {
         f.store.enqueue_op_for_test(f.acct, k, 1, &[]).unwrap();
@@ -811,4 +814,186 @@ fn undo_leaves_another_accounts_op_alone() {
     assert!(u.ops.is_empty() && u.threads.is_empty(), "{u:?}");
     // Its own account can still undo it.
     assert_eq!(f.store.undo(f.acct, &a.ops).unwrap().threads, vec![7]);
+}
+
+const STARRED: &str = "\\Starred";
+
+/// Message ids with a star, checked in the flag and in the label.
+fn starred(f: &Fixture, thrid: u64) -> Vec<u64> {
+    f.store
+        .thread_messages(f.acct, thrid)
+        .unwrap()
+        .iter()
+        .filter(|m| {
+            let flag = m.flags.contains(Flags::FLAGGED);
+            assert_eq!(flag, m.labels.iter().any(|l| l == STARRED));
+            flag
+        })
+        .map(|m| m.gm_msgid)
+        .collect()
+}
+
+fn star_rows(f: &Fixture, view: View) -> Vec<(u64, bool)> {
+    f.store
+        .list_threads(f.acct, view, None, 50)
+        .unwrap()
+        .iter()
+        .map(|t| (t.thrid, t.starred))
+        .collect()
+}
+
+#[test]
+fn star_takes_the_newest_message_that_is_no_draft() {
+    let mut f = fixture();
+    // Stored newest first: the row order must not decide.
+    let metas = [
+        meta(3, 10, 300, Flags::SEEN, &["\\Draft"]),
+        meta(2, 10, 200, Flags::SEEN, &[INBOX]),
+        meta(1, 10, 100, Flags::SEEN, &[INBOX]),
+        meta(4, 11, 50, Flags::SEEN, &["\\Draft"]),
+    ];
+    f.store.upsert_messages(f.acct, f.all_mail, &metas).unwrap();
+    let star = |f: &mut Fixture, thrid| {
+        f.store
+            .apply_action(f.acct, thrid, Scope::Mail, Action::Star)
+            .unwrap()
+    };
+    let a = star(&mut f, 10);
+    assert_eq!((a.ops.len(), a.threads), (1, vec![10]));
+    assert_eq!(starred(&f, 10), [2]);
+    let op = &f.store.due_ops(f.acct, 0).unwrap()[0];
+    assert_eq!((op.kind, msgids(op)), (OpKind::SetStarred(true), vec![2]));
+    assert_eq!(star_rows(&f, View::Starred), [(10, true)]);
+    assert_eq!(star_rows(&f, View::All), [(10, true), (11, false)]);
+    // Again: nothing to change.
+    assert!(star(&mut f, 10).ops.is_empty());
+    // A conversation of drafts only still gets one.
+    star(&mut f, 11);
+    assert_eq!(starred(&f, 11), [4]);
+}
+
+#[test]
+fn unstar_clears_the_conversation_and_undo_brings_back_the_same_stars() {
+    for finished in [false, true] {
+        let mut f = fixture();
+        let on = Flags::SEEN | Flags::FLAGGED;
+        let metas = [
+            meta(1, 10, 100, on, &[INBOX, STARRED]),
+            meta(2, 10, 200, Flags::SEEN, &[INBOX]),
+            meta(3, 10, 300, on, &[INBOX, STARRED]),
+        ];
+        f.store.upsert_messages(f.acct, f.all_mail, &metas).unwrap();
+        let a = f
+            .store
+            .apply_action(f.acct, 10, Scope::Mail, Action::Unstar)
+            .unwrap();
+        assert!(starred(&f, 10).is_empty());
+        assert!(star_rows(&f, View::Starred).is_empty());
+        let op = &f.store.due_ops(f.acct, 0).unwrap()[0];
+        assert_eq!(
+            (op.kind, msgids(op)),
+            (OpKind::SetStarred(false), vec![1, 3])
+        );
+        if finished {
+            f.store.start_op(a.ops[0]).unwrap();
+            f.store.finish_op_with_uids(f.acct, a.ops[0], &[]).unwrap();
+        }
+        f.store.undo(f.acct, &a.ops).unwrap();
+        assert_eq!(starred(&f, 10), [1, 3]);
+        let left: Vec<_> = f
+            .store
+            .due_ops(f.acct, 0)
+            .unwrap()
+            .iter()
+            .map(|o| (o.kind, msgids(o)))
+            .collect();
+        let back = (OpKind::SetStarred(true), vec![1, 3]);
+        assert_eq!(left, if finished { vec![back] } else { vec![] });
+    }
+}
+
+#[test]
+fn a_star_on_one_message_leaves_the_others_alone() {
+    let mut f = fixture();
+    let metas = [
+        meta(1, 10, 100, Flags::SEEN, &[INBOX]),
+        meta(2, 10, 200, Flags::empty(), &[INBOX]),
+    ];
+    f.store.upsert_messages(f.acct, f.all_mail, &metas).unwrap();
+    let a = f.store.apply_star(f.acct, 1, true).unwrap();
+    assert_eq!((a.ops.len(), a.threads), (1, vec![10]));
+    assert_eq!(starred(&f, 10), [1]);
+    assert!(f.store.apply_star(f.acct, 1, true).unwrap().ops.is_empty());
+    assert!(f.store.apply_star(f.acct, 99, true).unwrap().ops.is_empty());
+    f.store.apply_star(f.acct, 1, false).unwrap();
+    assert!(starred(&f, 10).is_empty());
+    let (flags, labels) = flags_labels(&f, 1, 10);
+    assert_eq!((flags, labels), (Flags::SEEN, vec![INBOX.to_string()]));
+}
+
+#[test]
+fn a_star_in_trash_does_not_count_for_the_list() {
+    let mut f = fixture();
+    let trash = f.store.ensure_special_folder(f.acct, "\\Trash").unwrap();
+    f.store
+        .upsert_messages(
+            f.acct,
+            f.all_mail,
+            &[meta(1, 10, 100, Flags::SEEN, &[INBOX])],
+        )
+        .unwrap();
+    f.store
+        .upsert_messages(
+            f.acct,
+            trash,
+            &[meta(2, 10, 200, Flags::FLAGGED, &[STARRED])],
+        )
+        .unwrap();
+    assert_eq!(star_rows(&f, View::All), [(10, false)]);
+    assert!(star_rows(&f, View::Starred).is_empty());
+}
+
+#[test]
+fn small_views_page_through_their_threads_once() {
+    let mut f = fixture();
+    let metas: Vec<_> = (1..=12u64)
+        .map(|i| {
+            let on = if i % 2 == 0 {
+                Flags::FLAGGED
+            } else {
+                Flags::SEEN
+            };
+            let labels: &[&str] = if i % 2 == 0 { &[STARRED] } else { &[] };
+            // Threads of two; pairs of threads share a date.
+            meta(i, i.div_ceil(2), (i / 4) as i64, on, labels)
+        })
+        .collect();
+    f.store.upsert_messages(f.acct, f.all_mail, &metas).unwrap();
+    for (folder, first) in [("\\Trash", 100u64), ("\\Junk", 200)] {
+        let id = f.store.ensure_special_folder(f.acct, folder).unwrap();
+        let metas: Vec<_> = (first..first + 6)
+            .map(|i| meta(i, i, (i / 3) as i64, Flags::empty(), &[]))
+            .collect();
+        f.store.upsert_messages(f.acct, id, &metas).unwrap();
+    }
+    let all = |view: View| {
+        let mut out = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page = f
+                .store
+                .list_threads(f.acct, view.clone(), cursor, 4)
+                .unwrap();
+            let Some(last) = page.last() else { break };
+            cursor = Some(ThreadCursor {
+                last_date: last.last_date,
+                thrid: last.thrid,
+            });
+            out.extend(page.iter().map(|t| t.thrid));
+        }
+        out
+    };
+    assert_eq!(all(View::Starred), [6, 5, 4, 3, 2, 1]);
+    assert_eq!(all(View::Trash), [105, 104, 103, 102, 101, 100]);
+    assert_eq!(all(View::Spam), [205, 204, 203, 202, 201, 200]);
 }

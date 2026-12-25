@@ -21,6 +21,7 @@
   --field: #e1e6ec;
   --warn: #b3261e;
   --warnbg: #fdecea;
+  --star: #bd6f00;
   /* Widest the mail list and a mail get. */
   --list-width: 380px;
   --reading-width: 760px;
@@ -48,6 +49,7 @@
     --field: #2a313a;
     --warn: #ff8a80;
     --warnbg: #3a2020;
+    --star: #f5c451;
   }
 }
 
@@ -101,4 +103,12 @@ svg.icon {
   stroke-width: 1.9;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+/* A star that is set: filled. */
+.starred {
+  color: var(--star);
+}
+.starred svg.icon {
+  fill: currentColor;
 }

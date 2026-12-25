@@ -1,4 +1,6 @@
 <script lang="ts" module>
+  import { STAR } from './actionIcons';
+
   /** Line icons (24x24 view box, stroke only), drawn for this app. */
   const SHAPES = {
     reply: ['M9 14 4 9l5-5', 'M4 9h10a6 6 0 0 1 6 6v4'],
@@ -13,6 +15,7 @@
     send: ['M4 11.5 20 4l-7 16-2.5-6.5z', 'M10.5 13.5 20 4'],
     attach: ['m20 11-8.5 8.5a5 5 0 0 1-7-7L13 4a3.4 3.4 0 0 1 4.8 4.8L9.5 17a1.7 1.7 0 0 1-2.4-2.4L15 7'],
     trash: ['M4 7h16', 'M9 7V4h6v3', 'M6 7l1 13h10l1-13'],
+    star: [STAR],
     close: ['M6 6l12 12', 'M18 6 6 18'],
     bold: ['M7 5h6a3.5 3.5 0 0 1 0 7H7z', 'M7 12h7a3.5 3.5 0 0 1 0 7H7z'],
     italic: ['M10 5h7', 'M7 19h7', 'm14 5-4 14'],

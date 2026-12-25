@@ -681,3 +681,43 @@ async fn failed_op_reads_back_changes_made_in_gmail_meanwhile() {
     assert!(local.contains(&"Work".to_string()), "{local:?}");
     assert!(local.contains(&INBOX.to_string()), "{local:?}");
 }
+
+#[tokio::test]
+async fn star_and_unstar_reach_gmail() {
+    let (mut f, mut imap, bus) = setup(&[(1, 7), (2, 7)]).await;
+    for (action, on) in [(Action::Star, true), (Action::Unstar, false)] {
+        f.store
+            .apply_action(f.acct, 7, Scope::Mail, action)
+            .unwrap();
+        let r = drain(&mut imap, &mut f.store, f.acct, &bus, 0)
+            .await
+            .unwrap();
+        assert_eq!((r.done, r.failed), (1, 0));
+        let starred: Vec<_> = server_msgs(&mut imap, SpecialUse::All)
+            .await
+            .iter()
+            .map(|m| (m.gm_msgid, m.flags.contains(Flags::FLAGGED)))
+            .collect();
+        assert_eq!(starred, [(1, false), (2, on)]);
+    }
+    assert_eq!(
+        imap.write_calls(),
+        [
+            "STORE_FLAGS All +2 Flags(FLAGGED)",
+            "STORE_FLAGS All -2 Flags(FLAGGED)"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_star_gmail_refuses_goes_off_again() {
+    let (mut f, mut imap, bus) = setup(&[(1, 7)]).await;
+    imap.expunge(1);
+    f.store.apply_star(f.acct, 1, true).unwrap();
+    let r = drain(&mut imap, &mut f.store, f.acct, &bus, 0)
+        .await
+        .unwrap();
+    assert_eq!((r.done, r.failed), (0, 1));
+    let m = &f.store.thread_messages(f.acct, 7).unwrap()[0];
+    assert!(!m.flags.contains(Flags::FLAGGED) && m.labels == [INBOX]);
+}

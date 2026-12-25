@@ -466,6 +466,13 @@ where
         Ok(UndoToken(self.announce(applied)))
     }
 
+    /// Puts a star on one message or takes it off.
+    pub fn star(&self, gm_msgid: u64, on: bool) -> Result<()> {
+        let applied = self.lock().apply_star(self.acct, gm_msgid, on)?;
+        self.announce(applied);
+        Ok(())
+    }
+
     /// Takes an action back. Goes through this service's store: it
     /// remembers what finished actions did.
     pub fn undo(&self, token: UndoToken) -> Result<()> {

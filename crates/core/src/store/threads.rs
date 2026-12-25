@@ -52,6 +52,8 @@ pub struct ThreadSummary {
     pub snippet: Option<String>,
     /// Some downloaded message of the thread has an attachment.
     pub has_attachments: bool,
+    /// Some message of the thread in All Mail has a star.
+    pub starred: bool,
 }
 
 /// What a notification needs to know about a new Inbox message.
@@ -132,7 +134,14 @@ fn view_cond(view: &View, args: &mut Vec<Value>) -> String {
             args.push(Value::Text("\\Sent".into()));
             HAS_LABEL.to_string()
         }
-        View::Starred => format!("(m.flags & 2) <> 0 AND {}", in_folder("\\All")),
+        // Found through the label, which has an index. The `+` keeps SQLite
+        // from walking through the whole of All Mail instead.
+        View::Starred => format!(
+            r"m.id IN (SELECT ml.message_id FROM message_labels ml JOIN labels l ON l.id = ml.label_id
+                       WHERE l.name = '\Starred')
+              AND (m.flags & 2) <> 0 AND +{}",
+            in_folder("\\All")
+        ),
         View::Spam => in_folder("\\Junk"),
         View::Trash => in_folder("\\Trash"),
         View::All => in_folder("\\All"),
@@ -163,7 +172,20 @@ pub(super) fn list(
     // The view condition applies to the messages of a thread: a thread is
     // listed when at least one of its messages matches.
     let mut args: Vec<Value> = vec![Value::Integer(acct)];
-    let cond = view_cond(view, &mut args);
+    let matches = if matches!(view, View::Starred | View::Spam | View::Trash) {
+        // Few threads match: collect them first. Asking every thread in turn
+        // reads the whole mailbox when there are fewer than `limit`. So does
+        // the index on the account, which the `+` rules out.
+        args.push(Value::Integer(acct));
+        let cond = view_cond(view, &mut args);
+        format!("t.id IN (SELECT m.gm_thrid FROM messages m WHERE +m.account_id = ? AND {cond})")
+    } else {
+        let cond = view_cond(view, &mut args);
+        format!(
+            "EXISTS (SELECT 1 FROM messages m
+                     WHERE m.account_id = t.account_id AND m.gm_thrid = t.id AND {cond})"
+        )
+    };
     let keyset = match after {
         Some(c) => {
             args.push(Value::Integer(c.last_date));
@@ -173,6 +195,8 @@ pub(super) fn list(
         None => "",
     };
     args.push(Value::Integer(limit.into()));
+    // A star in Trash or Spam does not count.
+    let all_mail = in_folder("\\All");
     let sql = format!(
         "SELECT t.id, t.last_date, t.subject, t.unread_count,
                 t.message_count, t.label_mask,
@@ -187,11 +211,13 @@ pub(super) fn list(
                             'name', p.from_name, 'address', p.from_email, 'raw', p.from_addr))
                  FROM (SELECT from_name, from_email, from_addr, min(internal_date) AS d
                        FROM messages WHERE account_id = t.account_id AND gm_thrid = t.id
-                       GROUP BY from_addr, from_email ORDER BY d) p)
+                       GROUP BY from_addr, from_email ORDER BY d) p),
+                EXISTS (SELECT 1 FROM messages m
+                        WHERE m.account_id = t.account_id AND m.gm_thrid = t.id
+                          AND (m.flags & 2) <> 0 AND {all_mail})
          FROM threads t
          WHERE t.account_id = ?
-           AND EXISTS (SELECT 1 FROM messages m
-                       WHERE m.account_id = t.account_id AND m.gm_thrid = t.id AND {cond})
+           AND {matches}
            {keyset}
          ORDER BY t.last_date DESC, t.id DESC
          LIMIT ?"
@@ -208,6 +234,7 @@ pub(super) fn list(
             label_mask: r.get(5)?,
             snippet: r.get(6)?,
             has_attachments: r.get(7)?,
+            starred: r.get(9)?,
         })
     })?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)

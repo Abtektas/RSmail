@@ -32,12 +32,13 @@ impl From<Show> for roligmail_core::service::Show {
     }
 }
 
-/// The six views of the sidebar and the inbox tabs.
+/// The views of the sidebar and the inbox tabs.
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 pub enum ViewName {
     Primary,
     Promotions,
+    Starred,
     Sent,
     All,
     Spam,
@@ -49,6 +50,7 @@ impl From<ViewName> for View {
         match v {
             ViewName::Primary => View::Inbox(Category::Primary),
             ViewName::Promotions => View::Inbox(Category::Promotions),
+            ViewName::Starred => View::Starred,
             ViewName::Sent => View::Sent,
             ViewName::All => View::All,
             ViewName::Spam => View::Spam,
@@ -97,6 +99,8 @@ pub enum ActionName {
     DeleteForever,
     MarkRead,
     MarkUnread,
+    Star,
+    Unstar,
 }
 
 impl From<ActionName> for Action {
@@ -110,6 +114,8 @@ impl From<ActionName> for Action {
             ActionName::DeleteForever => Action::DeleteForever,
             ActionName::MarkRead => Action::MarkRead,
             ActionName::MarkUnread => Action::MarkUnread,
+            ActionName::Star => Action::Star,
+            ActionName::Unstar => Action::Unstar,
         }
     }
 }
@@ -296,6 +302,7 @@ pub struct Thread {
     pub message_count: u32,
     pub snippet: Option<String>,
     pub has_attachments: bool,
+    pub starred: bool,
 }
 
 impl From<ThreadSummary> for Thread {
@@ -309,6 +316,7 @@ impl From<ThreadSummary> for Thread {
             message_count: t.message_count,
             snippet: t.snippet,
             has_attachments: t.has_attachments,
+            starred: t.starred,
         }
     }
 }
@@ -324,6 +332,7 @@ pub struct Message {
     pub snippet: Option<String>,
     pub has_attachments: bool,
     pub unread: bool,
+    pub starred: bool,
     pub draft: bool,
 }
 
@@ -338,6 +347,7 @@ impl From<MessageSummary> for Message {
             snippet: m.snippet,
             has_attachments: m.has_attachments,
             unread: !m.flags.contains(Flags::SEEN),
+            starred: m.flags.contains(Flags::FLAGGED),
             draft: m.labels.iter().any(|l| l == "\\Draft"),
         }
     }
@@ -591,7 +601,7 @@ mod tests {
 
     use super::*;
 
-    const ACTIONS: [(&str, ActionName, Action); 8] = [
+    const ACTIONS: [(&str, ActionName, Action); 10] = [
         ("archive", ActionName::Archive, Action::Archive),
         ("trash", ActionName::Trash, Action::Trash),
         ("spam", ActionName::Spam, Action::Spam),
@@ -604,6 +614,8 @@ mod tests {
         ),
         ("mark_read", ActionName::MarkRead, Action::MarkRead),
         ("mark_unread", ActionName::MarkUnread, Action::MarkUnread),
+        ("star", ActionName::Star, Action::Star),
+        ("unstar", ActionName::Unstar, Action::Unstar),
     ];
 
     #[test]

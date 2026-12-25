@@ -43,5 +43,6 @@ export function isInboxView(view: View): boolean {
  */
 export function removesRow(view: View, action: ActionName): boolean {
   if (action === 'archive') return isInboxView(view);
+  if (action === 'unstar') return view === 'starred';
   return action === 'trash' || action === 'spam' || action === 'restore' || action === 'not_spam';
 }
