@@ -25,7 +25,7 @@ pub type Texts = BTreeMap<String, String>;
 pub type Translate<'a> = dyn FnMut(&[String]) -> Result<Outcome<Vec<String>>> + 'a;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Token<'a> {
+pub(super) enum Token<'a> {
     Tag(&'a str),
     Text(&'a str),
     /// A line break in preformatted text that ends a block.
@@ -33,7 +33,7 @@ enum Token<'a> {
 }
 
 impl<'a> Token<'a> {
-    fn raw(self) -> &'a str {
+    pub(super) fn raw(self) -> &'a str {
         match self {
             Token::Tag(s) | Token::Text(s) | Token::Break(s) => s,
         }
@@ -87,7 +87,7 @@ const BLOCK_TAGS: [&str; 41] = [
 ];
 
 /// The name of a tag and whether it is an end tag.
-fn tag_name(tag: &str) -> (&str, bool) {
+pub(super) fn tag_name(tag: &str) -> (&str, bool) {
     let inner = tag.trim_start_matches('<');
     let (inner, end) = match inner.strip_prefix('/') {
         Some(rest) => (rest, true),
@@ -101,7 +101,7 @@ fn tag_name(tag: &str) -> (&str, bool) {
 
 /// Cuts sanitised HTML into tags and text. The serialiser escapes `<` and
 /// `>` in text and in attributes, so each one here belongs to a tag.
-fn tokens(html: &str) -> Vec<Token<'_>> {
+pub(super) fn tokens(html: &str) -> Vec<Token<'_>> {
     let mut out = Vec::new();
     let mut rest = html;
     // Depth of `pre`, and the length of its current line so far.
@@ -239,7 +239,7 @@ impl Hiding {
 }
 
 /// The first class, id or else tag that `selector` (`p.a:hover`) asks for.
-fn subject(selector: &str) -> String {
+pub(super) fn subject(selector: &str) -> String {
     let end = |s: &str| {
         s.find(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_')))
             .unwrap_or(s.len())
@@ -258,7 +258,7 @@ fn subject(selector: &str) -> String {
 /// The value of an attribute, escaped. The serialiser writes ` name="value"`
 /// and escapes quotes in values. One by one, because a value can look like
 /// the start of another attribute.
-fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+pub(super) fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     let (_, mut rest) = tag.split_once(' ')?;
     loop {
         let (this, after) = rest.split_once("=\"")?;
@@ -270,7 +270,7 @@ fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     }
 }
 
-fn without_comments(css: &str) -> String {
+pub(super) fn without_comments(css: &str) -> String {
     let mut out = String::with_capacity(css.len());
     let mut rest = css;
     while let Some((before, after)) = rest.split_once("/*") {
@@ -381,7 +381,7 @@ fn split_at_open_links(tokens: &[Token], range: Range<usize>, out: &mut Vec<Bloc
     }
 }
 
-fn unescape(s: &str) -> String {
+pub(super) fn unescape(s: &str) -> String {
     s.replace("&nbsp;", "\u{a0}")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
