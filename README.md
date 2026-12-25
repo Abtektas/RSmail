@@ -88,7 +88,9 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
   [plan](docs/f7-accounts.md).
 - Labels, and filters like those of Gmail that sort new mail.
 - Windows, and a Linux package to download. On Linux there are no translations and
-  summaries: macOS makes them.
+  summaries: macOS makes them. A local model is
+  [planned](docs/f6-local-llm.md#linux-translation-and-summaries) for them; help is
+  welcome.
 - A one-week trial without Gmail in the browser, the exit criterion of F4 in the
   [roadmap](docs/roadmap.md).
 - An independent security review. The results of one automated scan were checked
