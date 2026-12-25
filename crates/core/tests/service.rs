@@ -439,6 +439,11 @@ mod reader {
         fake.set_raw(22, raw.into_bytes());
         let svc = service(&dir, &fake);
         svc.sync_once().await.unwrap();
+        for (id, expected) in [(20, true), (22, false)] {
+            let parsed = svc.get_message_body(id).await.unwrap();
+            let expects = svc.expects_summary(id, &parsed, Options::default());
+            assert_eq!(expects.unwrap(), expected);
+        }
         let mut asked = 0;
         let mut ask = |id, answer: Result<Outcome<String>, CoreError>| {
             let mut answer = Some(answer);
