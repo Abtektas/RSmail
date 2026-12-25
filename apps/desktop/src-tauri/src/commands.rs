@@ -4,14 +4,16 @@
 use crate::dto::{self, MailId, RowId};
 use crate::logging;
 use crate::notify::{self, Target};
-use crate::platform::macos::{sanitize_filename, set_quarantine};
+use crate::platform::files::sanitize_filename;
 use crate::platform::notifications;
+use crate::platform::system::set_quarantine;
 use crate::settings::SettingsFile;
 use crate::state::{AppState, Service};
 use crate::{summary, tray};
 use roligmail_core::accounts::{self, AccountNo, InAccount};
 use roligmail_core::auth::KeychainStore;
 use roligmail_core::compose::DraftId;
+use roligmail_core::lock::private_dir;
 use roligmail_core::mime::{Disposition, PartInfo};
 use roligmail_core::service::{MailService, UndoToken};
 use roligmail_core::store::OutboxId;
@@ -497,7 +499,7 @@ pub fn attachment(state: &AppState, msgid: MailId, idx: u32) -> CmdResult<(PartI
 }
 
 /// Writes the part under the app cache (quarantined) and opens it: images
-/// and PDFs in Quick Look, the rest with the default app. A risky one only
+/// and PDFs in Quick Look of macOS, the rest with the default app. A risky one only
 /// when the user `confirmed` it. Off the main thread: decoding and writing a
 /// large file would freeze the window.
 #[tauri::command(async)]
@@ -518,11 +520,13 @@ pub fn open_attachment(
         .map_err(err)?
         .join(OPENED)
         .join(format!("{msgid}-{idx}"));
-    std::fs::create_dir_all(&dir).map_err(err)?;
+    // The cache folder of Linux can be open to other users.
+    private_dir(&dir).map_err(err)?;
     let path = dir.join(part_name(&info));
     std::fs::write(&path, bytes).map_err(err)?;
     set_quarantine(&path).map_err(err)?;
-    if info.mime.starts_with("image/") || info.mime == "application/pdf" {
+    let looks = info.mime.starts_with("image/") || info.mime == "application/pdf";
+    if cfg!(target_os = "macos") && looks {
         std::process::Command::new("qlmanage")
             .arg("-p")
             .arg(&path)
@@ -879,14 +883,15 @@ pub fn sync_now(state: State<'_, AppState>, account: AccountNo) -> CmdResult<()>
     }
 }
 
-/// Shows the newest log file in the Finder.
+/// Shows the newest log file in the file manager.
 #[tauri::command]
 pub fn show_log_file(app: AppHandle) -> CmdResult<()> {
     let file = logging::newest_file().ok_or("there is no log file")?;
     app.opener().reveal_item_in_dir(file).map_err(err)
 }
 
-/// Roligmail's page in System Settings > Notifications.
+/// Roligmail's page in System Settings > Notifications of macOS. Elsewhere the
+/// window has no button for it.
 const NOTIFICATION_SETTINGS: &str = "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=io.github.abtektas.roligmail";
 
 #[tauri::command]

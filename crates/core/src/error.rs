@@ -131,8 +131,9 @@ mod tests {
         );
         let e = io::Error::new(io::ErrorKind::TimedOut, secret());
         assert_eq!(class(e.into()), "io TimedOut");
-        let e = io::Error::from_raw_os_error(61);
-        assert_eq!(class(e.into()), "io ConnectionRefused 61");
+        let refused = if cfg!(target_os = "macos") { 61 } else { 111 };
+        let e = io::Error::from_raw_os_error(refused);
+        assert_eq!(class(e.into()), format!("io ConnectionRefused {refused}"));
         let e = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(5), Some(secret()));
         assert_eq!(class(e.into()), "db 5");
         assert_eq!(class(rusqlite::Error::InvalidQuery.into()), "db");

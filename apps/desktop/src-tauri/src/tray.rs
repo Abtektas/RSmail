@@ -5,7 +5,7 @@
 
 use crate::autostart;
 use crate::notify::Target;
-use crate::platform::macos::on_fullscreen_exit;
+use crate::platform::system::on_fullscreen_exit;
 use crate::preferences::{self, Change};
 use crate::settings::{self, SettingsFile};
 use crate::state::AppState;
@@ -23,6 +23,8 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Listener, Manager, Window, Wry};
 
 const TRAY: &str = "main";
+/// Also in the menu bar on Linux: Tauri gives this handler every menu event.
+pub const QUIT: &str = "quit";
 
 /// The window was closed in fullscreen and is hidden once it has left it.
 static HIDE_AFTER_FULLSCREEN: AtomicBool = AtomicBool::new(false);
@@ -30,7 +32,7 @@ static HIDE_AFTER_FULLSCREEN: AtomicBool = AtomicBool::new(false);
 /// Hides the window. A fullscreen window leaves fullscreen first: hidden
 /// at once, it would leave its Space behind, empty and black.
 pub fn hide_window(window: &Window) {
-    if window.is_fullscreen().unwrap_or(false) {
+    if cfg!(target_os = "macos") && window.is_fullscreen().unwrap_or(false) {
         HIDE_AFTER_FULLSCREEN.store(true, Ordering::Relaxed);
         let _ = window.set_fullscreen(false);
     } else {
@@ -113,7 +115,11 @@ impl Status {
 
 const SIZE: u32 = 36;
 
-/// A template image (black on clear): an envelope, or a warning triangle.
+/// macOS recolours a template image, which is black on clear. A panel of Linux
+/// shows it as it is, and can be light or dark: grey is seen on both.
+const INK: u8 = if cfg!(target_os = "macos") { 0 } else { 0x88 };
+
+/// A template image: an envelope, or a warning triangle.
 /// Drawn here so that no image decoder is needed.
 fn icon(warns: bool) -> Image<'static> {
     let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
@@ -124,7 +130,7 @@ fn icon(warns: bool) -> Image<'static> {
             } else {
                 envelope(x, y)
             };
-            rgba.extend_from_slice(&[0, 0, 0, if on { 255 } else { 0 }]);
+            rgba.extend_from_slice(&[INK, INK, INK, if on { 255 } else { 0 }]);
         }
     }
     Image::new_owned(rgba, SIZE, SIZE)
@@ -166,7 +172,7 @@ fn update(app: &AppHandle, change: impl FnOnce(&mut Status)) {
         let unread = services
             .iter()
             .filter_map(|s| s.unread_threads(View::Inbox(Category::Primary)).ok())
-            .sum();
+            .sum::<u32>();
         let text = count_text(unread);
         let warns = {
             let known = state.numbers();
@@ -179,7 +185,10 @@ fn update(app: &AppHandle, change: impl FnOnce(&mut Status)) {
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
             if let Some(w) = handle.get_webview_window("main") {
+                #[cfg(target_os = "macos")]
                 let _ = w.set_badge_label(text.clone());
+                #[cfg(not(target_os = "macos"))]
+                let _ = w.set_badge_count((unread > 0).then_some(unread.into()));
             }
             if let Some(tray) = handle.tray_by_id(TRAY) {
                 let _ = tray.set_icon_templated(Some(icon(warns)));
@@ -240,7 +249,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         None::<&str>,
     )?;
     let diagnostics = MenuItem::with_id(app, "diagnostics", "Diagnostics", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit Roligmail", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, QUIT, "Quit Roligmail", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
         &[
@@ -274,11 +283,8 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
                     let _ = app.emit("open-target", ());
                     return;
                 }
-                "quit" => {
-                    return match objc2::MainThreadMarker::new() {
-                        Some(mtm) => crate::platform::quit::quit(mtm),
-                        None => app.exit(0),
-                    };
+                QUIT => {
+                    return crate::platform::quit::quit(app);
                 }
                 "login" => {
                     if let Ok(on) = checks.login.is_checked() {

@@ -7,6 +7,8 @@ afterEach(() => vi.restoreAllMocks());
 
 test('keys_are_shown_as_macos_writes_them', () => {
   expect(keySigns('cmd+ctrl+shift+1')).toBe('⌃⇧⌘1');
+  expect(keySigns('cmd+shift+u', true)).toBe('Ctrl+Shift+U');
+  expect(keySigns('cmd+ctrl+k', true)).toBe('Ctrl+Alt+K');
 });
 
 test('the_theme_is_applied_and_taken_back', async () => {

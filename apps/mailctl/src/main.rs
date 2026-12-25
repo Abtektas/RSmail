@@ -18,7 +18,7 @@ usage: mailctl <command>
   search <query> [--limit 20]
   health
 
-Data lives in ~/Library/Application Support/mailclient
+Data lives in ~/Library/Application Support/mailclient, on Linux in ~/.local/share/mailclient
 (override with MAILCLIENT_DATA_DIR).";
 
 #[tokio::main]

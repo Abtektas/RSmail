@@ -18,13 +18,34 @@ struct Shown {
     commands: Mutex<Vec<Command>>,
 }
 
+/// The keys of a command on this system. `commands.toml` has the names of macOS;
+/// on Linux Ctrl is what Cmd is there, and Alt stands for its Ctrl.
+fn keys(key: &str) -> String {
+    if cfg!(target_os = "macos") {
+        return key.to_owned();
+    }
+    key.replace("ctrl", "alt").replace("cmd", "ctrl")
+}
+
+/// macOS gives every app a menu bar. Elsewhere this is the way to quit on a
+/// desktop without a tray, such as GNOME. The tray handles the click.
+#[cfg(not(target_os = "macos"))]
+fn bar(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<Wry>> {
+    let quit = MenuItem::with_id(app, tray::QUIT, "Quit", true, Some("ctrl+q"))?;
+    let file = Submenu::with_items(app, "File", true, &[&quit])?;
+    tauri::menu::Menu::with_items(app, &[&file])
+}
+
 /// Adds the menu. The window fills it when it reads the commands.
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
-    let list = MenuItem::with_id(app, LIST, "Show Commands…", true, Some("cmd+shift+p"))?;
+    let list = MenuItem::with_id(app, LIST, "Show Commands…", true, Some(keys("cmd+shift+p")))?;
     let menu = Submenu::with_items(app, "Commands", true, &[&list])?;
+    #[cfg(not(target_os = "macos"))]
+    app.set_menu(bar(app)?)?;
     if let Some(bar) = app.menu() {
-        // Window and Help stay last, as in every app.
-        let last = bar.items()?.len().saturating_sub(2);
+        // Window and Help of macOS stay last, as in every app.
+        let after = if cfg!(target_os = "macos") { 2 } else { 0 };
+        let last = bar.items()?.len().saturating_sub(after);
         bar.insert(&menu, last)?;
     }
     app.manage(Shown {
@@ -60,7 +81,8 @@ pub fn show(app: &AppHandle, commands: &[Command]) -> tauri::Result<()> {
     let own = commands.iter().map(|c| {
         // A single `&` would underline the next letter.
         let title = c.title.replace('&', "&&");
-        MenuItem::with_id(app, format!("{OWN}{}", c.id), title, true, c.key.as_deref())
+        let key = c.key.as_deref().map(keys);
+        MenuItem::with_id(app, format!("{OWN}{}", c.id), title, true, key)
     });
     let own = own.collect::<tauri::Result<Vec<_>>>()?;
     if !own.is_empty() {
@@ -71,4 +93,20 @@ pub fn show(app: &AppHandle, commands: &[Command]) -> tauri::Result<()> {
     }
     *now = commands.to_vec();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_command_has_a_key_that_the_system_can_press() {
+        let (one, two) = if cfg!(target_os = "macos") {
+            ("cmd+shift+p", "cmd+ctrl+k")
+        } else {
+            ("ctrl+shift+p", "ctrl+alt+k")
+        };
+        assert_eq!(keys("cmd+shift+p"), one);
+        assert_eq!(keys("cmd+ctrl+k"), two);
+    }
 }

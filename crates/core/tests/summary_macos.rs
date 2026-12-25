@@ -6,8 +6,22 @@ use libtest_mimic::{Arguments, Trial};
 use roligmail_core::summary::{Cancel, Length, Options, Outcome, request, with_macos};
 use std::time::Instant;
 
-unsafe extern "C" {
-    fn dispatch_main() -> !;
+/// Never returns: the tests end the process.
+#[cfg(target_os = "macos")]
+fn run_main_queue() -> ! {
+    unsafe extern "C" {
+        fn dispatch_main() -> !;
+    }
+    // SAFETY: called once, on the main thread.
+    unsafe { dispatch_main() }
+}
+
+/// There is no main queue.
+#[cfg(not(target_os = "macos"))]
+fn run_main_queue() -> ! {
+    loop {
+        std::thread::park();
+    }
 }
 
 fn main() {
@@ -17,8 +31,7 @@ fn main() {
     })
     .with_ignored_flag(true);
     std::thread::spawn(move || libtest_mimic::run(&Arguments::from_args(), vec![test]).exit());
-    // SAFETY: called once, on the main thread.
-    unsafe { dispatch_main() }
+    run_main_queue()
 }
 
 /// Sender, subject, text, and words the summary must have one of.

@@ -30,6 +30,7 @@
   import ThreadList from './lib/ThreadList.svelte';
   import ThreadView from './lib/ThreadView.svelte';
   import SearchView from './lib/SearchView.svelte';
+  import { command } from './lib/platform';
   import SearchField from './lib/SearchField.svelte';
   import Settings from './lib/settings/Settings.svelte';
   import Toast from './lib/Toast.svelte';
@@ -191,7 +192,7 @@
   }
 
   function onkeydown(e: KeyboardEvent) {
-    if (e.metaKey && e.key === ',') {
+    if (command(e) && e.key === ',') {
       e.preventDefault();
       return show('settings');
     }

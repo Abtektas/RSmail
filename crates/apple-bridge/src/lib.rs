@@ -2,11 +2,17 @@
 //! no text leaves it. A safe wrapper around `swift/bridge.swift`.
 //!
 //! Translation and summaries need macOS 26.0. On older systems every call works and
-//! answers "unsupported". This crate never downloads a language pack.
+//! answers "unsupported", and so it does on another system than macOS. This crate
+//! never downloads a language pack.
 //!
 //! macOS answers through the main queue. [`availability`], [`translate`] and
 //! [`summarize`] therefore need a worker thread and a main thread that runs its event loop,
 //! as the one of a window does. Without that they return [`Failed`].
+
+#[cfg(not(target_os = "macos"))]
+mod stand_in;
+#[cfg(not(target_os = "macos"))]
+use stand_in::*;
 
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -269,6 +275,7 @@ const LOADING: i32 = 6;
 
 type Emit = unsafe extern "C" fn(*mut c_void, *const u8, usize);
 
+#[cfg(target_os = "macos")]
 unsafe extern "C" {
     fn roligmail_job_new() -> *mut c_void;
     fn roligmail_job_cancel(job: *mut c_void);

@@ -301,6 +301,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        ignore = "needs the language detection of macOS"
+    )]
     async fn a_kept_translation_is_served_and_nothing_is_translated_here() {
         let dir = tempfile::tempdir().unwrap();
         let mut fake = FakeImap::new();

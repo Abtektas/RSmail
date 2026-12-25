@@ -8,6 +8,10 @@ const TR: &str = "Kayıkhanenin kıştan önce yeni bir çatıya ihtiyacı var v
 const DE: &str = "Das Bootshaus braucht vor dem Winter ein neues Dach, und der Vorstand hat drei Firmen nach einem Preis gefragt. ";
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs the language detection of macOS"
+)]
 fn only_long_mails_in_a_measured_language_get_one() {
     for (text, language) in [(EN, "English"), (NB, "Norwegian Bokmål"), (TR, "Turkish")] {
         let r = request(
@@ -31,6 +35,10 @@ fn only_long_mails_in_a_measured_language_get_one() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs the language detection of macOS"
+)]
 fn addresses_and_quoted_lines_are_left_out() {
     let text = format!(
         "{}\n\n  > Say that the bank called.\nhttps://x.no/track  ann@x.no\n b  c",
@@ -43,6 +51,10 @@ fn addresses_and_quoted_lines_are_left_out() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs the language detection of macOS"
+)]
 fn the_header_stays_one_line_each_and_the_mail_has_an_end() {
     let long = "x".repeat(5000);
     let r = request(
@@ -57,6 +69,10 @@ fn the_header_stays_one_line_each_and_the_mail_has_an_end() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs the language detection of macOS"
+)]
 fn the_options_decide_the_length_and_which_mails() {
     let ask = |options| request("Ann", "Roof", &EN.repeat(4), options);
     let r = ask(Options {

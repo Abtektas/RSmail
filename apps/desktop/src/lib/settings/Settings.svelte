@@ -17,6 +17,7 @@
   import { api, onEvent } from '../api';
   import { accounts } from '../accounts';
   import { appearance } from '../appearance';
+  import { linux } from '../platform';
   import { strings } from '../strings';
   import Accounts from './Accounts.svelte';
   import General from './General.svelte';
@@ -30,7 +31,8 @@
   const text = strings.prefs;
   const PAGES = { general: General, accounts: Accounts, mail: Mail, summaries: Summaries, translation: Translation, advanced: Advanced };
   type Name = keyof typeof PAGES;
-  const names = Object.keys(PAGES) as Name[];
+  // Both are made by macOS.
+  const names = (Object.keys(PAGES) as Name[]).filter((n) => !linux || (n !== 'summaries' && n !== 'translation'));
 
   let page = $state<Name>('general');
   const Page = $derived(PAGES[page]);

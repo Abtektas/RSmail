@@ -430,6 +430,10 @@ mod reader {
     }
 
     #[tokio::test]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        ignore = "needs the language detection of macOS"
+    )]
     async fn a_mail_is_summarised_once_and_spam_never() {
         let text = "The boat house needs a new roof before the winter, and the board has asked three firms for a price. ".repeat(5);
         let raw = format!("From: Ann <ann@x.no>\r\nSubject: Roof\r\n\r\n{text}\r\n");

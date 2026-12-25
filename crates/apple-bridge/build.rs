@@ -1,6 +1,7 @@
 //! Compiles `swift/bridge.swift` into a static library and tells the linker
 //! where the Swift libraries are. Needs the macOS 26 SDK (Xcode 26) or later;
-//! the result still starts on older systems.
+//! the result still starts on older systems. For another system there is nothing
+//! to compile: `src/stand_in.rs` answers there.
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -16,7 +17,9 @@ fn main() {
         println!("cargo:rerun-if-env-changed={var}");
     }
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap();
-    assert_eq!(os, "macos", "roligmail-apple-bridge builds for macOS only");
+    if os != "macos" {
+        return;
+    }
 
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let arch = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {

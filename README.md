@@ -1,6 +1,7 @@
 # Roligmail
 
-A fast, quiet Gmail desktop client for macOS, written in Rust.
+A fast, quiet Gmail desktop client for macOS, written in Rust. A Linux version is
+being built.
 
 No ads, no clutter: mail is synced over IMAP into a local SQLite database,
 so reading, searching and moving between messages never waits on the network.
@@ -60,9 +61,13 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
 | Translation | Turkish and Norwegian to English in the built app |
 | MCP server while the app is syncing | About 850 calls on a real mailbox during a full sync of 37 seconds, on 2026-12-25: no errors |
 | Summaries | 45 real mails: 40 had the right sender and main point, 5 had a wrong fact |
+| Linux | The built app on Ubuntu 24.04 (X11) with made-up mail, on 2026-12-25: reading a hostile mail without a request to its server, saving a draft on quit, a notification and a click on it, open at login, dark theme; the sign-in store with GNOME Keyring |
 
 ### Not tested
 
+- Linux: sign-in, sync and sending with a real account, attachments, Wayland, a
+  tray in GNOME or KDE, KWallet, waking from sleep, an ARM computer, and other
+  distributions than Ubuntu 24.04.
 - Several accounts: no second real account was tried yet, nor the Keychain with
   two. Adding, switching and removing an account, choosing the sender of a new
   mail, the account in a notification and the settings of each account have
@@ -82,7 +87,8 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
 - With several accounts: one inbox and one search for all. See the
   [plan](docs/f7-accounts.md).
 - Labels, and filters like those of Gmail that sort new mail.
-- Linux and Windows.
+- Windows, and a Linux package to download. On Linux there are no translations and
+  summaries: macOS makes them.
 - A one-week trial without Gmail in the browser, the exit criterion of F4 in the
   [roadmap](docs/roadmap.md).
 - An independent security review. The results of one automated scan were checked
@@ -176,6 +182,19 @@ got a wrong answer to its permission request.
 The script uses `$ROLIGMAIL_SIGNING_IDENTITY` if it is set, else the first valid
 "Apple Development" certificate in your keychain. A free one, created in Xcode,
 is enough.
+
+### Linux
+
+What to install first is in [CONTRIBUTING.md](CONTRIBUTING.md#requirements).
+
+```sh
+(cd apps/desktop && npm ci && npm run tauri build -- --bundles deb)
+```
+
+The sign-in is kept by the Secret Service: GNOME Keyring, KWallet or another
+program that offers it. Mail data lives in `~/.local/share/mailclient/`, logs in
+`~/.local/state/Roligmail/`. Closing the window leaves Roligmail running, as on
+macOS; start it again to see the window, or press Ctrl+Q to quit.
 
 ## Notifications
 

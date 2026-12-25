@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Account, AccountNo, Counts, Health, Page, View } from './api';
+  import { linux } from './platform';
   import { strings } from './strings';
   import { healthStatus } from './healthStatus';
   import { STAR } from './actionIcons';
@@ -64,7 +65,7 @@
   </button>
 {/snippet}
 
-<nav data-tauri-drag-region>
+<nav class:linux data-tauri-drag-region>
   {#if accounts.length > 1}
     <div class="accounts" role="group" aria-label={strings.accounts.title}>
       {#each accounts as a (a.number)}
@@ -114,6 +115,10 @@
     background: var(--side);
     border-right: 1px solid var(--line);
     overflow: hidden auto;
+  }
+  /* The window has a title bar of its own. */
+  nav.linux {
+    padding-top: 12px;
   }
   .accounts {
     flex: none;

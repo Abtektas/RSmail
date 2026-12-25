@@ -94,11 +94,14 @@ fn service(dir: &Path, n: u32) -> Service {
             .store_body(acct, id, &hash, raw.len() as u64, &parsed)
             .unwrap();
     }
-    let long = "The board has asked three firms for a price. ".repeat(40);
-    let made = svc.summarize_message(BOTH, &long, Options::default(), &mut |_| {
-        Ok(Outcome::Done(format!("Summary of {n}")))
-    });
-    assert!(made.unwrap().is_some());
+    // Only macOS tells the language of a mail, and without it there is no summary.
+    if cfg!(target_os = "macos") {
+        let long = "The board has asked three firms for a price. ".repeat(40);
+        let made = svc.summarize_message(BOTH, &long, Options::default(), &mut |_| {
+            Ok(Outcome::Done(format!("Summary of {n}")))
+        });
+        assert!(made.unwrap().is_some());
+    }
     svc
 }
 
@@ -545,6 +548,10 @@ async fn gmail_is_asked_over_the_connection_of_the_account() {
 }
 
 #[tokio::test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs the language detection of macOS"
+)]
 async fn summaries_and_translations_are_of_the_mail_that_was_named() {
     let w = Window::new();
     let look = |m| summary::summary(w.state(), w.get(), w.get(), m, None);

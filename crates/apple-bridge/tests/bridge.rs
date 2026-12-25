@@ -8,8 +8,22 @@ use roligmail_apple_bridge::{
 };
 use std::time::{Duration, Instant};
 
-unsafe extern "C" {
-    fn dispatch_main() -> !;
+/// Never returns: the tests end the process.
+#[cfg(target_os = "macos")]
+fn run_main_queue() -> ! {
+    unsafe extern "C" {
+        fn dispatch_main() -> !;
+    }
+    // SAFETY: called once, on the main thread.
+    unsafe { dispatch_main() }
+}
+
+/// There is no main queue.
+#[cfg(not(target_os = "macos"))]
+fn run_main_queue() -> ! {
+    loop {
+        std::thread::park();
+    }
 }
 
 fn main() {
@@ -23,7 +37,8 @@ fn main() {
         test("unknown_language", an_unknown_language_is_unsupported),
         test("missing_pack", a_missing_pack_is_a_normal_result),
         test("cancelled_before", a_cancelled_translation_does_not_start),
-        test("finds_the_language", finds_the_language),
+        test("finds_the_language", finds_the_language)
+            .with_ignored_flag(cfg!(not(target_os = "macos"))),
         test("no_model", a_missing_model_is_a_normal_result),
         // These need Apple Intelligence.
         test("summarizes", summarizes).with_ignored_flag(true),
@@ -32,14 +47,15 @@ fn main() {
         test("translates_in_order", translates_in_order).with_ignored_flag(true),
         test("cancel_while_running", cancel_stops_a_running_translation).with_ignored_flag(true),
     ];
-    assert_eq!(
-        availability("en", "tr"),
-        Err(Failed),
-        "a call from the main thread must not hang"
-    );
+    if cfg!(target_os = "macos") {
+        assert_eq!(
+            availability("en", "tr"),
+            Err(Failed),
+            "a call from the main thread must not hang"
+        );
+    }
     std::thread::spawn(move || libtest_mimic::run(&Arguments::from_args(), tests).exit());
-    // SAFETY: called once, on the main thread.
-    unsafe { dispatch_main() }
+    run_main_queue()
 }
 
 fn texts(list: &[&str]) -> Vec<String> {
