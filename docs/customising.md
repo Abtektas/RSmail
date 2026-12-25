@@ -1,7 +1,7 @@
 # Customising Roligmail
 
 Two files add your own commands and colours. Both are optional and live in
-Roligmail's data folder, `~/Library/Application Support/mailclient/`.
+Roligmail's data folder, `~/Library/Application Support/mailclient/`, on Linux `~/.local/share/mailclient/`.
 
 Roligmail reads them again whenever its window comes to the front. **Settings**
 has a button for the folder and lists every mistake.
@@ -39,7 +39,7 @@ args = ["run", "Mail to task", "--input-path", "-"]
 | `title` | yes | What the window shows, up to 60 characters |
 | `program` | yes | Full path, starting with `/`; `~` and `..` are not allowed |
 | `args` | no | Fixed arguments, each its own text |
-| `key` | no | `cmd`, with `ctrl` or `shift` if you like, and a letter or digit |
+| `key` | no | `cmd`, with `ctrl` or `shift` if you like, and a letter or digit. On Linux, `cmd` is Ctrl and `ctrl` is Alt |
 | `input` | no | `"json"` (default) or `"text"` |
 
 An entry with a mistake is reported and left out; the others still work. That

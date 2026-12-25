@@ -1,10 +1,14 @@
 //! Where the refresh token or the app password is kept.
 
 use crate::{AuthError, Result};
-use apple_native_keyring_store::keychain::Store;
 use keyring_core::api::CredentialStoreApi;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+
+#[cfg(target_os = "macos")]
+use apple_native_keyring_store::keychain::Store;
+#[cfg(not(target_os = "macos"))]
+use zbus_secret_service_keyring_store::Store;
 
 pub trait SecretStore: Send + Sync {
     fn get(&self, key: &str) -> Result<Option<String>>;
@@ -12,9 +16,13 @@ pub trait SecretStore: Send + Sync {
     fn delete(&self, key: &str) -> Result<()>;
 }
 
-/// The macOS login Keychain, service `mailclient`.
+/// The macOS login Keychain, service `mailclient`. On Linux the Secret Service,
+/// which is GNOME Keyring, KWallet or a password manager.
+///
+/// Reached at the first use: at login the Secret Service can be up later than
+/// the app, and mail that is on this computer opens without it.
 pub struct KeychainStore {
-    store: Arc<Store>,
+    store: Mutex<Option<Arc<Store>>>,
 }
 
 const SERVICE: &str = "mailclient";
@@ -22,12 +30,19 @@ const SERVICE: &str = "mailclient";
 impl KeychainStore {
     pub fn new() -> Result<Self> {
         Ok(KeychainStore {
-            store: Store::new().map_err(keychain_err)?,
+            store: Mutex::new(None),
         })
     }
 
     fn entry(&self, key: &str) -> Result<keyring_core::Entry> {
-        self.store.build(SERVICE, key, None).map_err(keychain_err)
+        let store = {
+            let mut store = self.store.lock().expect("lock");
+            match &*store {
+                Some(store) => store.clone(),
+                None => store.insert(Store::new().map_err(keychain_err)?).clone(),
+            }
+        };
+        store.build(SERVICE, key, None).map_err(keychain_err)
     }
 }
 

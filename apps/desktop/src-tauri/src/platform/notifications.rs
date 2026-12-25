@@ -3,6 +3,7 @@
 //! It exists only for an app bundle: outside one, the first call ends the
 //! process. Check [`available`] before anything else here.
 
+pub use super::note::{Note, Permission};
 use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject};
@@ -20,14 +21,6 @@ use std::time::Duration;
 
 /// Longest wait for an answer from macOS.
 const TIMEOUT: Duration = Duration::from_secs(5);
-
-/// One notification. A new one replaces a delivered one with the same `id`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Note {
-    pub id: String,
-    pub title: String,
-    pub body: String,
-}
 
 /// Whether the app runs from a bundle.
 pub fn available() -> bool {
@@ -105,18 +98,6 @@ pub fn ask() {
         UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
         &block,
     );
-}
-
-/// What System Settings allows now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Permission {
-    /// Not running from a bundle: there is nothing to allow.
-    Unavailable,
-    NotAsked,
-    Denied,
-    Allowed,
-    /// macOS did not answer in time.
-    Unknown,
 }
 
 impl From<UNAuthorizationStatus> for Permission {

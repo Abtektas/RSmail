@@ -9,6 +9,7 @@ use objc2_foundation::{NSObjectNSThreadPerformAdditions, NSOperationQueue};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use tauri::AppHandle;
 
 /// How long the window gets. A hung window must not keep the app, or a
 /// logout, from ending.
@@ -20,7 +21,7 @@ static WAITING: AtomicBool = AtomicBool::new(false);
 /// Calls `ask` on the main thread when the app is about to quit. It then
 /// quits at [`ready`], or after [`WAIT`]. Call once, on the main thread, when
 /// the app has its delegate.
-pub fn hold(ask: impl Fn() + Send + Sync + 'static) {
+pub fn hold(_: &AppHandle, ask: impl Fn() + Send + Sync + 'static) {
     let added = MainThreadMarker::new()
         .and_then(|mtm| NSApplication::sharedApplication(mtm).delegate())
         .is_some_and(|delegate| {
@@ -92,7 +93,10 @@ pub fn ready() {
 
 /// Quits the way Cmd+Q does. Not at once: AppKit runs its own loop while it
 /// waits, and Tauri handles no event in it if one is being handled now.
-pub fn quit(mtm: MainThreadMarker) {
+pub fn quit(app: &AppHandle) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return app.exit(0);
+    };
     let app = NSApplication::sharedApplication(mtm);
     // SAFETY: `terminate:` takes any sender, also none.
     unsafe {

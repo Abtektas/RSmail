@@ -164,11 +164,24 @@ pub struct Translated {
     pub body: Rendered,
 }
 
-/// `~/Library/Application Support/mailclient`.
+/// `~/Library/Application Support/mailclient`. On Linux
+/// `$XDG_DATA_HOME/mailclient`, which is `~/.local/share/mailclient` if unset.
 pub fn default_data_dir() -> Result<PathBuf> {
+    #[cfg(not(target_os = "macos"))]
+    if let Some(dir) = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from)
+        // The specification: a relative path is to be ignored.
+        && dir.is_absolute()
+    {
+        return Ok(dir.join("mailclient"));
+    }
     let home =
         std::env::var_os("HOME").ok_or_else(|| CoreError::Parse("HOME is not set".into()))?;
-    Ok(PathBuf::from(home).join("Library/Application Support/mailclient"))
+    let data = if cfg!(target_os = "macos") {
+        "Library/Application Support/mailclient"
+    } else {
+        ".local/share/mailclient"
+    };
+    Ok(PathBuf::from(home).join(data))
 }
 
 fn signs_in_with_password(store: &Store) -> Result<bool> {

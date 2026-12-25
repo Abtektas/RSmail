@@ -8,7 +8,7 @@ use std::path::Path;
 
 /// Creates `dir`, and what is missing above it, for this user only. One that
 /// exists stays as it is.
-pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
+pub fn private_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)

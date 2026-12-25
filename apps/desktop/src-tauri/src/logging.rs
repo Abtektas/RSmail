@@ -1,4 +1,6 @@
 //! The log file: `~/Library/Logs/Roligmail/roligmail.<date>.log`, one a day (UTC).
+//! On Linux in `$XDG_STATE_HOME/Roligmail`, which is `~/.local/state/Roligmail` if
+//! unset.
 //!
 //! The user may share it, so a line holds only counts, ids, durations and
 //! error classes. Never a subject, address, body, snippet, search text, file
@@ -19,7 +21,18 @@ const FILES: usize = 8;
 
 /// Where the log files are.
 fn log_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Logs/Roligmail"))
+    #[cfg(not(target_os = "macos"))]
+    if let Some(dir) = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from)
+        && dir.is_absolute()
+    {
+        return Some(dir.join("Roligmail"));
+    }
+    let logs = if cfg!(target_os = "macos") {
+        "Library/Logs/Roligmail"
+    } else {
+        ".local/state/Roligmail"
+    };
+    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(logs))
 }
 
 /// The newest log file, if there is one.

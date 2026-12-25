@@ -1,7 +1,7 @@
 //! The window's size, position and maximised state over restarts, kept by
 //! `tauri-plugin-window-state` in the app's config directory.
 
-use crate::platform::macos::on_fullscreen_enter;
+use crate::platform::system::on_fullscreen_enter;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -11,9 +11,17 @@ use tauri_plugin_window_state::{AppHandleExt, Builder, StateFlags};
 
 /// Not the visibility: closing hides the window, and a login start must show
 /// none. Not full screen: restoring it would show a hidden window.
-const KEPT: StateFlags = StateFlags::SIZE
-    .union(StateFlags::POSITION)
-    .union(StateFlags::MAXIMIZED);
+///
+/// Nor the position on Linux: a hidden window has none there, so a quit after
+/// closing it would put the next one in a corner. Wayland tells none at all.
+const KEPT: StateFlags = {
+    let kept = StateFlags::SIZE.union(StateFlags::MAXIMIZED);
+    if cfg!(target_os = "macos") {
+        kept.union(StateFlags::POSITION)
+    } else {
+        kept
+    }
+};
 
 /// The state file as it was when full screen began.
 static BEFORE_FULLSCREEN: Mutex<Option<Vec<u8>>> = Mutex::new(None);
@@ -67,7 +75,9 @@ mod tests {
     #[test]
     fn visibility_and_full_screen_are_not_kept() {
         assert!(!KEPT.intersects(StateFlags::VISIBLE | StateFlags::FULLSCREEN));
-        assert!(KEPT.contains(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED));
+        assert!(KEPT.contains(StateFlags::SIZE | StateFlags::MAXIMIZED));
+        let position = KEPT.contains(StateFlags::POSITION);
+        assert_eq!(position, cfg!(target_os = "macos"));
     }
 
     #[test]

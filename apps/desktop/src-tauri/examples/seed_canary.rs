@@ -3,7 +3,8 @@
 //!
 //! cargo run -p roligmail-desktop --example seed_canary -- <data_dir> <port> <eml>
 //! then start the app with HOME set so that <data_dir> is
-//! `$HOME/Library/Application Support/mailclient`.
+//! `$HOME/Library/Application Support/mailclient`, on Linux
+//! `$HOME/.local/share/mailclient`.
 
 use roligmail_core::blobs::BlobStore;
 use roligmail_core::store::{Flags, MessageMeta, Store};

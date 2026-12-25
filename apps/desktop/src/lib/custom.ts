@@ -1,5 +1,6 @@
 import { writable } from 'svelte/store';
 import { api, type Token, type UserCommand } from './api';
+import { linux } from './platform';
 
 /** The user's own commands, and what is wrong with their files (docs/customising.md). */
 export const custom = writable<{ commands: UserCommand[]; problems: string[] }>({ commands: [], problems: [] });
@@ -36,9 +37,13 @@ export async function loadCustom() {
 
 const SIGNS: Record<string, string> = { cmd: '⌘', ctrl: '⌃', shift: '⇧' };
 
-/** `cmd+shift+u` as macOS writes it: ⇧⌘U. */
-export function keySigns(key: string): string {
+/** `cmd+shift+u` as the system writes it: ⇧⌘U, or Ctrl+Shift+U on Linux (`custom/menu.rs`). */
+export function keySigns(key: string, onLinux = linux): string {
   const parts = key.split('+');
   const last = parts.pop() ?? '';
+  if (onLinux) {
+    const names = { cmd: 'Ctrl+', ctrl: 'Alt+', shift: 'Shift+' };
+    return Object.entries(names).map(([p, name]) => (parts.includes(p) ? name : '')).join('') + last.toUpperCase();
+  }
   return ['ctrl', 'shift', 'cmd'].filter((p) => parts.includes(p)).map((p) => SIGNS[p]).join('') + last.toUpperCase();
 }

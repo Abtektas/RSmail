@@ -1,6 +1,7 @@
 //! Reads the user's files from the data directory, and only if nobody else
 //! can have written them.
 
+use roligmail_core::lock::private_dir;
 use std::ffi::CString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -65,7 +66,7 @@ pub fn read(dir: &Path, name: &str) -> Result<Option<String>, String> {
 /// Writes a new file and renames it over the old one, so a crash cannot
 /// leave half a file.
 pub fn replace(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
-    std::fs::create_dir_all(dir)?;
+    private_dir(dir)?;
     let tmp = dir.join(format!("{name}.tmp"));
     // Left by a crash. `create_new` below follows no link.
     match std::fs::remove_file(&tmp) {

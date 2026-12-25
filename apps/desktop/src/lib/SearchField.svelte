@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { typingIn } from './keys';
+  import { command, linux } from './platform';
   import { strings } from './strings';
 
   let {
@@ -19,7 +20,7 @@
   let focused = $state(false);
 
   async function onkeydown(e: KeyboardEvent) {
-    if ((e.metaKey && e.key === 'k') || (e.key === '/' && !typingIn(e.target) && !e.metaKey && !e.ctrlKey)) {
+    if ((command(e) && e.key === 'k') || (e.key === '/' && !typingIn(e.target) && !e.metaKey && !e.ctrlKey)) {
       e.preventDefault();
       onsummon?.();
       await tick();
@@ -57,7 +58,7 @@
         onescape?.();
       }}
     />
-    <span class="kbd">{focused ? 'esc' : '⌘K'}</span>
+    <span class="kbd">{focused ? 'esc' : linux ? 'Ctrl K' : '⌘K'}</span>
   </form>
 </header>
 

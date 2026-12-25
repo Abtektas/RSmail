@@ -4,10 +4,10 @@
 
 use crate::commands::{CmdResult, err, of};
 use crate::dto::{self, MailId};
+use crate::platform::system;
 use crate::settings::{Choice, SettingsFile, Translation};
 use crate::state::{AppState, Service};
 use crate::work::Work;
-use objc2_foundation::NSLocale;
 use roligmail_core::service::Show;
 use roligmail_core::translate::{self, Availability, Cancel, Outcome, Stopped};
 use serde::Serialize;
@@ -53,11 +53,10 @@ fn primary(code: &str) -> &str {
     }
 }
 
-/// The first language in the settings of macOS.
+/// The first language in the settings of the system.
 pub fn system_language() -> String {
-    let first = NSLocale::preferredLanguages().firstObject();
-    let first = first.map_or("en".to_owned(), |l| l.to_string());
-    primary(&first).to_owned()
+    let first = system::language();
+    primary(first.as_deref().unwrap_or("en")).to_owned()
 }
 
 pub fn target(settings: &Translation) -> String {

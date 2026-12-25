@@ -7,12 +7,14 @@ Report security vulnerabilities privately, as described in
 
 ## Requirements
 
-- macOS. Roligmail stores its sign-in in the macOS Keychain, and CI runs the Rust
-  checks on macOS only.
+- macOS or Linux. CI runs the Rust checks on both. Translation and summaries
+  exist on macOS only, and the tests of what needs them are ignored on Linux.
 - Rust, current stable, with `rustfmt` and `clippy`.
-- Xcode 26 or later, or its Command Line Tools: `crates/apple-bridge` compiles
+- On macOS: Xcode 26 or later, or its Command Line Tools: `crates/apple-bridge` compiles
   a small Swift library against the macOS 26 SDK. The result still starts on
   older systems.
+- On Linux: WebKitGTK 4.1, the tray library and librsvg. On Debian and Ubuntu:
+  `sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev`.
 - For the desktop app: npm and Node.js 22 (22.22.2 or later), 24 (24.15 or
   later) or 26 and later. The test dependencies set these versions.
 
@@ -21,7 +23,7 @@ Report security vulnerabilities privately, as described in
 | Path | Contents |
 | --- | --- |
 | `crates/core` | Sync, storage, search and mail parsing; no UI dependency |
-| `crates/apple-bridge` | On-device translation and language detection of macOS |
+| `crates/apple-bridge` | On-device translation and language detection of macOS; answers "unsupported" elsewhere |
 | `apps/mailctl` | Command-line interface to the core |
 | `apps/desktop` | Svelte frontend of the desktop app |
 | `apps/desktop/src-tauri` | Tauri backend of the desktop app |
@@ -64,7 +66,8 @@ cd apps/desktop
 npm run mock   # then open http://localhost:1430/preview/
 ```
 
-`mailctl` and the app share one local mailbox in `~/Library/Application Support/mailclient/`.
+`mailctl` and the app share one local mailbox in `~/Library/Application Support/mailclient/`,
+on Linux in `~/.local/share/mailclient/`.
 Actions such as archive and delete change the real Gmail account, so consider
 using a test account.
 
@@ -80,9 +83,13 @@ this from the repository root:
 sh scripts/build-app.sh
 ```
 
+On Linux, `npm run tauri build -- --bundles deb` in `apps/desktop` makes a package
+for Debian and Ubuntu in `target/release/bundle/deb/`.
+
 ## Logs
 
-The app writes one log file a day to `~/Library/Logs/Roligmail/`. Set `ROLIGMAIL_LOG`
+The app writes one log file a day to `~/Library/Logs/Roligmail/`, on Linux to
+`~/.local/state/Roligmail/`. Set `ROLIGMAIL_LOG`
 to `off`, `error`, `warn`, `debug` or `trace` to change the level from `info`.
 
 Users may share these files. Log only counts, ids, durations and error classes

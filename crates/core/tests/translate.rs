@@ -199,6 +199,10 @@ fn a_cancel_ends_the_work() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs the language detection of macOS"
+)]
 fn finds_the_language_of_the_new_text() {
     let mail = |text: &str| ParsedMessage {
         text: Some(text.into()),

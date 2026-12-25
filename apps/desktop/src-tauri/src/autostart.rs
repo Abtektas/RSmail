@@ -1,4 +1,4 @@
-//! "Open at login": the LaunchAgent of `tauri-plugin-autostart`, and the
+//! "Open at login": the LaunchAgent, on Linux the autostart entry, of `tauri-plugin-autostart`, and the
 //! start it makes, which shows no window.
 //!
 //! The login item itself is the stored state; `settings.json` has no copy.
@@ -27,9 +27,15 @@ fn in_bundle(exe: &Path) -> bool {
             .is_some_and(|d| d.extension().is_some_and(|e| e == "app"))
 }
 
+/// Whether this is the installed app. Linux has no bundle: every release build
+/// counts there.
+///
 /// A `tauri dev` build is not in a bundle. It must not touch the login item,
 /// which has the same name as the one of the installed app.
 pub fn running_from_bundle() -> bool {
+    if cfg!(not(target_os = "macos")) {
+        return !tauri::is_dev();
+    }
     std::env::current_exe()
         .and_then(|p| p.canonicalize())
         .is_ok_and(|p| in_bundle(&p))

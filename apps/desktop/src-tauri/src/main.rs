@@ -92,7 +92,7 @@ fn main() {
             if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
                 window.state::<AppState>().set_dropped(paths.clone());
             }
-            // Closing only hides: sync goes on. Cmd+Q and the tray quit.
+            // Closing only hides: sync goes on. The menus quit.
             if let WindowEvent::CloseRequested { api, .. } = event
                 && window.label() == "main"
             {
@@ -103,15 +103,15 @@ fn main() {
         .setup(|app| {
             // A second start has already quit.
             tracing::info!(version = roligmail_core::VERSION, "Roligmail started");
-            platform::macos::prevent_app_nap();
+            platform::system::prevent_app_nap();
             let handle = app.handle().clone();
-            platform::macos::on_wake(move || {
+            platform::system::on_wake(move || {
                 handle.state::<AppState>().wake();
             });
             tray::hide_after_fullscreen(app.handle());
             window_state::watch_fullscreen(app.handle());
             let handle = app.handle().clone();
-            platform::quit::hold(move || {
+            platform::quit::hold(app.handle(), move || {
                 let _ = handle.emit_to("main", "save-now", ());
             });
             tray::setup(app.handle())?;
@@ -214,6 +214,7 @@ fn main() {
     notify::setup(app.handle());
     app.run(|app, event| match event {
         // A click on the Dock icon.
+        #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => tray::show_window(app),
         RunEvent::Exit => window_state::quit(app),
         _ => {}

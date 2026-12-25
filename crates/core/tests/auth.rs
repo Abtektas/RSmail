@@ -251,9 +251,10 @@ async fn sign_in_needs_verified_email() {
     }
 }
 
-#[test]
-#[ignore = "touches the real macOS Keychain; run by hand"]
-fn keychain_roundtrip() {
+/// On a worker of tokio, as the sync asks.
+#[tokio::test]
+#[ignore = "touches the real Keychain or Secret Service; run by hand"]
+async fn keychain_roundtrip() {
     let k = roligmail_core::auth::KeychainStore::new().unwrap();
     k.set("roligmail-test-key", "v").unwrap();
     assert_eq!(k.get("roligmail-test-key").unwrap().as_deref(), Some("v"));

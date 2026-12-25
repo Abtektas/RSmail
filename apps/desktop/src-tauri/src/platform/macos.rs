@@ -1,19 +1,17 @@
-//! macOS file hand-off: Gatekeeper quarantine on files written from mail,
-//! and safe file names. Also the App Nap guard, the start and end of
-//! fullscreen, and waking from sleep.
+//! macOS file hand-off: Gatekeeper quarantine on files written from mail.
+//! Also the App Nap guard, the start and end of fullscreen, waking from sleep
+//! and the user's language.
 
 use block2::RcBlock;
 use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
 use objc2_foundation::{
-    NSActivityOptions, NSNotification, NSNotificationCenter, NSProcessInfo, NSString,
+    NSActivityOptions, NSLocale, NSNotification, NSNotificationCenter, NSProcessInfo, NSString,
 };
 use std::ffi::CString;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr::NonNull;
-
-const MAX_NAME: usize = 200;
 
 /// Keeps App Nap from slowing the sync timers while the window is hidden.
 /// The Mac may still sleep when idle. Lasts until the app quits.
@@ -74,6 +72,12 @@ pub fn on_wake(f: impl Fn() + Send + Sync + 'static) {
     std::mem::forget(observer);
 }
 
+/// The first language in the settings of macOS, such as `nb-NO`.
+pub fn language() -> Option<String> {
+    let first = NSLocale::preferredLanguages().firstObject()?;
+    Some(first.to_string())
+}
+
 /// Marks `path` as downloaded by Roligmail, so Gatekeeper checks it before it
 /// runs: `com.apple.quarantine = 0081;<hex unix time>;Roligmail;`.
 pub fn set_quarantine(path: &Path) -> io::Result<()> {
@@ -102,33 +106,6 @@ pub fn set_quarantine(path: &Path) -> io::Result<()> {
     }
 }
 
-/// A file name that stays inside the folder it is written to: the last
-/// path component, no leading dots, no control or `:` characters, at most
-/// 200 bytes with the extension kept.
-pub fn sanitize_filename(name: &str) -> String {
-    let last = name.rsplit(['/', '\\']).next().unwrap_or("");
-    let cleaned: String = last
-        .chars()
-        .map(|c| if c.is_control() || c == ':' { '_' } else { c })
-        .collect();
-    let trimmed = cleaned.trim().trim_start_matches('.').trim();
-    if trimmed.is_empty() {
-        return "attachment".to_owned();
-    }
-    if trimmed.len() <= MAX_NAME {
-        return trimmed.to_owned();
-    }
-    let (stem, ext) = match trimmed.rfind('.') {
-        Some(i) if trimmed.len() - i <= 16 => (&trimmed[..i], &trimmed[i..]),
-        _ => (trimmed, ""),
-    };
-    let mut cut = MAX_NAME - ext.len();
-    while !stem.is_char_boundary(cut) {
-        cut -= 1;
-    }
-    format!("{}{ext}", &stem[..cut])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,19 +125,5 @@ mod tests {
         let v = String::from_utf8(out.stdout).unwrap();
         assert!(v.starts_with("0081;"), "{v}");
         assert!(v.trim_end().ends_with(";Roligmail;"), "{v}");
-    }
-
-    #[test]
-    fn sanitises_filenames() {
-        assert_eq!(sanitize_filename("../../x.pdf"), "x.pdf");
-        assert_eq!(sanitize_filename(".hidden"), "hidden");
-        assert_eq!(sanitize_filename("a/b\\c.txt"), "c.txt");
-        assert_eq!(sanitize_filename("a:b\0c.txt"), "a_b_c.txt");
-        assert_eq!(sanitize_filename(""), "attachment");
-        assert_eq!(sanitize_filename(".."), "attachment");
-        let long = format!("{}.pdf", "x".repeat(300));
-        let s = sanitize_filename(&long);
-        assert!(s.len() <= 200 && s.ends_with(".pdf"), "{s}");
-        assert_eq!(sanitize_filename("şubat ödeme.pdf"), "şubat ödeme.pdf");
     }
 }

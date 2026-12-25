@@ -1,3 +1,7 @@
+import { linux } from './platform';
+
+const here = linux ? 'this computer' : 'this Mac';
+
 /** Every UI string. English only for now (spec §3). */
 export const strings = {
   appName: 'Roligmail',
@@ -30,7 +34,7 @@ export const strings = {
     title: 'Accounts',
     add: 'Add account',
     another: 'Another Gmail account',
-    anotherNote: 'Its mail is downloaded to this Mac, beside the mail that is here',
+    anotherNote: `Its mail is downloaded to ${here}, beside the mail that is here`,
     show: (email: string) => `Show ${email}`,
     added: (email: string) => `Signed in as ${email}.`,
     notOpen: 'Not signed in',
@@ -38,7 +42,7 @@ export const strings = {
     removing: 'Removing…',
     removeTitle: 'Remove this account?',
     removeBody: (email: string) =>
-      `Roligmail signs out of ${email} and deletes its mail from this Mac. The mail stays in Gmail.`,
+      `Roligmail signs out of ${email} and deletes its mail from ${here}. The mail stays in Gmail.`,
     lost: (what: string) => `Not in Gmail yet, so it will be lost: ${what}.`,
     lostUnknown: 'Roligmail could not check whether everything has reached Gmail.',
     lostDrafts: (n: number, names: string) => `${n === 1 ? '1 draft' : `${n} drafts`} (${names})`,
@@ -56,9 +60,9 @@ export const strings = {
   initialSync: 'Downloading your mailbox…',
   initialSyncFailed: 'Download failed. Trying again…',
   notSignedIn: 'Not signed in',
-  keychainStatus: 'Keychain error',
+  keychainStatus: linux ? 'Keyring error' : 'Keychain error',
   keychainFailed: (reason: string) =>
-    `Roligmail can't read your sign-in from the macOS Keychain and will keep trying: ${reason}`,
+    `Roligmail can't read your sign-in from ${linux ? 'the keyring of this computer' : 'the macOS Keychain'} and will keep trying: ${reason}`,
   searchPlaceholder: 'Search mail',
   loadingBody: 'Downloading this message…',
   bodyFailed: 'Could not download this message.',
@@ -90,15 +94,15 @@ export const strings = {
     problem: 'Current problem',
     none: 'None',
     signedOut: 'Signed out of Google',
-    keychain: (reason: string) => `Keychain error: ${reason}`,
+    keychain: (reason: string) => `${linux ? 'Keyring' : 'Keychain'} error: ${reason}`,
     pendingBodies: 'Messages to download',
     notifications: 'Notifications',
     permission: {
-      unavailable: 'Off: Roligmail does not run from an app bundle',
+      unavailable: linux ? 'Off in a development build' : 'Off: Roligmail does not run from an app bundle',
       not_asked: 'macOS has not asked for permission yet',
       denied: 'Not allowed in System Settings',
       allowed: 'Allowed',
-      unknown: 'macOS did not answer',
+      unknown: linux ? 'The desktop did not answer' : 'macOS did not answer',
     },
     openSettings: 'Open System Settings',
     version: 'Version',
@@ -185,7 +189,7 @@ export const strings = {
     remove: 'Remove',
     systemSettings: 'Open System Settings',
     login: 'Open at login',
-    loginNote: 'Starts in the menu bar, without a window',
+    loginNote: linux ? 'Starts without a window' : 'Starts in the menu bar, without a window',
     notifications: 'Notifications',
     notify: 'Show notifications',
     notifyNote: 'For new mail, a mail that was not sent and an expired sign-in',
@@ -233,12 +237,12 @@ export const strings = {
       choose: 'Choose…',
     },
     storage: {
-      title: 'On this Mac',
+      title: `On ${here}`,
       note: 'What you delete here comes back when it is needed.',
       mailbox: 'Mailbox',
       counting: 'Counting…',
       mails: (n: number, size: string) => `${n.toLocaleString('en')} mails, ${size}`,
-      folder: 'Show in Finder',
+      folder: linux ? 'Show in Files' : 'Show in Finder',
       images: 'Remote images',
       summaries: 'Summaries',
       translations: 'Translations',
@@ -268,7 +272,7 @@ export const strings = {
   },
   commands: {
     title: 'Commands',
-    open: 'Commands (⇧⌘P)',
+    open: linux ? 'Commands (Ctrl+Shift+P)' : 'Commands (⇧⌘P)',
     placeholder: 'Find a command',
     none: 'No such command.',
     goTo: 'Go to',
@@ -293,10 +297,10 @@ export const strings = {
   back: 'Back',
   searching: 'Searching…',
   searchingGmail: 'Searching Gmail…',
-  noResults: 'No matches on this Mac.',
+  noResults: `No matches on ${here}.`,
   noResultsAnywhere: 'No matches.',
   searchLeavesOut: 'Spam and Trash are left out. Add in:anywhere to search them too.',
-  serverFailed: 'Gmail search failed. Showing results from this Mac.',
+  serverFailed: `Gmail search failed. Showing results from ${here}.`,
   plainText: 'Plain text',
   formatted: 'Formatted',
   showImages: 'Show images',

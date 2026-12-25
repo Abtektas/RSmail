@@ -8,8 +8,22 @@ use roligmail_core::render::{RemotePolicy, RenderOpts, Texts, render, render_tra
 use roligmail_core::translate::{Cancel, Outcome, Stopped, language, with_macos};
 use std::time::Instant;
 
-unsafe extern "C" {
-    fn dispatch_main() -> !;
+/// Never returns: the tests end the process.
+#[cfg(target_os = "macos")]
+fn run_main_queue() -> ! {
+    unsafe extern "C" {
+        fn dispatch_main() -> !;
+    }
+    // SAFETY: called once, on the main thread.
+    unsafe { dispatch_main() }
+}
+
+/// There is no main queue.
+#[cfg(not(target_os = "macos"))]
+fn run_main_queue() -> ! {
+    loop {
+        std::thread::park();
+    }
 }
 
 fn main() {
@@ -25,8 +39,7 @@ fn main() {
         test("macos_cancel", macos_cancel),
     ];
     std::thread::spawn(move || libtest_mimic::run(&Arguments::from_args(), tests).exit());
-    // SAFETY: called once, on the main thread.
-    unsafe { dispatch_main() }
+    run_main_queue()
 }
 
 const OPTS: RenderOpts = RenderOpts {

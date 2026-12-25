@@ -1,6 +1,7 @@
 //! `settings.json` in the data directory: what the user chose in Settings and
 //! in the tray menu.
 
+use roligmail_core::lock::private_dir;
 use roligmail_core::service::UNDO_SEND_SECS;
 use roligmail_core::summary;
 use serde::de::DeserializeOwned;
@@ -182,7 +183,7 @@ fn load(path: &Path) -> Settings {
 /// leave half a file.
 fn save(path: &Path, settings: &Settings) -> io::Result<()> {
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+        private_dir(dir)?;
     }
     let tmp = path.with_extension("json.tmp");
     let mut file = std::fs::File::create(&tmp)?;
