@@ -18,6 +18,7 @@ mod state;
 mod summary;
 mod translation;
 mod tray;
+mod update;
 mod window_state;
 mod work;
 
@@ -31,6 +32,13 @@ pub static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLoc
 
 fn main() {
     STARTED.get_or_init(std::time::Instant::now);
+    // An update asks the new version this, see `update::check`.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == update::VERSION)
+    {
+        return println!("{}", roligmail_core::VERSION);
+    }
     logging::start();
     let mut context = tauri::generate_context!();
     // A login start shows no window. Set before the window is made, so it
@@ -69,6 +77,7 @@ fn main() {
         ))
         .manage(summary::Summaries::default())
         .manage(translation::Translations::default())
+        .manage(update::Updates::default())
         .manage(custom::UserCommands::new(
             // Without a home directory there are no files to read.
             default_data_dir().unwrap_or_else(|_| "/var/empty".into()),
@@ -103,6 +112,7 @@ fn main() {
         .setup(|app| {
             // A second start has already quit.
             tracing::info!(version = roligmail_core::VERSION, "Roligmail started");
+            std::thread::spawn(update::clean_up);
             platform::system::prevent_app_nap();
             let handle = app.handle().clone();
             platform::system::on_wake(move || {
@@ -193,6 +203,8 @@ fn main() {
             translation::translation_settings,
             translation::installed_languages,
             translation::open_language_settings,
+            update::new_version,
+            update::install_update,
             preferences::settings,
             preferences::change_settings,
             preferences::set_open_at_login,
@@ -218,7 +230,10 @@ fn main() {
         // A click on the Dock icon.
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => tray::show_window(app),
-        RunEvent::Exit => window_state::quit(app),
+        RunEvent::Exit => {
+            window_state::quit(app);
+            update::finish(app);
+        }
         _ => {}
     });
 }

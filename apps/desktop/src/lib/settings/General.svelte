@@ -6,6 +6,7 @@
   import Row from './Row.svelte';
   import type { PageProps } from './Settings.svelte';
   import Switch from './Switch.svelte';
+  import Updates from './Updates.svelte';
 
   let { settings, mac, change, run }: PageProps = $props();
 
@@ -42,3 +43,5 @@
 {/if}
 <Switch id="set-sender" name={text.sender} on={settings.showSenderAndSubject} disabled={!settings.notifications} onswitch={(showSenderAndSubject) => change({ showSenderAndSubject })} />
 <Switch id="set-sound" name={text.sound} on={settings.notificationSound} disabled={!settings.notifications} onswitch={(notificationSound) => change({ notificationSound })} />
+
+<Updates {settings} {mac} {change} {run} />
