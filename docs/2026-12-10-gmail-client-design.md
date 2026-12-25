@@ -326,7 +326,7 @@ raw message ─ mail-parser ─► body choice (html > text) ─► ammonia sani
   - Ollama is the provider. The provider is just a URL.
     - llama-server was slower (1.53 s per summary, Ollama 1.30 s). LM Studio uses the same engines and adds nothing.
     - Ollama's default server settings turned out fastest. Flash attention, KV q8 and ctx 4096 slowed it down.
-- **Multiple accounts:** the schema is ready. A sync task per account and a unified inbox query are added.
+- **Multiple accounts:** the schema is ready. A sync task per account and a unified inbox query are added. Changed on 2026-12-25: each account gets its own database, see [the F7 plan](f7-accounts.md).
 - **Second provider:** a trait is extracted from the `gmail` module and a generic IMAP implementation is written.
 
 ## 14. Risks
