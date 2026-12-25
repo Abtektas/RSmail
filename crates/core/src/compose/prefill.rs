@@ -1,7 +1,7 @@
 //! Drafts started from an existing message: reply, reply all, forward.
 
 use super::{Draft, DraftKind};
-use crate::render::strip_remote_css;
+use crate::render::{cleaner, open_noscript, strip_remote_css};
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -290,7 +290,8 @@ const QUOTED_CSS: &[&str] = &[
 /// `html` sanitized for a quote: it keeps its colours and layout, but no CSS
 /// that loads something and no `cid:` images.
 pub fn clean_quoted(html: &str) -> String {
-    readable(|mut builder, lost| {
+    let html = &open_noscript(html);
+    readable(html, |mut builder, lost| {
         builder
             .attribute_filter(move |_, attr, val| quoted_attr(attr, val, &lost))
             .clean(html)
@@ -301,7 +302,8 @@ pub fn clean_quoted(html: &str) -> String {
 /// [`clean_quoted`] for a forward, keeping `cid:` images, and the
 /// Content-IDs it shows. The caller must attach the parts they name.
 pub fn clean_with_cids(html: &str) -> (String, Vec<String>) {
-    readable(|builder, lost| {
+    let html = &open_noscript(html);
+    readable(html, |builder, lost| {
         clean_with(builder, html, move |attr, val| {
             quoted_attr(attr, val, &lost)
         })
@@ -311,19 +313,19 @@ pub fn clean_with_cids(html: &str) -> (String, Vec<String>) {
 /// Runs `clean` with the builder for a quote. If it sets the flag, as a
 /// background picture without a colour behind it is gone, runs it again
 /// without colours: white text would be left on white.
-fn readable<T>(clean: impl Fn(ammonia::Builder<'static>, Arc<AtomicBool>) -> T) -> T {
+fn readable<T>(html: &str, clean: impl Fn(ammonia::Builder<'static>, Arc<AtomicBool>) -> T) -> T {
     let lost = Arc::new(AtomicBool::new(false));
-    let cleaned = clean(quoted_builder(true), lost.clone());
+    let cleaned = clean(quoted_builder(html, true), lost.clone());
     if lost.load(Ordering::Relaxed) {
-        clean(quoted_builder(false), lost)
+        clean(quoted_builder(html, false), lost)
     } else {
         cleaned
     }
 }
 
-fn quoted_builder(colours: bool) -> ammonia::Builder<'static> {
+fn quoted_builder(html: &str, colours: bool) -> ammonia::Builder<'static> {
     let kept = |name: &&str| colours || !(*name == "color" || is_background(name));
-    let mut b = ammonia::Builder::default();
+    let mut b = cleaner(html);
     b.add_tags(["font", "center"])
         .add_generic_attributes(QUOTED_ATTRS.into_iter().filter(kept))
         .filter_style_properties(QUOTED_CSS.iter().copied().filter(kept).collect());
