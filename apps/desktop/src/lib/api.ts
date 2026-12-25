@@ -18,6 +18,15 @@ export type AccountNo = number;
 export interface Account {
   number: AccountNo;
   email: string;
+  /** `false`: its mail is here, but it could not be opened. Signing in again opens it. */
+  open: boolean;
+}
+
+/** What removing an account would lose: subjects of drafts and of mails that wait to be sent, and a number of actions. */
+export interface Unsent {
+  drafts: string[];
+  sends: string[];
+  actions: number;
 }
 
 let shown: AccountNo = 1;
@@ -44,7 +53,7 @@ export type View = 'primary' | 'promotions' | 'starred' | 'sent' | 'all' | 'spam
 /** What the main area shows: the threads of a view, or a page of its own. */
 export type Page = 'list' | 'drafts' | 'diagnostics' | 'settings';
 
-/** `google`: a Google client file is there. `appPassword`: the open account uses one. */
+/** `google`: a Google client file is there. `appPassword`: the account uses one. */
 export interface SignInWays {
   google: boolean;
   appPassword: boolean;
@@ -343,9 +352,12 @@ export interface Diagnostics {
 }
 
 /** Where a clicked notification or the tray menu leads. */
-export type Target = { kind: 'thread'; thrid: Id } | { kind: 'primary' } | { kind: 'diagnostics' };
+export type Target = { kind: 'thread'; account: AccountNo; thrid: Id } | { kind: 'primary' } | { kind: 'diagnostics' };
 
-/** The `sync-status` and `sync-busy` events come from every account. */
+/** Events come from every account; most name theirs. */
+export interface OfAccount {
+  account: AccountNo;
+}
 export type SyncStatus = Health & { account: AccountNo };
 export interface SyncBusy {
   account: AccountNo;
@@ -372,11 +384,15 @@ export type EventName =
 const tzOffset = () => -new Date().getTimezoneOffset() * 60;
 
 export const api = {
-  account: () => invoke<Account | null>('account'),
-  signIn: () => invoke<Account>('sign_in'),
-  signInWays: () => invoke<SignInWays>('sign_in_ways'),
-  signInAppPassword: (email: string, password: string) =>
-    invoke<Account>('sign_in_app_password', { email, password }),
+  accounts: () => invoke<Account[]>('accounts'),
+  /** `account`: sign in to that one again; `null` adds one. Here and in the next two. */
+  signIn: (account: AccountNo | null) => invoke<Account>('sign_in', { account }),
+  signInWays: (account: AccountNo | null) => invoke<SignInWays>('sign_in_ways', { account }),
+  signInAppPassword: (account: AccountNo | null, email: string, password: string) =>
+    invoke<Account>('sign_in_app_password', { account, email, password }),
+  unsent: (account: AccountNo) => invoke<Unsent>('unsent', { account }),
+  /** Deletes its sign-in and its mail on this Mac. Ask the user first. */
+  removeAccount: (account: AccountNo) => invoke<void>('remove_account', { account }),
   health: () => invoke<Health>('health', { account: shown }),
   unreadCounts: () => invoke<Counts>('unread_counts', { account: shown }),
   /** With `unread`, only conversations with unread mail, and those named in it. */

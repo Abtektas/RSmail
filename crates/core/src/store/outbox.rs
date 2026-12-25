@@ -88,6 +88,16 @@ impl Store {
         )? == 1)
     }
 
+    /// The subjects of the mails that wait to go out or are on their way.
+    pub fn waiting_sends(&self, acct: AccountId) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT COALESCE(d.subject, '') FROM outbox o LEFT JOIN drafts d ON d.id = o.draft_id
+             WHERE o.account_id = ?1 AND o.state IN ('scheduled', 'sending') ORDER BY o.id",
+        )?;
+        let rows = stmt.query_map([acct], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Rows whose undo window and backoff have passed, oldest first.
     pub fn due_sends(&self, acct: AccountId, now: i64) -> Result<Vec<OutboxRow>> {
         let mut stmt = self.conn.prepare(

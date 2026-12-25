@@ -2,12 +2,12 @@
 //! call. It owns the local store, starts background sync, and serves
 //! reads, fetching what is missing on demand.
 
-use crate::accounts::{AccountNo, InAccount};
+use crate::accounts::{self, AccountNo, InAccount};
 use crate::auth::{AppPassword, KeychainStore, Login, OAuthClient, TokenManager};
 use crate::blobs::{BlobHash, BlobStore};
 use crate::compose::import;
 use crate::compose::mime::{ComposeError, MAX_SEND_BYTES, build, random_hex};
-use crate::compose::prefill::{self, Original, mailbox_key};
+use crate::compose::prefill::{self, Original};
 use crate::compose::{AttachmentRef, Draft, DraftId, DraftSync, SavedDraft, mail_text};
 use crate::events::{CoreEvent, EventBus, SyncHealth};
 use crate::gmail::{GmailSession, Idle, ImapOps, SpecialUse, trusted_sender};
@@ -175,29 +175,13 @@ fn signs_in_with_password(store: &Store) -> Result<bool> {
     Ok(store.kv_get(SIGN_IN_KEY)?.as_deref() == Some(APP_PASSWORD))
 }
 
-/// The account a typed address stands for. The app holds the mail of one
-/// account, so it must be that one; the spelling already stored stays.
-fn account_for(store: &Store, typed: &str) -> Result<String> {
+/// A typed address, as an account is stored.
+fn typed_address(typed: &str) -> Result<String> {
     let typed = typed.trim();
     if !typed.is_ascii() || typed.parse::<lettre::Address>().is_err() {
         return Err(AuthError::NotAnAddress.into());
     }
-    match store.first_account()? {
-        Some((_, email)) if mailbox_key(&email) == mailbox_key(typed) => Ok(email),
-        Some((_, email)) => Err(AuthError::OtherAccount(email).into()),
-        None => Ok(typed.to_ascii_lowercase()),
-    }
-}
-
-/// The same check for the address Google reports, whose spelling is right.
-fn take_reported(store: &mut Store, email: &str) -> Result<()> {
-    match store.first_account()? {
-        Some((_, stored)) if mailbox_key(&stored) != mailbox_key(email) => {
-            Err(AuthError::OtherAccount(stored).into())
-        }
-        Some((acct, stored)) if stored != email => store.rename_account(acct, email),
-        _ => Ok(()),
-    }
+    Ok(typed.to_ascii_lowercase())
 }
 
 impl MailService<GmailSession> {
@@ -227,10 +211,15 @@ impl MailService<GmailSession> {
 
     /// Browser sign-in. Keeps the refresh token in the Keychain and
     /// remembers the account Google reports and the client secret path.
-    pub async fn login(data_dir: &Path, client_secret: &Path) -> Result<Self> {
+    ///
+    /// An address that `data_dir` does not hold yet becomes a new account;
+    /// with `account`, only the address of that one is taken.
+    pub async fn login(
+        data_dir: &Path,
+        account: Option<AccountNo>,
+        client_secret: &Path,
+    ) -> Result<Self> {
         let client_secret = std::path::absolute(client_secret)?;
-        private_dir(data_dir)?;
-        let db = data_dir.join("mail.db");
         let tm = TokenManager::sign_in(
             OAuthClient::from_file(&client_secret)?,
             Arc::new(KeychainStore::new()?),
@@ -240,12 +229,20 @@ impl MailService<GmailSession> {
                     .arg(url.as_str())
                     .status();
             },
-            |email| account_for(&Store::open(&db)?, email).map(drop),
+            |email| accounts::holder(data_dir, account, email).map(drop),
         )
         .await?;
         let email = tm.email().to_owned();
-        take_reported(&mut Store::open(&db)?, &email)?;
-        let svc = Self::for_gmail(data_dir, &email, tm.into())?;
+        let (number, stored) = accounts::take(data_dir, account, &email)?;
+        let folder = number.folder(data_dir);
+        if stored != email {
+            // Google knows the right spelling.
+            let mut store = Store::open(&folder.join("mail.db"))?;
+            if let Some((acct, _)) = store.first_account()? {
+                store.rename_account(acct, &email)?;
+            }
+        }
+        let svc = Self::for_gmail(&folder, &email, tm.into())?.with_number(number);
         {
             let mut store = svc.lock();
             store.kv_set(CLIENT_SECRET_KEY, &client_secret.to_string_lossy())?;
@@ -255,11 +252,20 @@ impl MailService<GmailSession> {
     }
 
     /// Sign-in with an app password. Only one that Gmail accepts is kept (in
-    /// the Keychain).
-    pub async fn login_app_password(data_dir: &Path, email: &str, typed: &str) -> Result<Self> {
+    /// the Keychain). `account` is as for [`MailService::login`].
+    pub async fn login_app_password(
+        data_dir: &Path,
+        account: Option<AccountNo>,
+        email: &str,
+        typed: &str,
+    ) -> Result<Self> {
         let password = AppPassword::parse(typed)?;
-        private_dir(data_dir)?;
-        let email = account_for(&Store::open(&data_dir.join("mail.db"))?, email)?;
+        let email = typed_address(email)?;
+        // The spelling already stored stays.
+        let email = match accounts::holder(data_dir, account, &email)? {
+            Some((_, stored)) => stored,
+            None => email,
+        };
         let secrets = Arc::new(KeychainStore::new()?);
         GmailSession::connect_with(&email, password.credential())
             .await
@@ -268,11 +274,12 @@ impl MailService<GmailSession> {
                 e => e,
             })?;
         password.store(secrets.as_ref(), &email)?;
+        let (number, _) = accounts::take(data_dir, account, &email)?;
         let login = Login::AppPassword {
             secrets,
             email: email.clone(),
         };
-        let svc = Self::for_gmail(data_dir, &email, login)?;
+        let svc = Self::for_gmail(&number.folder(data_dir), &email, login)?.with_number(number);
         svc.lock().kv_set(SIGN_IN_KEY, APP_PASSWORD)?;
         Ok(svc)
     }
@@ -1329,11 +1336,8 @@ mod tests {
     use crate::testing::FakeImap;
 
     #[test]
-    fn a_typed_address_is_the_account_of_this_mac() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut store = Store::open(&dir.path().join("mail.db")).unwrap();
-        let is = |s: &Store, typed: &str| account_for(s, typed);
-        assert_eq!(is(&store, " U@Example.com ").unwrap(), "u@example.com");
+    fn a_typed_address_is_checked() {
+        assert_eq!(typed_address(" U@Example.com ").unwrap(), "u@example.com");
         for typed in [
             "",
             "u",
@@ -1342,38 +1346,12 @@ mod tests {
             "u@example.com\0x",
             "a b@example.com",
         ] {
-            let e = is(&store, typed).unwrap_err();
+            let e = typed_address(typed).unwrap_err();
             assert!(
                 matches!(e, CoreError::Auth(AuthError::NotAnAddress)),
                 "{typed:?}"
             );
         }
-        store.ensure_account("Anna@example.com").unwrap();
-        assert_eq!(is(&store, "anna@example.com").unwrap(), "Anna@example.com");
-        let e = is(&store, "bob@example.com").unwrap_err();
-        assert!(
-            matches!(e, CoreError::Auth(AuthError::OtherAccount(a)) if a == "Anna@example.com")
-        );
-    }
-
-    #[test]
-    fn two_spellings_of_a_gmail_address_are_one_account() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut store = Store::open(&dir.path().join("mail.db")).unwrap();
-        let acct = store.ensure_account("firstlast@gmail.com").unwrap();
-        for typed in ["first.last@gmail.com", "First.Last@googlemail.com"] {
-            assert_eq!(account_for(&store, typed).unwrap(), "firstlast@gmail.com");
-        }
-        // Google knows the right spelling; the mail stays with the account.
-        take_reported(&mut store, "first.last@gmail.com").unwrap();
-        let (id, email) = store.first_account().unwrap().unwrap();
-        assert_eq!((id, email.as_str()), (acct, "first.last@gmail.com"));
-        let e = take_reported(&mut store, "other@gmail.com").unwrap_err();
-        assert!(matches!(e, CoreError::Auth(AuthError::OtherAccount(_))));
-        assert_eq!(
-            store.first_account().unwrap().unwrap().1,
-            "first.last@gmail.com"
-        );
     }
 
     /// With an app password no Google client file is needed.

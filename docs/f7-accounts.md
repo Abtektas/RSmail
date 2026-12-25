@@ -1,6 +1,6 @@
 # F7: more than one account (plan)
 
-Status: planned on 2026-12-25. Step 1 is built; steps 2 to 5 are not. Phase F7 of the [roadmap](roadmap.md).
+Status: planned on 2026-12-25. Steps 1 and 2 are built, step 2 not yet tried with a second real account; steps 3 to 5 are not built. Phase F7 of the [roadmap](roadmap.md).
 
 ## Goal
 
@@ -54,7 +54,8 @@ Rules:
 
 - Folder names are numbers, not addresses, so paths and logs hold no address.
 - A number is not given out again after its account is removed. Otherwise an old notification could open a mail of another account.
-- An address can be added once. Compare with `mailbox_key`, as sign-in does now.
+- An address can be added once. Compare with `mailbox_key`, as sign-in does now. Adding one that is already here signs in to that account again.
+- Removing account `n` first writes `accounts/<n>.removing`. From then on it is no account any more, and a removal that was cut short goes on at the next start. When its files are gone, the marker becomes `accounts/<n>.removed`, which keeps the number from being given out again.
 
 ## Ids
 
@@ -71,6 +72,7 @@ Each step is one pull request that leaves `main` usable.
 1. **Several services, no visible change.** `AppState` holds the accounts by number, each with its scheduler, problem, history and lock. Ids and `mail://` routes carry the account. An account that cannot be opened does not keep the others from opening.
    - Done when: with one account nothing changes. Tests with two fake accounts that hold the same ids show that every command and every route reaches the right one.
 2. **Add, switch, remove.** "Add account" in Settings and in the sidebar, with both ways to sign in. The sidebar shows the accounts only when there is more than one. Removing asks first, says that the mail stays in Gmail, names drafts and sends that have not reached Gmail, stops the sync, and then deletes the Keychain entry and the folder. For account 1 only its own files are deleted, never `settings.json` or `accounts/`.
+   - Until step 5, MCP and `mailctl` know account 1 only. After it is removed, they find no mail, also if another account is there.
    - Done when: a second real account syncs beside the first, both survive a restart, and removing one leaves the other unchanged.
 3. **Daily use with two accounts.** The account in a notification, one unread count in the menu bar for all, "From" in the composer, and storage, allowed senders, diagnostics and "Sign in again" per account. A reply always starts from the account that got the mail.
    - Done when: a notification of either account opens the right mail, and a reply leaves from the right address.

@@ -63,6 +63,8 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
 
 ### Not tested
 
+- Several accounts: adding, switching and removing have automated tests with
+  made-up mail only, not yet a second real account, the Keychain or the built app.
 - A star set in Gmail that shows up here.
 - Sending after a sign-in with an app password.
 - Dropping a file on the composer, and "Sign in again" with a real account.
@@ -75,7 +77,8 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
 ### Missing
 
 - A signed and notarised download.
-- More than one account.
+- With several accounts: one inbox and one search for all, the account in a
+  notification, and a choice of sender. See the [plan](docs/f7-accounts.md).
 - Labels, and filters like those of Gmail that sort new mail.
 - Linux and Windows.
 - A one-week trial without Gmail in the browser, the exit criterion of F4 in the
@@ -106,6 +109,8 @@ As of 2026-12-25. This list is kept by hand; correct it when something changes.
 - The MCP server warns when the body it gives has words that the HTML does not
   have or hides. It knows the usual ways to hide text, not all of them: tiny
   letters and letters in the colour of the background are not noticed.
+- The MCP server and `mailctl` read the first account only. If it is removed, they
+  find no mail, also if there is another account.
 - A newer version upgrades the database, and older versions cannot open it then.
   Roligmail keeps a copy from before the upgrade as `mail.db.bak`.
 
@@ -144,7 +149,8 @@ letters.
 [docs/setup-gcp.md](docs/setup-gcp.md). The button appears when
 `~/.config/mailclient/client_secret.json` exists.
 
-Roligmail holds the mail of one account at a time.
+**More accounts.** Settings → Accounts adds and removes them; the sidebar switches
+between them. Removing an account deletes its mail from this Mac, not from Gmail.
 
 ## Building
 

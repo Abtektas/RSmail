@@ -5,21 +5,27 @@ use crate::events::{Outgoing, forward};
 use crate::notify::{self, Target};
 use crate::settings::SettingsFile;
 use roligmail_core::CoreError;
-use roligmail_core::accounts::{AccountNo, InAccount};
+use roligmail_core::accounts::{self, AccountNo, InAccount};
+use roligmail_core::auth::SecretStore;
 use roligmail_core::events::{SyncHealth, SyncProblem};
 use roligmail_core::gmail::{GmailSession, Idle, ImapOps};
 use roligmail_core::service::MailService;
 use roligmail_core::sync::scheduler::SchedulerHandle;
 use serde_json::json;
 use std::collections::{BTreeMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::async_runtime::{JoinHandle, spawn_blocking};
 use tauri::{AppHandle, Emitter, Manager};
 
 /// How often a busy sync lock is tried again.
 const SYNC_RETRY: Duration = Duration::from_secs(60);
+
+/// Longest wait for commands that still use a mailbox that is being closed.
+/// The slowest, a download, gives up sooner.
+const CLOSING: Duration = Duration::from_secs(45);
 
 /// How many sync events the Diagnostics screen can show.
 const HISTORY: usize = 100;
@@ -37,6 +43,8 @@ pub struct SyncEvent {
 #[derive(Default)]
 pub struct Sync {
     handle: Mutex<Option<SchedulerHandle>>,
+    /// Waits for another process that syncs, to take over.
+    waiting: Mutex<Option<JoinHandle<()>>>,
     /// The event may fire before the window listens; `health` reports it too.
     busy: AtomicBool,
     /// Why sync fails now, from the last `SyncStatus`. With no sign-in sync
@@ -69,6 +77,20 @@ impl Sync {
             handle.wake_now();
         }
         handle.is_some()
+    }
+
+    /// Ends sync and the wait for it. Nothing of it runs any more after this.
+    async fn stop(&self) {
+        // First the wait: it could start a sync.
+        let waiting = self.waiting.lock().unwrap().take();
+        if let Some(waiting) = waiting {
+            waiting.abort();
+            let _ = waiting.await;
+        }
+        let handle = self.handle.lock().unwrap().take();
+        if let Some(handle) = handle {
+            handle.stop().await;
+        }
     }
 
     /// Sync could not start, so no event will say why.
@@ -104,6 +126,8 @@ struct Account {
 
 #[derive(Default)]
 pub struct AppState {
+    /// The folder of the first account, with those of the others in it.
+    data_dir: PathBuf,
     accounts: RwLock<BTreeMap<AccountNo, Account>>,
     /// The files of the last drop on the window.
     dropped: Mutex<Vec<PathBuf>>,
@@ -115,6 +139,22 @@ pub struct AppState {
 }
 
 impl AppState {
+    pub fn new(data_dir: PathBuf) -> Self {
+        AppState {
+            data_dir,
+            ..AppState::default()
+        }
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    /// The accounts that are open or being opened.
+    pub fn numbers(&self) -> Vec<AccountNo> {
+        self.accounts.read().unwrap().keys().copied().collect()
+    }
+
     /// `None`: the account is not signed in. It never stands in for another.
     pub fn service(&self, account: AccountNo) -> Option<Arc<Service>> {
         self.accounts.read().unwrap().get(&account)?.svc.clone()
@@ -136,6 +176,38 @@ impl AppState {
         let account = svc.number();
         let mut accounts = self.accounts.write().unwrap();
         accounts.entry(account).or_default().svc = Some(svc);
+    }
+
+    /// Ends the sync of `account` and lets go of its mailbox, then waits for
+    /// the commands that still use it.
+    async fn close(&self, account: AccountNo) {
+        let Some(Account { svc, sync }) = self.accounts.write().unwrap().remove(&account) else {
+            return;
+        };
+        sync.stop().await;
+        let Some(svc) = svc else { return };
+        let unused = async {
+            while Arc::strong_count(&svc) > 1 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        if tokio::time::timeout(CLOSING, unused).await.is_err() {
+            tracing::warn!(%account, "a closed mailbox is still in use");
+        }
+    }
+
+    /// Closes `account` and deletes it from this Mac. After an error it is
+    /// closed all the same.
+    pub async fn remove(
+        &self,
+        account: AccountNo,
+        secrets: Arc<dyn SecretStore>,
+    ) -> roligmail_core::Result<()> {
+        self.close(account).await;
+        let dir = self.data_dir.clone();
+        spawn_blocking(move || accounts::remove(&dir, account, secrets.as_ref()))
+            .await
+            .map_err(|e| CoreError::Io(std::io::Error::other(e)))?
     }
 
     pub fn open_thread(&self) -> Option<MailId> {
@@ -182,6 +254,9 @@ impl AppState {
         let svc = Arc::new(svc);
         let rx = svc.subscribe();
         // A new sign-in replaces the old sync, which still holds the lock.
+        if let Some(waiting) = sync.waiting.lock().unwrap().take() {
+            waiting.abort();
+        }
         drop(sync.handle.lock().unwrap().take());
         *sync.problem.lock().unwrap() = None;
         let (window, status) = (app.clone(), sync.clone());
@@ -199,17 +274,18 @@ impl AppState {
                 tracing::warn!("another process syncs: waiting for it");
                 let busy = move |busy| json!({ "account": account, "busy": busy });
                 let _ = app.emit("sync-busy", busy(true));
-                let (app, svc) = (app.clone(), svc.clone());
-                tauri::async_runtime::spawn(async move {
+                let (app, svc, waits) = (app.clone(), svc.clone(), sync.clone());
+                let waiting = tauri::async_runtime::spawn(async move {
                     match acquire_sync(&svc, SYNC_RETRY).await {
                         Ok(h) => {
-                            *sync.handle.lock().unwrap() = Some(h);
-                            sync.busy.store(false, Ordering::Relaxed);
+                            *waits.handle.lock().unwrap() = Some(h);
+                            waits.busy.store(false, Ordering::Relaxed);
                         }
-                        Err(e) => sync.not_started(&e),
+                        Err(e) => waits.not_started(&e),
                     }
                     let _ = app.emit("sync-busy", busy(false));
                 });
+                *sync.waiting.lock().unwrap() = Some(waiting);
             }
             Err(e) => sync.not_started(&e),
         }
@@ -237,7 +313,7 @@ where
 
 /// Tells the window. What names an account or an id of it says which.
 fn emit(app: &AppHandle, account: AccountNo, o: Outgoing) {
-    let ids = |v: &[u64]| json!({ "ids": dto::ids(account, v) });
+    let ids = |v: &[u64]| json!({ "account": account, "ids": dto::ids(account, v) });
     let draft = |id: i64| InAccount::new(account, id);
     let _ = match o {
         Outgoing::ThreadsChanged(v) => app.emit("threads-changed", ids(&v)),

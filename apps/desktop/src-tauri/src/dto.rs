@@ -35,6 +35,17 @@ pub fn bare<T>(account: AccountNo, ids: Vec<InAccount<T>>) -> Result<Vec<T>, Str
 pub struct Account {
     pub number: AccountNo,
     pub email: String,
+    /// `false`: its mail is on this Mac, but it could not be opened. Signing
+    /// in again opens it.
+    pub open: bool,
+}
+
+/// What removing an account would lose; see [`roligmail_core::accounts::Unsent`].
+#[derive(Serialize, Debug, PartialEq, Eq)]
+pub struct Unsent {
+    pub drafts: Vec<String>,
+    pub sends: Vec<String>,
+    pub actions: u32,
 }
 
 /// Which version of a mail the frame shows.
@@ -148,7 +159,7 @@ impl From<ActionName> for Action {
 pub struct SignInWays {
     /// A Google client file is there.
     pub google: bool,
-    /// The open account signs in with an app password.
+    /// The account signs in with an app password.
     pub app_password: bool,
 }
 
@@ -296,7 +307,7 @@ impl From<Permission> for PermissionName {
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Target {
-    Thread { thrid: MailId },
+    Thread { account: AccountNo, thrid: MailId },
     Primary,
     Diagnostics,
 }

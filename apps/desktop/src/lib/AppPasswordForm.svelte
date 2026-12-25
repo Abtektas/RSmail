@@ -3,12 +3,12 @@
   import { signInError } from './signInError';
   import { strings } from './strings';
 
-  /** `email`: the account to sign in to again; it cannot be changed. */
+  /** `again`: the account to sign in to again; its address cannot be changed. */
   let {
-    email = null,
+    again = null,
     busy = $bindable(false),
     onsignedin,
-  }: { email?: string | null; busy?: boolean; onsignedin: (account: Account) => void } = $props();
+  }: { again?: Account | null; busy?: boolean; onsignedin: (account: Account) => void } = $props();
   const text = strings.appPassword;
   let typed = $state('');
   let password = $state('');
@@ -19,10 +19,12 @@
     if (busy) return;
     busy = true;
     error = null;
+    // The user can leave while Gmail is asked: the answer is still for this sign-in.
+    const done = onsignedin;
     try {
-      const account = await api.signInAppPassword(email ?? typed, password);
+      const account = await api.signInAppPassword(again?.number ?? null, again?.email ?? typed, password);
       password = '';
-      onsignedin(account);
+      done(account);
     } catch (e) {
       error = signInError(e);
     } finally {
@@ -36,8 +38,8 @@
 </script>
 
 <form onsubmit={submit}>
-  {#if email}
-    <p class="account">{email}</p>
+  {#if again}
+    <p class="account">{again.email}</p>
   {:else}
     <label>
       {text.email}
@@ -46,7 +48,7 @@
   {/if}
   <label>
     {text.password}
-    {#if email}
+    {#if again}
       <input type="password" autocomplete="off" aria-describedby="app-password-help" required bind:value={password} use:focus />
     {:else}
       <input type="password" autocomplete="off" aria-describedby="app-password-help" required bind:value={password} />

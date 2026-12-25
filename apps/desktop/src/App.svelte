@@ -1,6 +1,6 @@
 <script lang="ts">
   import { typingIn } from './lib/keys';
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { loadAppearance } from './lib/appearance';
   import { custom, keySigns, loadCustom } from './lib/custom';
   import CommandHost, { runCommand } from './lib/CommandHost.svelte';
@@ -12,14 +12,17 @@
     showAccount,
     shownAccount,
     type Account,
+    type AccountNo,
     type Counts,
     type Health,
+    type OfAccount,
     type Page,
     type SyncBusy,
     type SyncStatus,
     type View,
   } from './lib/api';
   import { strings } from './lib/strings';
+  import { accounts, loadAccounts, signingIn } from './lib/accounts';
   import Banner from './lib/Banner.svelte';
   import Sidebar from './lib/Sidebar.svelte';
   import SignIn from './lib/SignIn.svelte';
@@ -38,13 +41,49 @@
   import { emptyDraft } from './lib/compose';
   import { showToast } from './lib/toast';
 
-  let email = $state<string | null | undefined>(undefined);
+  /** The account whose mail shows; `null` when none is open, unset before that is known. */
+  let account = $state<Account | null | undefined>(undefined);
+  const openAccounts = $derived($accounts.filter((a) => a.open));
 
-  function signedIn(account: Account | null) {
-    if (account) showAccount(account.number);
-    email = account?.email ?? null;
-    refresh();
+  /** Shows the mail of `next`. A mail being written stays: it keeps its own account. */
+  function showMailOf(next: Account | null) {
+    const other = next?.number !== account?.number;
+    if (next) showAccount(next.number);
+    account = next;
+    if (other) {
+      counts = null;
+      health = null;
+      syncBusy = false;
+      draftCount = 0;
+      replying = false;
+      palette = null;
+      view = 'primary';
+      show('list');
+    }
+    void refresh();
   }
+
+  function switchTo(number: AccountNo) {
+    const next = openAccounts.find((a) => a.number === number);
+    if (next) showMailOf(next);
+  }
+
+  // The account that shows was removed.
+  $effect(() => {
+    const open = openAccounts;
+    untrack(() => {
+      if (account && !open.some((a) => a.number === account?.number)) showMailOf(open[0] ?? null);
+    });
+  });
+
+  /** The sign-in dialog is through. One that the user left can still end well in the browser: then the account is there, but the window stays where it is. */
+  const signedIn = (from: typeof $signingIn) => async (next: Account) => {
+    const wanted = $signingIn === from;
+    if (wanted) signingIn.set(null);
+    await loadAccounts();
+    if (wanted || next.number === account?.number || !account) showMailOf(next);
+    if (!wanted) showToast(strings.accounts.added(next.email), null);
+  };
 
   let view = $state<View>('primary');
   let counts = $state<Counts | null>(null);
@@ -65,7 +104,9 @@
   let draftCount = $state(0);
 
   async function countDrafts() {
-    draftCount = (await api.listDrafts().catch(() => [])).length;
+    const of = account?.number;
+    const drafts = await api.listDrafts().catch(() => []);
+    if (of === account?.number) draftCount = drafts.length;
   }
 
   function clearSearch() {
@@ -131,6 +172,10 @@
       ...(['primary', 'promotions', 'starred'] as const).map(folder),
       go('drafts', strings.drafts, () => show('drafts')),
       ...(['sent', 'all', 'spam', 'trash'] as const).map(folder),
+      ...openAccounts
+        .filter((a) => a.number !== account?.number)
+        .map((a) => go(`account-${a.number}`, a.email, () => switchTo(a.number))),
+      { id: 'add-account', title: strings.accounts.add, run: () => signingIn.set({ again: null }) },
       go('settings', strings.settings, () => show('settings')),
       go('diagnostics', strings.diagnostics, () => show('diagnostics')),
     ];
@@ -138,7 +183,7 @@
 
   /** The menu bar asks: for the list, or for one of the user's own commands. */
   function menuCommand(id: string | null) {
-    if (!email || document.querySelector('dialog[open], [aria-modal="true"]')) return;
+    if (!account || document.querySelector('dialog[open], [aria-modal="true"]')) return;
     if (id === null) return openPalette();
     const own = $custom.commands.find((c) => c.id === id);
     const msgid = reader?.current();
@@ -157,20 +202,23 @@
   }
 
   async function refresh() {
-    if (!email) return;
-    [counts, health] = await Promise.all([api.unreadCounts(), api.health()]);
+    const of = account?.number;
+    if (of === undefined) return;
     void countDrafts();
-    syncBusy = health.syncBusy;
+    const [c, h] = await Promise.all([api.unreadCounts(), api.health()]);
+    if (of !== account?.number) return;
+    [counts, health, syncBusy] = [c, h, h.syncBusy];
   }
 
   /** Goes where a clicked notification or the tray menu leads. An open composer stays. */
   async function followTarget() {
-    if (!email) return;
+    if (!account) return;
     const target = await api.takeTarget().catch(() => null);
     if (!target) return;
     // Its entries are for the mail that was open.
     palette = null;
     if (target.kind === 'diagnostics') return show('diagnostics');
+    if (target.kind === 'thread') switchTo(target.account);
     show('list');
     view = 'primary';
     if (target.kind === 'thread') open = { thrid: target.thrid };
@@ -190,11 +238,14 @@
       onEvent<SyncStatus>('sync-status', (h) => {
         if (h.account === shownAccount()) health = h;
       }),
-      onEvent('threads-changed', () => {
+      onEvent<OfAccount>('threads-changed', (p) => {
+        if (p.account !== shownAccount()) return;
         changed++;
         refresh();
       }),
-      onEvent('new-mail', refresh),
+      onEvent<OfAccount>('new-mail', (p) => {
+        if (p.account === shownAccount()) refresh();
+      }),
       onEvent('open-target', followTarget),
       onEvent('menu-command', menuCommand),
       onEvent('save-now', () => void saveAll().then(api.quitReady)),
@@ -209,9 +260,9 @@
     const unsubComposer = composer.subscribe(() => void countDrafts());
     // Listen first: what happens before is in `health`, the rest is an event.
     Promise.allSettled(offs)
-      .then(() => api.account())
-      .then((a) => {
-        signedIn(a);
+      .then(loadAccounts)
+      .then((all) => {
+        showMailOf(all.find((a) => a.open) ?? null);
         // The click may have launched the app.
         followTarget();
       });
@@ -223,16 +274,14 @@
     };
   });
 
-  /** Signing in again happens over the window: what is open stays. */
-  let renewing = $state(false);
-
   function modal(node: HTMLDialogElement) {
     node.showModal();
   }
 
+  // The sign-in happens over the window: what is open stays.
   // While the dialog is open, no view behind it sees a key.
   $effect(() => {
-    if (!renewing) return;
+    if (!$signingIn) return;
     const stop = (e: KeyboardEvent) => e.stopPropagation();
     window.addEventListener('keydown', stop, true);
     return () => window.removeEventListener('keydown', stop, true);
@@ -252,15 +301,15 @@
 <!-- The user may come back from editing the files. -->
 <svelte:window {onkeydown} onfocus={loadCustom} bind:innerWidth={width} />
 
-{#if email === null}
+{#if account === null}
   <SignIn
-    onsignedin={(a) => {
-      signedIn(a);
+    onsignedin={async (a) => {
+      await signedIn(null)(a);
       // Diagnostics may have been asked for in the tray meanwhile.
       followTarget();
     }}
   />
-{:else if email}
+{:else if account}
   <div class="app">
     <Sidebar
       {view}
@@ -268,6 +317,10 @@
       {health}
       {page}
       {draftCount}
+      accounts={openAccounts}
+      account={account.number}
+      onaccount={switchTo}
+      onadd={() => signingIn.set({ again: null })}
       oncompose={() => openComposer(emptyDraft())}
       ondrafts={() => show('drafts')}
       ondiagnostics={() => show('diagnostics')}
@@ -279,7 +332,7 @@
     />
     <main>
       {#if problem?.kind === 'signed_out'}
-        <Banner>{strings.signedOut}<button onclick={() => (renewing = true)}>{strings.signInAgain}</button></Banner>
+        <Banner>{strings.signedOut}<button onclick={() => signingIn.set({ again: account! })}>{strings.signInAgain}</button></Banner>
       {:else if problem?.kind === 'keychain'}
         <Banner>{strings.keychainFailed(problem.detail)}</Banner>
       {/if}
@@ -287,98 +340,95 @@
         <Banner>{strings.syncBusy}</Banner>
       {/if}
       <Banner failures />
-      <div class="panes" class:split>
-        <section class="column" class:covered>
-          <SearchField
-            bind:value={query}
-            onsubmit={(q) => {
-              page = 'list';
-              search = q;
-              open = null;
-            }}
-            onescape={() => {
-              if (peek) peek = false;
-              else if (search !== null) clearSearch();
-            }}
-            onsummon={() => (peek = covered || peek)}
-          />
-          <div class="stage">
-            {#if page === 'drafts'}
-              <DraftsView />
-            {:else}
-              <ThreadList
-                {view}
-                {counts}
-                {changed}
-                active={search === null && !covered}
-                keys={listKeys}
-                follow={split}
-                openId={open?.thrid ?? null}
-                onview={(v) => {
-                  view = v;
-                  if (split) open = null;
-                }}
-                onopen={openThread}
-                onclosed={() => (open = null)}
-              />
-            {/if}
-            {#if search !== null}
-              <SearchView
-                query={search}
-                active={!covered}
-                keys={listKeys}
-                follow={split}
-                openId={open?.thrid ?? null}
-                onopen={openThread}
-              />
-            {/if}
-          </div>
-        </section>
-        {#if split || open || side}
-          <section class="reading" class:covered={!split && peek}>
-            {#if page === 'diagnostics'}
-              {@render top()}
-              <div class="sheet"><Diagnostics /></div>
-            {:else if page === 'settings'}
-              {@render top()}
-              <div class="sheet"><Settings {email} /></div>
-            {:else if open}
-              <ThreadView
-                bind:this={reader}
-                oncommands={openPalette}
-                thrid={open.thrid}
-                {changed}
-                back={!split}
-                scope={search === null ? scopeOf(view) : undefined}
-                onreply={(on) => (replying = on)}
-                onclose={() => (peek ? (peek = false) : (open = null))}
-              />
-            {:else}
-              {@render top()}
-              <p class="nothing">{strings.nothingOpen}</p>
-            {/if}
+      {#key account.number}
+        <div class="panes" class:split>
+          <section class="column" class:covered>
+            <SearchField
+              bind:value={query}
+              onsubmit={(q) => {
+                page = 'list';
+                search = q;
+                open = null;
+              }}
+              onescape={() => {
+                if (peek) peek = false;
+                else if (search !== null) clearSearch();
+              }}
+              onsummon={() => (peek = covered || peek)}
+            />
+            <div class="stage">
+              {#if page === 'drafts'}
+                <DraftsView />
+              {:else}
+                <ThreadList
+                  {view}
+                  {counts}
+                  {changed}
+                  active={search === null && !covered}
+                  keys={listKeys}
+                  follow={split}
+                  openId={open?.thrid ?? null}
+                  onview={(v) => {
+                    view = v;
+                    if (split) open = null;
+                  }}
+                  onopen={openThread}
+                  onclosed={() => (open = null)}
+                />
+              {/if}
+              {#if search !== null}
+                <SearchView
+                  query={search}
+                  active={!covered}
+                  keys={listKeys}
+                  follow={split}
+                  openId={open?.thrid ?? null}
+                  onopen={openThread}
+                />
+              {/if}
+            </div>
           </section>
-        {/if}
-      </div>
+          {#if split || open || side}
+            <section class="reading" class:covered={!split && peek}>
+              {#if page === 'diagnostics'}
+                {@render top()}
+                <div class="sheet"><Diagnostics /></div>
+              {:else if page === 'settings'}
+                {@render top()}
+                <div class="sheet"><Settings email={account.email} /></div>
+              {:else if open}
+                <ThreadView
+                  bind:this={reader}
+                  oncommands={openPalette}
+                  thrid={open.thrid}
+                  {changed}
+                  back={!split}
+                  scope={search === null ? scopeOf(view) : undefined}
+                  onreply={(on) => (replying = on)}
+                  onclose={() => (peek ? (peek = false) : (open = null))}
+                />
+              {:else}
+                {@render top()}
+                <p class="nothing">{strings.nothingOpen}</p>
+              {/if}
+            </section>
+          {/if}
+        </div>
+      {/key}
     </main>
   </div>
 {/if}
 
-{#if renewing && email}
+{#if $signingIn && account}
+  {@const dialog = $signingIn}
   <dialog
     class="renew"
     aria-labelledby="renew-title"
     use:modal
-    onclose={() => (renewing = false)}
+    onclose={() => signingIn.set(null)}
   >
-    <h2 id="renew-title">{strings.signInAgain}</h2>
-    <SignInForm
-      {email}
-      onsignedin={(a) => {
-        renewing = false;
-        signedIn(a);
-      }}
-    />
+    <h2 id="renew-title">{dialog.again ? strings.signInAgain : strings.accounts.add}</h2>
+    <SignInForm again={dialog.again} onsignedin={signedIn(dialog)} />
     <button class="cancel" onclick={(e) => e.currentTarget.closest('dialog')?.close()}>{strings.cancel}</button>
   </dialog>
 {/if}

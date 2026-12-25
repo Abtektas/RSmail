@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/svelte';
+import { fireEvent, render, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { vi } from 'vitest';
 
@@ -12,6 +12,11 @@ vi.mock('../api', async (orig) => ({
 }));
 
 import { api, type Mac, type Settings as Data } from '../api';
+import { get } from 'svelte/store';
+import { accounts, signingIn } from '../accounts';
+import { emptyDraft } from '../compose';
+import { composer, openComposer } from '../composeStore';
+import ConfirmDialog from '../ConfirmDialog.svelte';
 import { strings } from '../strings';
 import Settings from './Settings.svelte';
 import { defaults } from './testSettings';
@@ -46,7 +51,11 @@ beforeEach(() => {
     translations: 0,
   });
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  accounts.set([]);
+  composer.set(null);
+});
 
 async function open(page: keyof typeof text.pages) {
   render(Settings, { email: 'u@example.com' });
@@ -172,4 +181,68 @@ test('arrow_keys_go_through_the_tabs', async () => {
   await fireEvent.keyDown(tab('general'), { key: 'ArrowLeft' });
   expect(tab('advanced').getAttribute('aria-selected')).toBe('true');
   expect(document.activeElement).toBe(tab('advanced'));
+});
+
+describe('accounts', () => {
+  const words = strings.accounts;
+  const all = [
+    { number: 1, email: 'a@x.no', open: true },
+    { number: 2, email: 'b@x.no', open: false },
+  ];
+  const remove = async (email: string) => {
+    await fireEvent.click(screen.getByRole('button', { name: `${words.remove}: ${email}` }));
+    await flush();
+  };
+  const answer = async (name: string) => {
+    await fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name }));
+    await flush();
+  };
+
+  beforeEach(async () => {
+    vi.spyOn(api, 'accounts').mockResolvedValue(all);
+    accounts.set(all);
+    render(ConfirmDialog);
+    await open('accounts');
+  });
+
+  test('one_can_be_added_or_signed_in_to_again', async () => {
+    await fireEvent.click(screen.getByRole('button', { name: words.add }));
+    expect(get(signingIn)).toEqual({ again: null });
+    await fireEvent.click(screen.getByRole('button', { name: strings.signInAgain }));
+    expect(get(signingIn)).toEqual({ again: all[1] });
+    signingIn.set(null);
+  });
+
+  test('the_question_names_what_is_lost_and_cancel_keeps_the_account', async () => {
+    const gone = vi.spyOn(api, 'removeAccount').mockResolvedValue();
+    vi.spyOn(api, 'unsent').mockResolvedValue({ drafts: ['Lunch', '', 'c', 'd', 'e'], sends: ['Report'], actions: 0 });
+    openComposer({ ...emptyDraft(), account: 1 });
+    await remove('a@x.no');
+    const asked = screen.getByRole('alertdialog').textContent;
+    expect(asked).toContain(words.removeBody('a@x.no'));
+    expect(screen.queryByText(words.removing)).toBeNull();
+    expect(asked).toContain('1 mail that waits to be sent (“Report”); 5 drafts (“Lunch”, “(no subject)”, “c” and 2 more).');
+    await answer(strings.cancel);
+    expect(gone).not.toHaveBeenCalled();
+    expect(get(composer)).not.toBeNull();
+
+    vi.mocked(api.accounts).mockResolvedValue([all[1]]);
+    await remove('a@x.no');
+    await answer(words.remove);
+    expect(gone).toHaveBeenCalledExactlyOnceWith(1);
+    expect(get(composer)).toBeNull();
+    expect(screen.queryByText('a@x.no')).toBeNull();
+  });
+
+  test('a_failure_is_explained_and_a_mail_of_another_account_stays_open', async () => {
+    vi.spyOn(api, 'removeAccount').mockRejectedValue('sync-busy');
+    vi.spyOn(api, 'unsent').mockResolvedValue({ drafts: [], sends: [], actions: 0 });
+    openComposer({ ...emptyDraft(), account: 1 });
+    await remove('b@x.no');
+    expect(screen.getByRole('alertdialog').textContent).not.toContain('lost');
+    await answer(words.remove);
+    expect(screen.getByRole('alert').textContent).toBe(words.syncBusy);
+    expect(get(composer)).not.toBeNull();
+    expect(screen.getByText('b@x.no')).toBeTruthy();
+  });
 });

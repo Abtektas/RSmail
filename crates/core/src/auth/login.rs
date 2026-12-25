@@ -83,6 +83,6 @@ impl Login {
     }
 }
 
-fn password_key(email: &str) -> String {
+pub(super) fn password_key(email: &str) -> String {
     format!("app_password:{email}")
 }

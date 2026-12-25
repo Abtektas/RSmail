@@ -63,7 +63,10 @@ fn main() {
         ))
         // Used from Rust only, as above.
         .plugin(window_state::plugin())
-        .manage(AppState::default())
+        .manage(AppState::new(
+            // Without a home directory nothing can be opened or added.
+            default_data_dir().unwrap_or_else(|_| "/var/empty".into()),
+        ))
         .manage(summary::Summaries::default())
         .manage(translation::Translations::default())
         .manage(custom::UserCommands::new(
@@ -115,10 +118,12 @@ fn main() {
             custom::menu::setup(app.handle())?;
             let settings = app.state::<settings::SettingsFile>().get();
             settings.appearance.apply(app.handle());
-            // Signed in before: open each mailbox and sync. Without the first
+            // Signed in before: open each mailbox and sync. Without any
             // the window shows the sign-in screen.
             match default_data_dir() {
                 Ok(dir) => {
+                    let left = dir.clone();
+                    std::thread::spawn(move || accounts::finish_removals(&left));
                     for number in accounts::numbers(&dir) {
                         match MailService::open_account(&dir, number) {
                             Ok(svc) => app.state::<AppState>().start(app.handle(), svc),
@@ -135,7 +140,9 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            commands::account,
+            commands::accounts,
+            commands::unsent,
+            commands::remove_account,
             commands::sign_in,
             commands::sign_in_ways,
             commands::sign_in_app_password,

@@ -3,6 +3,7 @@ import { tick } from 'svelte';
 import { vi } from 'vitest';
 import { api, type DraftDto, type EventName } from './api';
 import * as events from '@tauri-apps/api/event';
+import { accounts } from './accounts';
 import { emptyDraft } from './compose';
 import Composer from './Composer.svelte';
 import { saveAll } from './composeStore';
@@ -547,4 +548,17 @@ test('a_quit_saves_the_text_before_it_waits_for_a_file', async () => {
   void saveAll();
   await flush();
   expect(vi.mocked(api.saveDraft).mock.lastCall?.[0]).toMatchObject({ subject: 'typed just now' });
+});
+
+test('with_two_accounts_the_sender_is_shown', async () => {
+  const all = [1, 2].map((number) => ({ number, email: `u${number}@x.com`, open: true }));
+  accounts.set([all[0]]);
+  const { container } = render(Composer, { draft: { ...emptyDraft(), account: 2 }, onClose: vi.fn() });
+  await flush();
+  expect(container.textContent).not.toContain('@x.com');
+  accounts.set(all);
+  await flush();
+  expect(container.textContent).toContain('u2@x.com');
+  expect(container.textContent).not.toContain('u1@x.com');
+  accounts.set([]);
 });

@@ -1,5 +1,6 @@
 //! `mailctl`: drive the Roligmail core from a terminal.
 
+use roligmail_core::accounts::AccountNo;
 use roligmail_core::events::CoreEvent;
 use roligmail_core::service::{MailService, default_data_dir};
 use roligmail_core::store::{Category, Flags, Sender, View};
@@ -94,7 +95,7 @@ async fn run(args: &[String]) -> std::result::Result<(), Failure> {
         "login" => {
             let client = flag(rest, "--client").ok_or(Failure::Usage)?;
             println!("Opening the browser for Google sign-in...");
-            let svc = MailService::login(&dir, Path::new(client)).await?;
+            let svc = MailService::login(&dir, Some(AccountNo::FIRST), Path::new(client)).await?;
             println!("Signed in as {}. Next: mailctl sync", svc.email());
         }
         "sync" => {

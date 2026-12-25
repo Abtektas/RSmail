@@ -110,7 +110,7 @@ struct Window {
 impl Window {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let state = AppState::default();
+        let state = AppState::new(dir.path().to_path_buf());
         for n in [1, 2] {
             state.install(Arc::new(service(dir.path(), n)));
         }
@@ -190,10 +190,12 @@ fn reading_commands_answer_from_the_account_they_name() {
         assert_eq!(info.filename, Some(format!("file-of-{n}.pdf")));
         assert_eq!(bytes, format!("file of {n}").into_bytes());
     }
-    let shown = c::account(w.state()).unwrap();
     assert_eq!(
-        serde_json::to_value(shown).unwrap(),
-        json!({ "number": 1, "email": "user1@example.com" })
+        serde_json::to_value(c::accounts(w.state())).unwrap(),
+        json!([
+            { "number": 1, "email": "user1@example.com", "open": true },
+            { "number": 2, "email": "user2@example.com", "open": true },
+        ])
     );
 }
 
@@ -538,7 +540,11 @@ fn a_clicked_notification_opens_the_mail_of_its_account() {
         c::take_target(w.state()).unwrap().unwrap()
     };
     let there = mail(2, ONLY_SECOND);
-    assert_eq!(click(there), dto::Target::Thread { thrid: there });
+    let opens = dto::Target::Thread {
+        account: no(2),
+        thrid: there,
+    };
+    assert_eq!(click(there), opens);
     // The first account has no such mail, and a third is not open.
     assert_eq!(click(mail(1, ONLY_SECOND)), dto::Target::Primary);
     assert_eq!(click(mail(3, BOTH)), dto::Target::Primary);
@@ -585,4 +591,71 @@ async fn an_opened_mail_and_its_routes_come_from_one_account() {
     for path in ["msg/7.html", "att/7/1", "msg/3-7.html", "remote/3-7/0"] {
         assert_eq!(get(path.into()).await.0, 404, "{path}");
     }
+}
+
+#[test]
+fn what_an_account_would_lose_is_told_for_it_alone() {
+    let w = Window::new();
+    w.draft(2);
+    c::act(w.state(), mail(2, BOTH), ScopeName::Mail, ActionName::Trash).unwrap();
+    let unsent = |n| c::unsent(w.state(), no(n)).unwrap();
+    assert_eq!(unsent(2).drafts, ["Draft of 2"]);
+    assert_eq!(unsent(2).actions, 1);
+    assert_eq!((unsent(1).drafts.len(), unsent(1).actions), (0, 0));
+}
+
+#[tokio::test]
+async fn a_removed_account_is_gone_and_the_other_works_on() {
+    use roligmail_core::auth::{MemoryStore, SecretStore};
+    for n in [1, 2] {
+        let w = Window::new();
+        w.draft(1);
+        w.draft(2);
+        let keys = Arc::new(MemoryStore::default());
+        for m in [1, 2] {
+            let key = format!("app_password:user{m}@example.com");
+            keys.set(&key, "secret").unwrap();
+        }
+        // A command that is still at work when the removal starts.
+        let busy = w.svc(n);
+        let db = busy.db_path();
+        let there = db.clone();
+        let work = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            busy.add_inline_image(b"\x89PNG\r\n\x1a\n").unwrap();
+            there.exists()
+        });
+        w.state().remove(no(n), keys.clone()).await.unwrap();
+        assert!(work.await.unwrap(), "it could end first");
+
+        assert!(!db.exists() && !db.with_file_name("blobs").exists());
+        let gone = Err("signed-out".to_owned());
+        let trash = |m| c::act(w.state(), m, ScopeName::Mail, ActionName::Trash).map(drop);
+        assert_eq!(trash(mail(n, BOTH)), gone);
+        assert!(c::unsent(w.state(), no(n)).is_err());
+
+        let left = c::accounts(w.state());
+        assert_eq!(left.len(), 1);
+        assert!(left[0].open && left[0].number == no(other(n)));
+        assert_eq!(w.drafts(other(n)), [format!("Draft of {}", other(n))]);
+        assert!(trash(mail(other(n), BOTH)).is_ok());
+        let kept = |m: u32| keys.get(&format!("app_password:user{m}@example.com"));
+        assert_eq!(kept(n).unwrap(), None);
+        assert!(kept(other(n)).unwrap().is_some());
+    }
+}
+
+#[tokio::test]
+async fn an_account_that_is_not_open_is_listed_and_can_be_removed() {
+    use roligmail_core::auth::MemoryStore;
+    let w = Window::new();
+    let dir = w.state().data_dir().to_path_buf();
+    drop(service(&dir, 3));
+    let open = || -> Vec<bool> { c::accounts(w.state()).iter().map(|a| a.open).collect() };
+    assert_eq!(open(), [true, true, false]);
+    let state = w.state();
+    let keys = Arc::new(MemoryStore::default());
+    state.remove(no(3), keys.clone()).await.unwrap();
+    assert_eq!(open(), [true, true]);
+    assert!(state.remove(no(3), keys).await.is_err());
 }

@@ -75,7 +75,7 @@ the model provider of the client.
   19% had such words, mostly the preview line of a newsletter.
 - Removing invisible characters also splits some emoji sequences and drops the
   zero-width non-joiner that some scripts use.
-- One account, like the app today.
+- The first account only, also when the app has more. Changes in step 5 of [F7](f7-accounts.md).
 
 ## Test plan
 

@@ -71,7 +71,7 @@ beforeEach(() => {
   // jsdom lays nothing out, and the list shows only rows that fit its height.
   vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(600);
   vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(340);
-  vi.spyOn(api, 'account').mockResolvedValue({ number: 1, email: 'u@example.com' });
+  vi.spyOn(api, 'accounts').mockResolvedValue([{ number: 1, email: 'u@example.com', open: true }]);
   vi.spyOn(api, 'settings').mockResolvedValue([{ ...defaults, appearance: look }, { login: false, loginPossible: false, language: 'en' }]);
   vi.spyOn(api, 'health').mockResolvedValue({
     lastSuccessAt: null,
@@ -171,7 +171,7 @@ test('the_unread_filter_keeps_what_is_read_until_it_is_off', async () => {
   await flush();
   expect(act).toHaveBeenLastCalledWith('3', 'mail', 'mark_read');
   const [, changed] = vi.mocked(onEvent).mock.calls.filter((c) => c[0] === 'threads-changed').at(-1)!;
-  changed(null as never);
+  changed({ account: 1 });
   await later(1000);
   expect(api.listThreads).toHaveBeenLastCalledWith('primary', null, 100, ['2', '3']);
 
