@@ -11,11 +11,11 @@
 # user. What is signed gets installed, so give it only files that you built
 # yourself from the same commit.
 #
-# Once, before the first release:
+# The key was made with
 #   ssh-keygen -t ed25519 -C roligmail-update -f ~/.ssh/roligmail_update
-#   cp ~/.ssh/roligmail_update.pub scripts/update.pub    # and commit this file
-# Keep a copy of the private key in a safe place. Without it, installed versions
-# accept no more updates and need a new download by hand.
+# and scripts/update.pub is its public half. Keep a copy of the private key in a
+# safe place. Without it, installed versions accept no more updates and need a new
+# download by hand.
 set -e
 version=$1
 key=${ROLIGMAIL_UPDATE_KEY_FILE:-$HOME/.ssh/roligmail_update}
@@ -33,7 +33,7 @@ for file; do cp "$file" "$work/files/"; done
 cd "$root"
 
 [ "$(uname)" = Darwin ] || fail "The Mac app can only be built on a Mac"
-[ -f scripts/update.pub ] || fail "scripts/update.pub is missing; the start of this file says how to make it"
+[ -f scripts/update.pub ] || fail "scripts/update.pub is missing"
 public=$(cut -d ' ' -f 2 scripts/update.pub)
 [ "$(ssh-keygen -y -f "$key" | cut -d ' ' -f 2)" = "$public" ] || fail "$key does not belong to scripts/update.pub"
 [ -z "$(git status --porcelain)" ] || fail "There are changes that are not committed"
