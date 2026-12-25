@@ -4,7 +4,7 @@ export interface Part {
   kind: 'name' | 'fact' | null;
 }
 
-const NUMBER = String.raw`[$€£₺]?\d(?:[\d.,:/-]*\d)?(?:\s?(?:%|€|₺|kr|TL|am|pm)(?![\p{L}\p{N}]))?`;
+const NUMBER = String.raw`[$€£₺]?\d(?:[\d.,:/-]*\d)?(?:\p{L}+|\s?(?:%|€|₺|kr|TL|am|pm)(?![\p{L}\p{N}]))?`;
 const NAME = String.raw`\p{Lu}[\p{L}\p{N}]*(?:[.&'’-][\p{L}\p{N}]+)*`;
 /** Names and numbers with only a space between them count as one: "25 March 2026". */
 const KEY = new RegExp(String.raw`(?<![\p{L}\p{N}])(?:${NUMBER}|${NAME})(?: (?:${NUMBER}|${NAME}))*`, 'gu');
