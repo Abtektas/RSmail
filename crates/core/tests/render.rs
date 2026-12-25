@@ -183,6 +183,27 @@ fn the_content_of_noscript_is_content_not_markup_as_text() {
 }
 
 #[test]
+fn the_title_of_the_page_is_not_shown() {
+    let shown = |html: &str| {
+        let r = render(&html_mail(html.into()), 1, &BLOCK);
+        let body = r.html.split_once("<body>").unwrap().1;
+        body.split_once("<script>").unwrap().0.to_owned()
+    };
+    let body = shown(
+        "<html><head><TITLE lang=\"en\">Issue &amp; 3</Title ></head>\
+         <body><p title=\"tip\">text</p><title>again</title><p>end</p></body></html>",
+    );
+    for gone in ["Issue", "again"] {
+        assert!(!body.contains(gone), "{gone} in {body}");
+    }
+    for kept in ["title=\"tip\"", "text", "<p>end</p>"] {
+        assert!(body.contains(kept), "missing {kept} in {body}");
+    }
+    // The whole mail is in this title.
+    assert!(shown("<title>Issue 3<p>text</p>").contains("text"));
+}
+
+#[test]
 fn allowed_images_leave_nothing_to_offer() {
     let parsed = html_mail(
         "<div style=\"background:url(https://e.example/b.png)\" background=\"https://e.example/c.png\">\

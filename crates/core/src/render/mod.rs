@@ -278,7 +278,7 @@ fn sanitize(html: &str, parts: &[PartInfo], gm_msgid: u64, policy: RemotePolicy)
     let removed = Arc::new(Mutex::new(0u32));
     let proxied = Arc::new(Mutex::new(Vec::<String>::new()));
     let (r, p) = (removed.clone(), proxied.clone());
-    let mut builder = ammonia::Builder::default();
+    let mut builder = cleaner(html);
     builder.attribute_filter(move |el, attr, val| match attr {
         "style" => {
             let (css, n) = strip_remote_css(val);
@@ -340,10 +340,22 @@ fn sanitize(html: &str, parts: &[PartInfo], gm_msgid: u64, policy: RemotePolicy)
     }
 }
 
+/// The default sanitiser, which also drops the text of `<title>`: that names
+/// the page and is no part of it. A title that is never closed holds the rest
+/// of `html`, so its text stays.
+pub(crate) fn cleaner(html: &str) -> ammonia::Builder<'static> {
+    let lower = html.to_ascii_lowercase();
+    let mut builder = ammonia::Builder::default();
+    if lower.rfind("<title") < lower.rfind("</title") {
+        builder.add_clean_content_tags(["title"]);
+    }
+    builder
+}
+
 /// Renames each `<noscript>`. Our parser takes its content for one text, as a
 /// browser that runs scripts does, so the reader would see markup. The scripts
 /// of a mail never run, so its content is ordinary content.
-fn open_noscript(html: &str) -> Cow<'_, str> {
+pub(crate) fn open_noscript(html: &str) -> Cow<'_, str> {
     const NAME: &str = "noscript";
     let lower = html.to_ascii_lowercase();
     let mut out = String::new();

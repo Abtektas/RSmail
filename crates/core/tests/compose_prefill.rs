@@ -198,6 +198,22 @@ fn a_quoted_mail_keeps_its_look() {
 }
 
 #[test]
+fn the_title_of_a_page_is_not_quoted() {
+    let html = "<head><title>Issue 3</title></head><p>text</p>";
+    for clean in [clean_quoted(html), clean_with_cids(html).0] {
+        assert_eq!(clean, "<p>text</p>");
+    }
+}
+
+#[test]
+fn the_content_of_noscript_is_quoted_as_content() {
+    let html = "<p>a</p><noscript><b>shown</b><script>alert(1)</script></noscript>";
+    for clean in [clean_quoted(html), clean_with_cids(html).0] {
+        assert_eq!(clean, "<p>a</p><b>shown</b>");
+    }
+}
+
+#[test]
 fn a_quoted_mail_loads_nothing_and_stays_in_its_place() {
     for css in [
         "background:url(https://x.com/a.png)",

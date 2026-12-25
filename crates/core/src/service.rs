@@ -752,8 +752,11 @@ where
         let parsed = self.get_message_body(gm_msgid).await?;
         let text = match (parsed.text, parsed.html) {
             (Some(text), _) if !text.trim().is_empty() => text,
-            (_, Some(html)) => mail_text(&ammonia::clean(&html), 100)
-                .map_err(|_| CoreError::Parse("html of a mail".into()))?,
+            (_, Some(html)) => {
+                let html = render::open_noscript(&html);
+                mail_text(&render::cleaner(&html).clean(&html).to_string(), 100)
+                    .map_err(|_| CoreError::Parse("html of a mail".into()))?
+            }
             (text, None) => text.unwrap_or_default(),
         };
         Ok((self.get_message(gm_msgid)?, text))
