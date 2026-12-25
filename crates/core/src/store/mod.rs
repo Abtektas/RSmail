@@ -1088,7 +1088,20 @@ impl Store {
         after: Option<ThreadCursor>,
         limit: u32,
     ) -> Result<Vec<ThreadSummary>> {
-        threads::list(&self.conn, acct, &view, after, limit)
+        threads::list(&self.conn, acct, &view, None, after, limit)
+    }
+
+    /// Like [`Store::list_threads`], but only the conversations with unread
+    /// mail, and those of `keep` (read meanwhile) that are still in `view`.
+    pub fn list_unread_threads(
+        &self,
+        acct: AccountId,
+        view: View,
+        keep: &[u64],
+        after: Option<ThreadCursor>,
+        limit: u32,
+    ) -> Result<Vec<ThreadSummary>> {
+        threads::list(&self.conn, acct, &view, Some(keep), after, limit)
     }
 
     /// Unread conversations in `view`, for the sidebar and tab counts.
@@ -1134,6 +1147,16 @@ impl Store {
         } else {
             ""
         };
+        let unread = if q.unread {
+            "AND (m.flags & 1) = 0"
+        } else {
+            ""
+        };
+        let starred = if q.starred {
+            "AND (m.flags & 2) <> 0"
+        } else {
+            ""
+        };
         // Inside the search for the best message of a thread: one in Trash
         // must not hide another that matches.
         let place = match q.place {
@@ -1156,7 +1179,8 @@ impl Store {
                        SELECT m.*, f.rank AS rk,
                               row_number() OVER (PARTITION BY m.gm_thrid ORDER BY f.rank) AS rn
                        FROM messages_fts f JOIN messages m ON m.id = f.rowid
-                       WHERE messages_fts MATCH ?1 AND m.account_id = ?2 {att} {place}) m
+                       WHERE messages_fts MATCH ?1 AND m.account_id = ?2
+                         {att} {unread} {starred} {place}) m
                      WHERE rn = 1 ORDER BY rk LIMIT ?3"
                 ),
                 vec![
@@ -1170,7 +1194,8 @@ impl Store {
                     "SELECT {HIT_COLS} FROM (
                        SELECT m.*, row_number() OVER (PARTITION BY m.gm_thrid
                                                       ORDER BY m.internal_date DESC) AS rn
-                       FROM messages m WHERE m.account_id = ?1 {att} {place}) m
+                       FROM messages m WHERE m.account_id = ?1
+                         {att} {unread} {starred} {place}) m
                      WHERE rn = 1 ORDER BY m.internal_date DESC LIMIT ?2"
                 ),
                 vec![Value::Integer(acct), Value::Integer(limit.into())],

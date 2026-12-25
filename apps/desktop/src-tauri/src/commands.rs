@@ -115,18 +115,30 @@ pub fn unread_counts(state: State<'_, AppState>) -> CmdResult<dto::Counts> {
     })
 }
 
-/// One keyset page of the thread list, newest first. Local only.
+/// One keyset page of the thread list, newest first. Local only. With
+/// `unread`, only conversations with unread mail, and those named in it.
 #[tauri::command]
 pub fn list_threads(
     state: State<'_, AppState>,
     view: dto::ViewName,
     cursor: Option<dto::Cursor>,
     limit: u32,
+    unread: Option<Vec<String>>,
 ) -> CmdResult<Vec<dto::Thread>> {
     let after = cursor.map(TryInto::try_into).transpose()?;
-    let rows = svc(&state)?
-        .list_threads(view.into(), after, limit.min(1000))
-        .map_err(err)?;
+    let (view, limit) = (view.into(), limit.min(1000));
+    let svc = svc(&state)?;
+    let rows = match unread {
+        Some(keep) => {
+            let keep = keep
+                .iter()
+                .map(|id| dto::parse_id(id))
+                .collect::<CmdResult<Vec<_>>>()?;
+            svc.list_unread_threads(view, &keep, after, limit)
+        }
+        None => svc.list_threads(view, after, limit),
+    }
+    .map_err(err)?;
     log_first_list();
     Ok(rows.into_iter().map(Into::into).collect())
 }

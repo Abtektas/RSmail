@@ -357,8 +357,9 @@ export const api = {
     invoke<string>('sign_in_app_password', { email, password }),
   health: () => invoke<Health>('health'),
   unreadCounts: () => invoke<Counts>('unread_counts'),
-  listThreads: (view: View, cursor: Cursor | null, limit: number) =>
-    invoke<Thread[]>('list_threads', { view, cursor, limit }),
+  /** With `unread`, only conversations with unread mail, and those named in it. */
+  listThreads: (view: View, cursor: Cursor | null, limit: number, unread: Id[] | null) =>
+    invoke<Thread[]>('list_threads', { view, cursor, limit, unread }),
   getThread: (thrid: Id) => invoke<ThreadDetail>('get_thread', { thrid }),
   star: (msgid: Id, on: boolean) => invoke<void>('star', { msgid, on }),
   act: (thrid: Id, scope: Scope, action: ActionName) => invoke<Id[]>('act', { thrid, scope, action }),

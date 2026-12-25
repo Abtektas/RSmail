@@ -113,6 +113,8 @@ export const strings = {
   },
   noSubject: '(no subject)',
   emptyView: 'Nothing here.',
+  onlyUnread: 'Only unread mail',
+  noUnread: 'No unread mail.',
   nothingOpen: 'Choose a mail to read it.',
   today: 'Today',
   yesterday: 'Yesterday',

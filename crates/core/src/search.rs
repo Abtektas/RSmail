@@ -114,6 +114,10 @@ pub struct Query {
     pub to: Vec<String>,
     pub subject: Vec<String>,
     pub has_attachment: bool,
+    /// From `is:unread`.
+    pub unread: bool,
+    /// From `is:starred`.
+    pub starred: bool,
     /// From `in:spam`, `in:trash` or `in:anywhere`.
     pub place: Place,
     /// Contains an operator only Gmail understands: skip local search.
@@ -185,6 +189,12 @@ pub fn parse_query(q: &str) -> Query {
             Some((op, val)) if op == "has" && val.eq_ignore_ascii_case("attachment") => {
                 out.has_attachment = true
             }
+            Some((op, val)) if op == "is" && val.eq_ignore_ascii_case("unread") => {
+                out.unread = true
+            }
+            Some((op, val)) if op == "is" && val.eq_ignore_ascii_case("starred") => {
+                out.starred = true
+            }
             Some((op, val)) if op == "in" && place(val).is_some() => {
                 out.place = place(val).unwrap_or_default()
             }
@@ -216,6 +226,8 @@ impl Query {
             && self.to.is_empty()
             && self.subject.is_empty()
             && !self.has_attachment
+            && !self.unread
+            && !self.starred
             && matches!(self.place, Place::Mail | Place::Anywhere)
             && !self.server_only
     }

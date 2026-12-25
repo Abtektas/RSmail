@@ -18,8 +18,9 @@ const INSTRUCTIONS: &str = "Read-only access to the user's mail as synced on thi
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct SearchArgs {
-    /// Words, "phrases", from:, to:, subject:, has:attachment. With
-    /// `include_spam_trash` also in:spam and in:trash, for that folder alone.
+    /// Words, "phrases", from:, to:, subject:, has:attachment, is:unread,
+    /// is:starred. With `include_spam_trash` also in:spam and in:trash, for
+    /// that folder alone.
     query: String,
     /// Hits to return: 20 by default, at most 50.
     limit: Option<u32>,

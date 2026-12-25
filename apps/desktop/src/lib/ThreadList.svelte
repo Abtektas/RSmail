@@ -58,6 +58,12 @@
   const now = $derived(new Date($today));
   let generation = 0;
 
+  const inbox = $derived(isInboxView(view));
+  let unreadOnly = $state(false);
+  const filtered = $derived(inbox && unreadOnly);
+  /** Read while the filter is on: they stay until it is off. */
+  const kept = new Set<Id>();
+
   const virtualizer = createVirtualizer<HTMLDivElement, HTMLDivElement>({
     count: 0,
     getScrollElement: () => scroller,
@@ -128,13 +134,22 @@
     return 0;
   }
 
+  function fetchRows(after: Thread | undefined, n: number): Promise<Thread[]> {
+    const cursor = after ? { lastDate: after.lastDate, thrid: after.thrid } : null;
+    return api.listThreads(view, cursor, n, filtered ? [...kept] : null);
+  }
+
+  // Opening a mail marks it as read.
+  $effect(() => {
+    if (openId && filtered && rows.some((t) => t.thrid === openId)) kept.add(openId);
+  });
+
   async function loadMore() {
     if (loading || done) return;
     loading = true;
     const gen = generation;
-    const last = rows.at(-1);
     try {
-      const page = await api.listThreads(view, last ? { lastDate: last.lastDate, thrid: last.thrid } : null, PAGE);
+      const page = await fetchRows(rows.at(-1), PAGE);
       if (gen !== generation) return;
       rows = rows.concat(page);
       done = page.length < PAGE;
@@ -143,10 +158,13 @@
     }
   }
 
-  // A new view starts from the top.
+  // A new view starts from the top. The filter ends with the Inbox.
   $effect(() => {
     view;
+    filtered;
     untrack(() => {
+      if (!inbox) unreadOnly = false;
+      kept.clear();
       generation++;
       opening.cancel();
       rows = [];
@@ -171,7 +189,7 @@
     const n = Math.max(PAGE, Math.min(rows.length, lastVisible + 50));
     const keep = rows[selected]?.thrid;
     const gen = ++generation;
-    api.listThreads(view, null, n).then((fresh) => {
+    fetchRows(undefined, n).then((fresh) => {
       if (gen !== generation) return;
       rows = fresh;
       done = fresh.length < n;
@@ -212,6 +230,7 @@
 
   async function act(t: Thread, action: ActionName) {
     menu = null;
+    if (action === 'mark_read' && filtered) kept.add(t.thrid);
     const ok = await performReporting(t.thrid, scope, action, t.subject || strings.noSubject);
     if (!ok) return;
     if (t.thrid === openId && (action === 'delete_forever' || removesRow(view, action))) onclosed();
@@ -231,15 +250,13 @@
     e.preventDefault();
     menu = { x: e.clientX, y: e.clientY, thread: t };
   }
-
-  const inbox = $derived(isInboxView(view));
 </script>
 
 <svelte:window {onkeydown} />
 
 <div class="list" class:hidden={!active}>
   <div class="head" data-tauri-drag-region>
-    <h1>{inbox ? strings.views.inbox : strings.views[view]}</h1>
+    <h1>{filtered ? strings.unread : inbox ? strings.views.inbox : strings.views[view]}</h1>
     {#if inbox}
       <div class="tabs" role="tablist">
         <button role="tab" aria-selected={view === 'primary'} onclick={() => onview('primary')}>
@@ -250,11 +267,14 @@
           {#if counts?.promotions}<small class="tabular">{counts.promotions}</small>{/if}
         </button>
       </div>
+      <button class="ic filter" aria-pressed={unreadOnly} title={strings.onlyUnread} aria-label={strings.onlyUnread} onclick={() => (unreadOnly = !unreadOnly)}>
+        <Icon name="filter" />
+      </button>
     {/if}
   </div>
   <div class="scroll" bind:this={scroller}>
     {#if done && rows.length === 0}
-      <p class="empty">{strings.emptyView}</p>
+      <p class="empty">{filtered ? strings.noUnread : strings.emptyView}</p>
     {/if}
     <div class="inner" style:height="{$virtualizer.getTotalSize()}px">
       {#each $virtualizer.getVirtualItems() as place (keyAt(place.index))}
@@ -329,6 +349,7 @@
 <style>
   .list {
     flex: 1;
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
     min-height: 0;
@@ -340,12 +361,12 @@
     flex: none;
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 12px;
+    gap: 8px;
     height: 46px;
     padding: 0 14px 0 20px;
   }
   h1 {
+    flex: 1;
     margin: 0;
     font-size: 21px;
     font-weight: 700;
@@ -378,6 +399,18 @@
     margin-left: 3px;
     font-size: 11.5px;
     color: var(--mute);
+  }
+  /* The heading needs the room of the count. */
+  @container (max-width: 355px) {
+    h1 {
+      font-size: 18px;
+    }
+    .tabs button {
+      padding: 0 8px;
+    }
+    .tabs small {
+      display: none;
+    }
   }
   .scroll {
     flex: 1;
@@ -530,6 +563,13 @@
   .ic:hover {
     background: var(--field);
     color: var(--ink);
+  }
+  .filter {
+    flex: none;
+  }
+  .filter[aria-pressed='true'] {
+    background: var(--accbg);
+    color: var(--accink);
   }
   .ic.starred {
     color: var(--star);

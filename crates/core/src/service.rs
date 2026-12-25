@@ -425,6 +425,18 @@ where
         self.lock().list_threads(self.acct, view, after, limit)
     }
 
+    /// See [`Store::list_unread_threads`].
+    pub fn list_unread_threads(
+        &self,
+        view: View,
+        keep: &[u64],
+        after: Option<ThreadCursor>,
+        limit: u32,
+    ) -> Result<Vec<ThreadSummary>> {
+        self.lock()
+            .list_unread_threads(self.acct, view, keep, after, limit)
+    }
+
     pub fn unread_threads(&self, view: View) -> Result<u32> {
         self.lock().unread_threads(self.acct, view)
     }

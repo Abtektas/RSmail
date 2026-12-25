@@ -166,6 +166,7 @@ pub(super) fn list(
     conn: &Connection,
     acct: AccountId,
     view: &View,
+    unread: Option<&[u64]>,
     after: Option<ThreadCursor>,
     limit: u32,
 ) -> Result<Vec<ThreadSummary>> {
@@ -185,6 +186,13 @@ pub(super) fn list(
             "EXISTS (SELECT 1 FROM messages m
                      WHERE m.account_id = t.account_id AND m.gm_thrid = t.id AND {cond})"
         )
+    };
+    let unread = match unread {
+        Some(keep) => {
+            args.push(Value::Text(serde_json::json!(keep).to_string()));
+            "AND (t.unread_count > 0 OR t.id IN (SELECT value FROM json_each(?)))"
+        }
+        None => "",
     };
     let keyset = match after {
         Some(c) => {
@@ -218,6 +226,7 @@ pub(super) fn list(
          FROM threads t
          WHERE t.account_id = ?
            AND {matches}
+           {unread}
            {keyset}
          ORDER BY t.last_date DESC, t.id DESC
          LIMIT ?"
