@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { typingIn } from './keys';
+  import { appearance } from './appearance';
   import { api, type ActionName, type BodyInfo, type Id, type Message, type Scope, type ThreadDetail } from './api';
   import { performReporting, toolbarActions } from './actions';
   import { ACTION_ICONS } from './actionIcons';
@@ -44,6 +45,7 @@
 
   type Body = { state: 'loading' } | { state: 'failed' } | { state: 'ready'; info: BodyInfo };
 
+  const full = $derived($appearance.mailWidth === 'full');
   let thread = $state<ThreadDetail | null>(null);
   let expanded = $state<Record<string, boolean>>({});
   let bodies = $state<Record<string, Body>>({});
@@ -238,7 +240,7 @@
     {/if}
   </div>
   <div class="scroll" bind:this={scroller}>
-    <div class="page">
+    <div class="page" class:full>
       <h1>{thread?.subject || (thread ? strings.noSubject : '')}</h1>
       {#if subject}<p class="subject" dir="auto">{subject}</p>{/if}
       {#if thread}
@@ -345,7 +347,7 @@
     </div>
   </div>
   {#if answered && !reply}
-    <div class="answer">
+    <div class="answer" class:full>
       <button class="main" onclick={() => startReply('reply')}>
         <Icon name="reply" />
         <span><bdi>{strings.replyTo(senderName(answered.from))}</bdi></span>
@@ -599,6 +601,9 @@
     display: flex;
     gap: 8px;
     padding: 10px 24px 20px;
+  }
+  .full {
+    max-width: none;
   }
   .answer button {
     flex: none;

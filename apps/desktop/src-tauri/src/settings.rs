@@ -91,6 +91,7 @@ pub struct Appearance {
     pub theme: Theme,
     pub density: Density,
     pub text_size: TextSize,
+    pub mail_width: MailWidth,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -109,6 +110,17 @@ pub enum Density {
     #[default]
     Comfortable,
     Compact,
+}
+
+/// How wide an opened mail gets.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum MailWidth {
+    /// Lines that are easy to read: `--reading-width` in `theme.css`.
+    #[default]
+    Comfortable,
+    /// All of the reading pane.
+    Full,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -270,6 +282,14 @@ mod tests {
     }
 
     #[test]
+    fn a_look_saved_before_the_mail_width_is_kept() {
+        let old = r#"{"appearance":{"theme":"dark","density":"compact","textSize":"large"}}"#;
+        let look = serde_json::from_str::<Settings>(old).unwrap().appearance;
+        assert_eq!(look.theme, Theme::Dark);
+        assert_eq!(look.mail_width, MailWidth::Comfortable);
+    }
+
+    #[test]
     fn a_strange_undo_time_is_brought_into_range() {
         let secs = |undo_send_secs| {
             let s = Settings {
@@ -309,10 +329,13 @@ mod tests {
             theme: Theme::Dark,
             density: Density::Compact,
             text_size: TextSize::Large,
+            mail_width: MailWidth::Full,
         };
         assert_eq!(
             serde_json::to_value(a).unwrap(),
-            serde_json::json!({"theme": "dark", "density": "compact", "textSize": "large"})
+            serde_json::json!({
+                "theme": "dark", "density": "compact", "textSize": "large", "mailWidth": "full"
+            })
         );
     }
 }

@@ -125,8 +125,8 @@ accepted. Leave out what you do not want to change.
 | Size in pixels | From | To |
 |---|---|---|
 | `list-width`: widest the list gets | 300 | 560 |
-| `reading-width`: widest a mail gets | 480 | 1200 |
+| `reading-width`: widest a mail gets, unless Mail width is Full width in the settings | 480 | 1200 |
 
 One mistake and Roligmail keeps its own look, with a message on what is wrong.
-Text size and row density are in the settings, not here. A mail keeps its own
-text colours, so keep `bg` light in `[light]` and dark in `[dark]`.
+Text size, row density and full width are in the settings, not here. A mail
+keeps its own text colours, so keep `bg` light in `[light]` and dark in `[dark]`.
