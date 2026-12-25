@@ -27,8 +27,7 @@ As of 2026-12-25, for contributors and for agents that work on the code. What is
 
 | What | State |
 |---|---|
-| S/MIME: read, sign and encrypt mail with a key on a smart card (PKCS#11, for example OpenSC) | No pull request yet |
-| Updating the app with one click | [Pull request 70](https://github.com/Abtektas/Roligmail/pull/70) |
+| S/MIME: read, sign and encrypt mail with a key on a smart card (PKCS#11, for example OpenSC) | [Pull request 72](https://github.com/Abtektas/Roligmail/pull/72) |
 | A Linux package to download | CI builds a `.deb`; none is published |
 
 ### Planned
@@ -37,10 +36,11 @@ As of 2026-12-25, for contributors and for agents that work on the code. What is
 |---|---|
 | One inbox and one search for all accounts | [F7, step 4](f7-accounts.md#steps) |
 | MCP server and `mailctl` for all accounts, not only the first | [F7, step 5](f7-accounts.md#steps) |
-| Translation and summaries on Linux, with a model on the user's own computer | [F6](f6-local-llm.md); the plan is in [pull request 68](https://github.com/Abtektas/Roligmail/pull/68) |
+| Translation and summaries on Linux, with a model on the user's own computer | [F6](f6-local-llm.md#linux-translation-and-summaries) |
 | Measuring the summaries again with new mails, before a release | [F6](f6-local-llm.md#first-version-on-the-mac) |
 | Sorting mail into categories and search by meaning, with a local model. Models were measured; nothing is built | [Design §13](2026-12-10-gmail-client-design.md#13-extension-points-built-today-used-later) |
 | Removing Roligmail's own old draft versions from Gmail's Trash. Test T6 has to pass first | [F3b §10](f3b-gmail-drafts.md#10-what-is-left) |
+| The first release, and with it the first real update of an installed Mac app | `scripts/release.sh`, which has never run; [Updates](../README.md#updates) |
 | A signed and notarised Mac download | Needs a Developer ID certificate, which the maintainer decides on |
 
 ### Wanted, without a plan
