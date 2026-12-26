@@ -14,6 +14,7 @@ body:
       options:
         - Desktop app
         - mailctl
+        - MCP server
         - Not sure
     validations:
       required: true
@@ -35,17 +36,17 @@ body:
     validations:
       required: true
   - type: input
-    id: commit
+    id: version
     attributes:
-      label: Roligmail commit
-      description: Output of `git rev-parse --short HEAD`.
+      label: Roligmail version
+      description: Shown under Diagnostics. If you built it yourself, the output of `git rev-parse --short HEAD`.
     validations:
       required: true
   - type: input
-    id: macos
+    id: system
     attributes:
-      label: macOS version and Mac type
-      placeholder: macOS version, Apple silicon or Intel
+      label: Operating system
+      placeholder: macOS version and Apple silicon or Intel, or Linux distribution and desktop
     validations:
       required: true
   - type: textarea

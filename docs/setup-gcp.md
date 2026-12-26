@@ -13,7 +13,7 @@ The project ID differs for every installation. Use your own project.
    - Accept the User Data Policy and click **Create**.
 4. Audience → Test users → **Add users** and add your own address.
    - The app stays in **Testing** mode, so the refresh token expires after 7 days.
-   - Moving to production ("Publish app") requires homepage and privacy policy URLs on the Branding page. This step is planned for F4.
+   - Moving to production ("Publish app") requires homepage and privacy policy URLs on the Branding page.
 5. Clients → Create client:
    - Type: **Desktop app**
    - Name: `mailclient-desktop`
