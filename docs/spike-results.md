@@ -1,6 +1,6 @@
 # F0 spike results
 
-The spikes ran on 2026-12-10 against the user's real Gmail account, using `spikes/imap_probe`. Mutations touched only a self-sent probe message, matched by its own Message-ID.
+The spikes ran on 2026-12-10 against the user's real Gmail account, using a small program, `spikes/imap_probe`. That program and `spikes/tauri_render` (S5 to S7) were removed on 2026-12-26; they are in the history of the repository. Mutations touched only a self-sent probe message, matched by its own Message-ID.
 
 ## S1: post-auth CAPABILITY
 

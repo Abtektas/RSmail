@@ -38,10 +38,11 @@ Open an issue before a larger change, so that nobody does the work twice.
 | `crates/core` | Sync, storage, search and mail parsing; no UI dependency |
 | `crates/apple-bridge` | On-device translation and language detection of macOS; answers "unsupported" elsewhere |
 | `apps/mailctl` | Command-line interface to the core |
+| `apps/mcp` | Read-only MCP server over the synced mail |
 | `apps/desktop` | Svelte frontend of the desktop app |
 | `apps/desktop/src-tauri` | Tauri backend of the desktop app |
-| `docs` | Design document, roadmap and setup guide |
-| `spikes` | Early experiments, outside the Cargo workspace |
+| `docs` | Design document, roadmap, a plan for each phase and guides |
+| `scripts` | Building, signing and releasing the app |
 
 ## Set up a Google OAuth client
 
