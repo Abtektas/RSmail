@@ -27,7 +27,7 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::pki_types::ServerName;
-use tokio_rustls::rustls::{ClientConfig, RootCertStore};
+use tokio_rustls::rustls::{ClientConfig, RootCertStore, crypto::aws_lc_rs};
 
 const HOST: &str = "imap.gmail.com";
 const PORT: u16 = 993;
@@ -92,7 +92,9 @@ impl GmailSession {
     async fn sign_in(email: &str, credential: Credential) -> Result<GmailSession> {
         let mut roots = RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let config = ClientConfig::builder()
+        let config = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .expect("the provider has ciphers for these versions")
             .with_root_certificates(roots)
             .with_no_client_auth();
         let tcp = TcpStream::connect((HOST, PORT)).await?;

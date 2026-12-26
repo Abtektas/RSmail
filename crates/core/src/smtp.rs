@@ -166,8 +166,9 @@ mod tests {
     use super::*;
 
     /// Exactly one rustls crypto provider must be compiled in: with two,
-    /// building any TLS config (SMTP and IMAP alike) panics at runtime.
+    /// building a TLS config that takes the default one panics at runtime.
     #[test]
+    #[expect(deprecated, reason = "it panics with two providers, which is what is tested")]
     fn tls_configs_build() {
         assert!(AsyncSmtpTransport::<Tokio1Executor>::relay(SMTP_HOST).is_ok());
         let _ = tokio_rustls::rustls::ClientConfig::builder();
