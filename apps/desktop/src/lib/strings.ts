@@ -449,7 +449,6 @@ export const strings = {
   discardBody: 'The text and attachments will be deleted here. The copy on the mail server moves to Trash.',
   discard: 'Discard',
   closeComposer: 'Save and close',
-  savedDraft: 'Draft saved',
   drafts: 'Drafts',
   noDrafts: 'No drafts.',
   notInGmail: 'Not on the mail server yet',

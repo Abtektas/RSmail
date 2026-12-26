@@ -15,7 +15,7 @@ export interface SearchState {
   serverFailed: boolean;
 }
 
-export const LIMIT = 50;
+const LIMIT = 50;
 
 /**
  * Operators only Gmail understands; mirrors `SERVER_OPS` in

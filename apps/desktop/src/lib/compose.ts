@@ -56,7 +56,7 @@ export function encodedSize(d: DraftDto): number {
 }
 
 /** Starts the quoted original in a reply or forward (set by the core). */
-export const QUOTE_MARK = '<!--rsmail-quote-->';
+const QUOTE_MARK = '<!--rsmail-quote-->';
 
 /**
  * The typed part and the quoted original. The quote stays out of the
