@@ -65,7 +65,7 @@
   </button>
 {/snippet}
 
-<nav class:linux data-tauri-drag-region>
+<nav class={{ linux }} data-tauri-drag-region>
   {#if accounts.length > 1}
     <div class="accounts" role="group" aria-label={strings.accounts.title}>
       {#each accounts as a (a.number)}
@@ -94,9 +94,7 @@
   <div class="rest" data-tauri-drag-region></div>
   {@render item('settings', strings.settings, page === 'settings', onsettings)}
   <button
-    class="item health"
-    class:off={!!health && !health.connected}
-    class:warn={!!health?.warning || !!health?.problem}
+    class={['item health', { off: !!health && !health.connected, warn: !!health?.warning || !!health?.problem }]}
     aria-current={page === 'diagnostics' ? 'page' : undefined}
     title={status ? `${strings.diagnostics}: ${status}` : strings.diagnostics}
     onclick={ondiagnostics}

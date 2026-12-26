@@ -3,7 +3,7 @@ import { actionError } from './actions';
 import { api, type Id } from './api';
 import { strings } from './strings';
 
-export const TOAST_MS = 5000;
+const TOAST_MS = 5000;
 
 /** `token` undoes a mailbox action; `undo` undoes anything else (a send). */
 export type ToastState = { text: string; token: Id[] | null; undo?: () => Promise<void> } | null;

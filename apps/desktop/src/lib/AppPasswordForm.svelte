@@ -43,13 +43,13 @@
   {:else}
     <label>
       {text.email}
-      <input type="text" inputmode="email" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder={text.emailExample} required bind:value={typed} use:focus />
+      <input type="text" inputmode="email" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder={text.emailExample} required bind:value={typed} {@attach focus} />
     </label>
   {/if}
   <label>
     {text.password}
     {#if again}
-      <input type="password" autocomplete="off" aria-describedby="app-password-help" required bind:value={password} use:focus />
+      <input type="password" autocomplete="off" aria-describedby="app-password-help" required bind:value={password} {@attach focus} />
     {:else}
       <input type="password" autocomplete="off" aria-describedby="app-password-help" required bind:value={password} />
     {/if}

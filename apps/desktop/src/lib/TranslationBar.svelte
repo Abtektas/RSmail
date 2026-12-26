@@ -112,7 +112,7 @@
 <svelte:window onfocus={() => offer && !offer.installed && look()} />
 
 {#if offer}
-  {@const language = languageName(offer.source)}
+  {const language = $derived(languageName(offer.source))}
   <div class="notice" role="status" bind:this={bar}>
     <Icon name="language" />
     {#if !offer.installed}

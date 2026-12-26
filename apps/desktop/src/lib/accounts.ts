@@ -27,7 +27,7 @@ function named(subjects: string[]): string {
   return first.join(', ') + (more ? strings.accounts.andMore(more) : '');
 }
 
-export function removalText(email: string, left: Unsent | null): string {
+function removalText(email: string, left: Unsent | null): string {
   const text = strings.accounts;
   if (!left) return `${text.removeBody(email)} ${text.lostUnknown}`;
   const lost = [

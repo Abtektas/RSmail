@@ -1,6 +1,6 @@
 # Gmail Desktop Client: Foundation and Core Analysis
 
-Date: 2026-12-10. Status: draft, folded into the design document.
+Date: 2026-12-10. Status: the first design, kept as a record. Where the code went another way, the newer documents and the [Status](../README.md#status) are right.
 Source tags: **[V]** verified from a primary source or a live test. **[T]** must be tested with a real account.
 
 ## 1. Goals and principles

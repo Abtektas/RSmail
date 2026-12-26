@@ -98,7 +98,7 @@
 
 <!-- bdi: a bidi control in the name must not reorder the address. -->
 {#snippet who(a: string)}
-  {@const { name, address } = addressParts(a)}
+  {const { name, address } = $derived(addressParts(a))}
   {#if name}<bdi>{name}</bdi>{' '}<bdi>&lt;{shownAddress(address)}&gt;</bdi>{:else}<bdi>{shownAddress(address)}</bdi>{/if}
 {/snippet}
 
@@ -106,7 +106,7 @@
   <label for={id}>{label}</label>
   <ul class="chips">
     {#each value as a, i (a + i)}
-      <li class="chip" class:bad={!isAddress(a)}>
+      <li class={['chip', { bad: !isAddress(a) }]}>
         <span>{@render who(a)}</span>
         <button type="button" aria-label={`Remove ${a}`} onclick={() => remove(i)}><Icon name="close" /></button>
       </li>
@@ -130,7 +130,7 @@
           type="button"
           role="option"
           aria-selected={i === active}
-          class:active={i === active}
+          class={{ active: i === active }}
           onmousedown={(e) => e.preventDefault()}
           onclick={() => commit(s)}>{@render who(s)}</button
         >

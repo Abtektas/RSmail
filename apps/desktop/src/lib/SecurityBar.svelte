@@ -62,7 +62,7 @@
     <button disabled={busy} onclick={() => unlock(true)}>{busy ? text.reading : text.open}</button>
   </div>
 {:else}
-  <div class="notice" class:bad>
+  <div class={['notice', { bad }]}>
     <Icon name={bad || security.problem ? 'warning' : security.encrypted ? 'lock' : 'seal'} />
     <span>
       {#if security.problem}

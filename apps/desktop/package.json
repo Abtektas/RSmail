@@ -12,23 +12,22 @@
     "tauri": "tauri"
   },
   "dependencies": {
-    "@tanstack/svelte-virtual": "^3.13.60",
+    "@tanstack/svelte-virtual": "^3.14.4",
     "@tauri-apps/api": "^2.13.0",
-    "@tauri-apps/plugin-opener": "^2.7.3",
-    "@tiptap/core": "3.35.2",
-    "@tiptap/extension-image": "3.35.2",
-    "@tiptap/pm": "3.35.2",
-    "@tiptap/starter-kit": "3.35.2"
+    "@tiptap/core": "3.35.3",
+    "@tiptap/extension-image": "3.35.3",
+    "@tiptap/pm": "3.35.3",
+    "@tiptap/starter-kit": "3.35.3"
   },
   "devDependencies": {
-    "@sveltejs/vite-plugin-svelte": "^7.3.3",
-    "@tauri-apps/cli": "^2.13.0",
+    "@sveltejs/vite-plugin-svelte": "^7.4.0",
+    "@tauri-apps/cli": "^2.13.1",
     "@testing-library/svelte": "^5.4.2",
-    "jsdom": "^31.2.0",
-    "svelte": "^5.60.2",
-    "svelte-check": "^4.7.9",
-    "typescript": "^5.9.3",
-    "vite": "^8.4.2",
+    "jsdom": "^31.3.0",
+    "svelte": "^5.63.0",
+    "svelte-check": "^4.8.2",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.6",
     "vitest": "^5.1.2"
   }
 }

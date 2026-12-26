@@ -41,7 +41,7 @@
 
   function modal(node: HTMLDialogElement) {
     node.showModal();
-    return { destroy: () => node.close() };
+    return () => node.close();
   }
 
   $effect(() => {
@@ -58,7 +58,7 @@
 </script>
 
 {#if $current}
-  <dialog use:modal aria-labelledby="command-title" oncancel={(e) => e.preventDefault()}>
+  <dialog {@attach modal} aria-labelledby="command-title" oncancel={(e) => e.preventDefault()}>
     <h2 id="command-title"><bdi>{$current.title}</bdi></h2>
     <div role="status">
       {#if running}
@@ -66,7 +66,7 @@
       {:else if $current.error !== null}
         <p class="warn">{strings.commands.failed($current.error)}</p>
       {:else if $current.output}
-        {@const out = $current.output}
+        {const out = $derived($current.output)}
         {#if !out.ok}<p class="warn">{strings.commands.endedWithError}</p>{/if}
         <!-- Text of a program that read a stranger's mail: never HTML. -->
         {#if out.text.trim()}<pre>{out.text}</pre>{/if}

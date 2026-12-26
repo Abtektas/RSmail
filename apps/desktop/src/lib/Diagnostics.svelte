@@ -143,17 +143,17 @@
         {/if}
       </dd>
       <dt>{text.problem}</dt>
-      <dd class:warn={!!data.health.problem}>
+      <dd class={{ warn: !!data.health.problem }}>
         {data.health.problem ? problemText(data.health.problem) : text.none}
         {#if data.health.problem?.kind === 'signed_out'}
-          {@const again = $openAccounts.find((a) => a.number === account)}
+          {const again = $derived($openAccounts.find((a) => a.number === account))}
           {#if again}<button onclick={() => signingIn.set({ again })}>{strings.signInAgain}</button>{/if}
         {/if}
       </dd>
       <dt>{text.pendingBodies}</dt>
       <dd class="tabular">{data.health.pendingBodies}</dd>
       <dt>{text.notifications}</dt>
-      <dd class:warn={data.notifications === 'denied'}>
+      <dd class={{ warn: data.notifications === 'denied' }}>
         {text.permission[data.notifications]}
         {#if data.notifications === 'denied'}
           <button onclick={() => run(api.openNotificationSettings)}>{text.openSettings}</button>
@@ -179,7 +179,7 @@
           {#each data.actions as a}
             <tr>
               <td>{text.kinds[a.kind] ?? a.kind}</td>
-              <td class:warn={a.failed}>{a.failed ? text.failed : text.pending}</td>
+              <td class={{ warn: a.failed }}>{a.failed ? text.failed : text.pending}</td>
               <td class="tabular" title={formatFullDate(a.createdAt)}>{span(a.createdAt, now) ?? '< 1 min'}</td>
               <td class="tabular">{a.attempts}</td>
               <td class="long">{a.error ?? ''}</td>
@@ -198,7 +198,7 @@
         {#each data.history as e}
           <li>
             <span class="when tabular">{formatFullDate(e.at)}</span>
-            <span class="long" class:warn={!!e.problem}>{eventText(e)}</span>
+            <span class={['long', { warn: !!e.problem }]}>{eventText(e)}</span>
           </li>
         {/each}
       </ol>

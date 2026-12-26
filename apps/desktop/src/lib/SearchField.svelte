@@ -34,8 +34,7 @@
 
 <header data-tauri-drag-region>
   <form
-    class="search"
-    class:on={focused}
+    class={['search', { on: focused }]}
     onsubmit={(e) => {
       e.preventDefault();
       if (value.trim()) onsubmit?.(value.trim());

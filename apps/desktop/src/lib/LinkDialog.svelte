@@ -41,7 +41,7 @@
     <p class="label">{strings.linkAddress}</p>
     <p class="url" dir="ltr">{target.shown}</p>
     <div class="row">
-      <button use:focusCancel onclick={() => onanswer(false)}>{strings.cancel}</button>
+      <button {@attach focusCancel} onclick={() => onanswer(false)}>{strings.cancel}</button>
       <!-- The second click of a double click on the mail link must not open it. -->
       <button bind:this={openButton} onclick={(e) => e.detail <= 1 && onanswer(true)}>{strings.openLink}</button>
     </div>

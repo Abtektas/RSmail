@@ -4,7 +4,7 @@ Design: [2026-12-10-gmail-client-design.md](2026-12-10-gmail-client-design.md). 
 
 | Phase | Deliverable | Exit criterion | Plan | Duration |
 |---|---|---|---|---|
-| **F0 Spikes** | `spikes/imap_probe`, `spikes/tauri_render`, `docs/spike-results.md` | S1–S8 answered, design updated | plan | 1 week |
+| **F0 Spikes** | [Results](spike-results.md) | S1–S8 answered, design updated | plan | 1 week |
 | **F1a Core (headless)** | `crates/core` + `mailctl` command-line tool | `mailctl sync` syncs a real account, `list/show/search` work correctly, new mail shows up within 10 s via IDLE | plan | 3–4 weeks |
 | F1b Reader UI | Tauri shell, thread list, message view, `mail://` scheme, attachments, search | Usable for reading instead of Gmail web | plan, acceptance | 3 weeks |
 | F2 Actions | Op queue, archive, delete, spam, read/unread, undo (star, labels and shortcuts dropped) | The inbox can be managed | plan, acceptance | 2 weeks |
@@ -21,13 +21,7 @@ Rule: every phase starts with its own plan. Plans are written from the actual re
 
 ## Open work
 
-As of 2026-12-25, for contributors and for agents that work on the code. What is not tested and what is known to be wrong stands in the [Status](../README.md#status) of the README and is not repeated here. To take something up, open an issue first, so that nobody does the work twice. When something is finished, take it out here and correct the Status.
-
-### Being built now
-
-| What | State |
-|---|---|
-| A Linux package to download | CI builds a `.deb`; none is published |
+As of 2026-12-26, for contributors and for agents that work on the code. What is not tested and what is known to be wrong stands in the [Status](../README.md#status) of the README and is not repeated here. To take something up, open an issue first, so that nobody does the work twice. When something is finished, take it out here and correct the Status.
 
 ### Planned
 
@@ -57,12 +51,11 @@ As of 2026-12-25, for contributors and for agents that work on the code. What is
 - Close or mark the open mail when it was removed on another device: `update()` in `apps/desktop/src/lib/ThreadView.svelte` does not check for that.
 - Hide the Promotions tab for a Microsoft 365 account: `apps/desktop/src/lib/ThreadList.svelte`.
 - Say so when a search uses a word that Exchange does not know, instead of showing no hits: `kql()` in `crates/core/src/microsoft/mod.rs`.
-- The bug report form asks for a macOS version only, but Roligmail runs on Linux too: `.github/ISSUE_TEMPLATE/bug_report.yml`.
 
-## Public release (before making the repo public)
+## Rules for the public repository
 
 - All docs in English.
 - No credentials, personal data or real mail in the repo or its history (`gitleaks` in CI). The test corpus is synthetic only.
 - README with setup (own GCP client), LICENSE (MIT OR Apache-2.0), SECURITY.md.
-- GitHub Actions: `cargo fmt --check`, `clippy -D warnings`, `cargo test` on macOS, secret scan.
+- GitHub Actions: `cargo fmt --check`, `clippy -D warnings`, `cargo test` on macOS and Linux, a package for Linux, frontend checks, secret scan.
 - Releases that update the app: `scripts/release.sh`, see [Updates](../README.md#updates). 0.1.0 of 2026-12-25 was the first. Open: a Developer ID certificate.

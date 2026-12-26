@@ -262,12 +262,12 @@
     {/if}
   </div>
   <div class="scroll" bind:this={scroller}>
-    <div class="page" class:full>
+    <div class={['page', { full }]}>
       <h1>{thread?.subject || (thread ? strings.noSubject : '')}</h1>
       {#if subject}<p class="subject" dir="auto">{subject}</p>{/if}
       {#if thread}
         {#each thread.messages as m (m.msgid)}
-          {@const body = bodies[m.msgid]}
+          {const body = $derived(bodies[m.msgid])}
           {#if expanded[m.msgid]}
             <section class="msg">
               <header>
@@ -287,8 +287,8 @@
                   <div class="when">
                     <time class="tabular">{formatFullDate(m.date)}</time>
                     {#if stars && !m.draft}
-                      {@const tip = strings.actionTips[m.starred ? 'unstar' : 'star']}
-                      <button class="star" class:starred={m.starred} title={tip} aria-label={tip} onclick={() => star(m)}>
+                      {const tip = $derived(strings.actionTips[m.starred ? 'unstar' : 'star'])}
+                      <button class={['star', { starred: m.starred }]} title={tip} aria-label={tip} onclick={() => star(m)}>
                         <Icon name="star" />
                       </button>
                     {/if}
@@ -315,7 +315,7 @@
                   <button onclick={() => load(m.msgid)}>{strings.retry}</button>
                 </p>
               {:else}
-                {@const security = body.info.security}
+                {const security = $derived(body.info.security)}
                 {#if security}
                   <SecurityBar msgid={m.msgid} {security} onchange={() => load(m.msgid)} />
                 {/if}
@@ -343,8 +343,8 @@
                       {/if}
                     </div>
                   {/if}
-                  {@const show = { plain: !!plain[m.msgid], images: !!images[m.msgid], quotes: !!quotes[m.msgid] }}
-                  {@const shown = translated[m.msgid]}
+                  {const show = $derived({ plain: !!plain[m.msgid], images: !!images[m.msgid], quotes: !!quotes[m.msgid] })}
+                  {const shown = $derived(translated[m.msgid])}
                   {#if !m.draft}
                     <TranslationBar msgid={m.msgid} {show} onshown={(t) => (translated[m.msgid] = t)} />
                   {/if}
@@ -391,7 +391,7 @@
     </div>
   </div>
   {#if answered && !reply}
-    <div class="answer" class:full>
+    <div class={['answer', { full }]}>
       <button class="main" onclick={() => startReply('reply')}>
         <Icon name="reply" />
         <span><bdi>{strings.replyTo(senderName(answered.from))}</bdi></span>

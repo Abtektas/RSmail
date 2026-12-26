@@ -82,8 +82,7 @@
 {#snippet row(h: Hit, i: number)}
   <button
     id="hit-{i}"
-    class="open"
-    class:sel={i === selected}
+    class={['open', { sel: i === selected }]}
     tabindex={i === selected || (selected < 0 && i === 0) ? 0 : -1}
     aria-current={i === selected ? 'true' : undefined}
     onclick={() => {
@@ -103,7 +102,7 @@
   </button>
 {/snippet}
 
-<div class="search" class:hidden={!active} bind:this={scroller}>
+<div class={['search', { hidden: !active }]} bind:this={scroller}>
   <AnswerSlot />
   {#if result}
     {#if result.localPending}

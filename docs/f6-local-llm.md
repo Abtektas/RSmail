@@ -87,7 +87,7 @@ D stays possible as an advanced setting, since the provider is only a URL. It is
 
 ## Linux: translation and summaries
 
-Status: planned on 2026-12-25, not started. The maintainer takes it up after Microsoft 365 mail and S/MIME encryption. Pull requests are welcome before that; open an issue first, so that nobody does the work twice.
+Status: planned on 2026-12-25, not started. Pull requests are welcome at any time; open an issue first, so that nobody does the work twice.
 
 Roligmail runs on Linux, but macOS makes the translations and summaries, so Linux has neither. Both should come from **a model that runs on the user's own computer**. A cloud service would send mail out, which the [rules](#rules-that-stay) exclude.
 

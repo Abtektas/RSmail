@@ -1,5 +1,7 @@
 # F4: daily use (plan)
 
+Status: built. The exit criterion, a week without Gmail in the browser, is open. The text is the plan as it was; since then a settings screen has come.
+
 Scope: notifications, tray, autostart, diagnostics screen, polish.
 Exit criterion ([roadmap](roadmap.md)): Gmail web stays closed for one week.
 Design: [main design](2026-12-10-gmail-client-design.md) §2, §5.2, §11, §15.

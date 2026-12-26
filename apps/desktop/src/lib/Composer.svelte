@@ -439,8 +439,7 @@
 
 <div
   bind:this={root}
-  class="composer"
-  class:inline
+  class={['composer', { inline }]}
   role="dialog"
   tabindex="-1"
   inert={moving}
@@ -606,7 +605,7 @@
         onclick={() => patch({ encrypt: !d.encrypt })}><Icon name="lock" /></button
       >
     {/if}
-    <span class="msg" class:warn={error !== null}>{error ?? problem ?? ''}</span>
+    <span class={['msg', { warn: error !== null }]}>{error ?? problem ?? ''}</span>
     <button class="icon" aria-label={strings.discardDraft} title={strings.discardDraft} onclick={discard}><Icon name="trash" /></button>
   </footer>
 </div>

@@ -86,7 +86,7 @@
         <p class="state">{busy ? strings.summary.busy : strings.summary.failed}</p>
       {/if}
     </div>
-    <small class:off={!text}>{strings.summary.done}</small>
+    <small class={{ off: !text }}>{strings.summary.done}</small>
   </section>
 {/if}
 

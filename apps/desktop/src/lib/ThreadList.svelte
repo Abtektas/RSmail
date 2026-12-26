@@ -254,7 +254,7 @@
 
 <svelte:window {onkeydown} />
 
-<div class="list" class:hidden={!active}>
+<div class={['list', { hidden: !active }]}>
   <div class="head" data-tauri-drag-region>
     <h1>{filtered ? strings.unread : inbox ? strings.views.inbox : strings.views[view]}</h1>
     {#if inbox}
@@ -278,17 +278,14 @@
     {/if}
     <div class="inner" style:height="{$virtualizer.getTotalSize()}px">
       {#each $virtualizer.getVirtualItems() as place (keyAt(place.index))}
-        {@const item = groups.items[place.index]}
+        {const item = $derived(groups.items[place.index])}
         {#if item?.kind === 'day'}
           <h2 style:transform="translateY({place.start}px)" style:height="{HEADING}px">{item.label}</h2>
         {:else if item && rows[item.index]}
-          {@const t = rows[item.index]}
-          {@const current = item.index === selected}
+          {const t = $derived(rows[item.index])}
+          {const current = $derived(item.index === selected)}
           <div
-            class="row"
-            class:u={t.unread}
-            class:sel={current}
-            class:compact
+            class={['row', { u: t.unread, sel: current, compact }]}
             style:transform="translateY({place.start}px)"
             style:height="{place.size}px"
           >
@@ -323,7 +320,7 @@
             </button>
             <div class="acts">
               {#each rowActions(scope, t.unread, t.starred) as a (a)}
-                <button class="ic" class:starred={a === 'unstar'} title={strings.actionTips[a]} aria-label={strings.actionTips[a]} onclick={() => act(t, a)}>
+                <button class={['ic', { starred: a === 'unstar' }]} title={strings.actionTips[a]} aria-label={strings.actionTips[a]} onclick={() => act(t, a)}>
                   <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">{#each ACTION_ICONS[a] as d}<path {d} />{/each}</svg>
                 </button>
               {/each}
@@ -336,7 +333,7 @@
 </div>
 
 {#if menu}
-  {@const m = menu}
+  {const m = $derived(menu)}
   <RowMenu
     x={m.x}
     y={m.y}
