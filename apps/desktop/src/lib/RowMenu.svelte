@@ -40,7 +40,7 @@
 
 <div class="menu" role="menu" bind:this={menu} style:left="{left}px" style:top="{top}px">
   {#each actions as a (a)}
-    <button role="menuitem" class:danger={a === 'delete_forever'} onclick={() => onpick(a)}>
+    <button role="menuitem" class={{ danger: a === 'delete_forever' }} onclick={() => onpick(a)}>
       {strings.actionTips[a]}
     </button>
   {/each}

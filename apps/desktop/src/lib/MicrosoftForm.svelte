@@ -26,7 +26,7 @@
 <form onsubmit={submit}>
   <label>
     {text.client}
-    <input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="microsoft-help" required bind:value={client} use:focus />
+    <input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="microsoft-help" required bind:value={client} {@attach focus} />
   </label>
   <label>
     {text.tenant}

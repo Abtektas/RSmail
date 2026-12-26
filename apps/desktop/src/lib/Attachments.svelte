@@ -27,7 +27,7 @@
 
 <div class="atts">
   {#each items as a (a.idx)}
-    {@const { label, kind } = fileKind(a.name)}
+    {const { label, kind } = $derived(fileKind(a.name))}
     <div class="att">
       {#if a.mime.startsWith('image/') && a.size < THUMB_MAX}
         <button class="thumb" onclick={() => open(a)} aria-label={`${strings.open} ${a.name}`}>

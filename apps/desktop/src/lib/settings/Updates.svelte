@@ -31,7 +31,7 @@
   <h2>{text.title}</h2>
   <Row name={text.version(mac.version)} {note}>
     {#if $newVersion}
-      {@const found = $newVersion}
+      {const found = $derived($newVersion)}
       <button class="plain" disabled={!!$updating} onclick={() => run(() => update(found))}>
         {found.installs ? text.install : text.download}
       </button>

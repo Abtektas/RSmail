@@ -65,7 +65,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 <dialog
-  use:modal
+  {@attach modal}
   aria-label={strings.commands.title}
   {onclose}
   onclick={(e) => e.target === dialog && dialog.close()}

@@ -60,7 +60,7 @@
   {:else if way === 'password'}
     <AppPasswordForm {again} bind:busy={checking} {onsignedin} />
   {:else if ways}
-    <button class="google" onclick={google} aria-disabled={waiting > 0} use:focus>{waiting ? strings.signingIn : strings.signInButton}</button>
+    <button class="google" onclick={google} aria-disabled={waiting > 0} {@attach focus}>{waiting ? strings.signingIn : strings.signInButton}</button>
   {/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   <!-- An account that is here stays with its provider. -->

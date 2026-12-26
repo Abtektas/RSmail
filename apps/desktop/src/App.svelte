@@ -345,8 +345,8 @@
       <Banner failures />
       <UpdateBanner />
       {#key account.number}
-        <div class="panes" class:split>
-          <section class="column" class:covered>
+        <div class={['panes', { split }]}>
+          <section class={['column', { covered }]}>
             <SearchField
               bind:value={query}
               onsubmit={(q) => {
@@ -393,7 +393,7 @@
             </div>
           </section>
           {#if split || open || side}
-            <section class="reading" class:covered={!split && peek}>
+            <section class={['reading', { covered: !split && peek }]}>
               {#if page === 'diagnostics'}
                 {@render top()}
                 <div class="sheet"><Diagnostics /></div>
@@ -424,11 +424,11 @@
 {/if}
 
 {#if $signingIn && account}
-  {@const dialog = $signingIn}
+  {const dialog = $derived($signingIn)}
   <dialog
     class="renew"
     aria-labelledby="renew-title"
-    use:modal
+    {@attach modal}
     onclose={() => signingIn.set(null)}
   >
     <h2 id="renew-title">{dialog.again ? strings.signInAgain : strings.accounts.add}</h2>

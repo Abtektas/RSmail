@@ -80,7 +80,7 @@
       <h2 id="confirm-title">{$pending.q.title}</h2>
       <p>{$pending.q.body}</p>
       <div class="row">
-        <button use:focusCancel onclick={() => answer(false)}>{strings.cancel}</button>
+        <button {@attach focusCancel} onclick={() => answer(false)}>{strings.cancel}</button>
         <button class="danger" bind:this={deleteButton} onclick={() => answer(true)}>{$pending.q.ok}</button>
       </div>
     </div>

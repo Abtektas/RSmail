@@ -46,7 +46,7 @@
 </script>
 
 {#if !failures}
-  <div class="banner" class:calm role="status">{@render children?.()}</div>
+  <div class={['banner', { calm }]} role="status">{@render children?.()}</div>
 {:else if failure}
   <div class="banner" role="status">{failure}</div>
 {/if}

@@ -77,14 +77,14 @@
         {:else}
           <label>
             {text.pin}
-            <input type="password" autocomplete="off" spellcheck="false" bind:value={pin} use:focus />
+            <input type="password" autocomplete="off" spellcheck="false" bind:value={pin} {@attach focus} />
           </label>
           <p>{text.pinNote}</p>
         {/if}
         <div class="row">
           <button type="button" onclick={() => answer(null)}>{strings.cancel}</button>
           {#if $pending.q.pad}
-            <button class="ok" use:focus>{text.ready}</button>
+            <button class="ok" {@attach focus}>{text.ready}</button>
           {:else}
             <button class="ok" aria-disabled={!pin}>{text.unlock}</button>
           {/if}

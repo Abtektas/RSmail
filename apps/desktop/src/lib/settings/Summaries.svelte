@@ -28,7 +28,7 @@
 <svelte:window onfocus={look} />
 
 <Row name={text.model} note={text.modelNote}>
-  {#if model}<span class:ready={model === 'ready'}>{text.states[model]}</span>{/if}
+  {#if model}<span class={{ ready: model === 'ready' }}>{text.states[model]}</span>{/if}
   {#if model === 'off'}
     <button class="plain" onclick={() => run(api.openModelSettings)}>{strings.prefs.systemSettings}</button>
   {/if}
